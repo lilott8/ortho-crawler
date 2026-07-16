@@ -292,6 +292,40 @@ class Storage(abc.ABC):
         """Up to ``limit`` canonical names of needs-review saints (qid IS NULL),
         for the `--mode review` worklist."""
 
+    # --- Android export (flattened, licensing-filtered) ----------------------
+
+    @abc.abstractmethod
+    async def export_saints(self) -> List[dict]:
+        """Saints passing the export threshold: {id, canonical_name, qid,
+        description, alt_names, feast_day, bio_text, bio_license}.
+
+        Threshold: ``qid`` resolved and at least one servable field. Per-row,
+        ``bio_text`` is already nulled out when ``bio_license IS NULL`` — never
+        leak withheld prose past this method.
+        """
+
+    @abc.abstractmethod
+    async def export_icons(self) -> List[dict]:
+        """Approved icons: {id, title, description, license, attribution,
+        local_path}. Threshold: ``crawl_status = 'approved'``."""
+
+    @abc.abstractmethod
+    async def export_tags(self) -> List[dict]:
+        """The full tag vocabulary: {id, name}."""
+
+    @abc.abstractmethod
+    async def export_icon_saints(self) -> List[dict]:
+        """{icon_id, saint_id} links where both sides pass their export
+        threshold (no dangling references in the flattened output)."""
+
+    @abc.abstractmethod
+    async def export_icon_tags(self) -> List[dict]:
+        """{icon_id, tag_id} links for exported icons only."""
+
+    @abc.abstractmethod
+    async def export_saint_tags(self) -> List[dict]:
+        """{saint_id, tag_id} links for exported saints only."""
+
 
 # Fact fields are core data with no licensing contract: a feast date, a short
 # name, or a CC0 Wikidata description can't be license-encumbered, so they are
@@ -315,6 +349,17 @@ _SAINT_FIELD_COLUMNS = {
 # Weight for human corrections (the `curated` source). Far above any producer so
 # an explicit operator decision always wins the reducer.
 CURATED_WEIGHT = 1_000_000
+
+# Android export thresholds (docs/cli-export-prd.md). Plain SQL, portable across
+# both backends, so it's defined once here instead of duplicated per backend.
+# Table-qualified: the m2m export queries join saints against icons, which also
+# has a `description` column, so a bare column name would be ambiguous there.
+SAINT_EXPORT_THRESHOLD_SQL = (
+    "saints.qid IS NOT NULL AND (saints.bio_license IS NOT NULL "
+    "OR saints.feast_day IS NOT NULL OR saints.alt_names IS NOT NULL "
+    "OR saints.description IS NOT NULL)"
+)
+ICON_EXPORT_THRESHOLD_SQL = "icons.crawl_status = 'approved'"
 
 
 def reduce_claims(claims: Iterable[dict]) -> Dict[str, List[dict]]:

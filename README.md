@@ -68,48 +68,79 @@ Set `database.backend` to `"postgres"` or `"sqlite"`.
 
 ## Usage
 
+The CLI has two subcommands: `crawl` (everything below — the wiki scraper and
+the Icon & Saints ingestion pipeline) and `export` (publish a flattened
+SQLite file for the Android app; see
+[Android export](#android-export)).
+
 ```sh
 # Run a single pass and exit (ideal for cron):
-./.venv/bin/python main.py --config scraper.conf
+./.venv/bin/python main.py crawl --config scraper.conf
 
 # Run continuously, sleeping between passes:
-./.venv/bin/python main.py --config scraper.conf --loop 6h
+./.venv/bin/python main.py crawl --config scraper.conf --loop 6h
 
 # Debug logging:
-./.venv/bin/python main.py --config scraper.conf -v
+./.venv/bin/python main.py crawl --config scraper.conf -v
 ```
 
 `--mode` selects what to run (default `wiki`):
 
 ```sh
 # OrthodoxWiki category scraper (default):
-./.venv/bin/python main.py --config scraper.conf --mode wiki
+./.venv/bin/python main.py crawl --config scraper.conf --mode wiki
 
 # Licensed Icon & Saints ingestion (Met / Wikimedia / Wikipedia / WikiArt / ICONSAINT):
-./.venv/bin/python main.py --config scraper.conf --mode icons
+./.venv/bin/python main.py crawl --config scraper.conf --mode icons
 # ...add --force-recrawl to re-fetch every stored icon (ignores recrawl_after).
 
 # Saints: identity (Wikidata QID) + licensed bios + aliases + feast days,
 # merged from Wikipedia and OrthodoxWiki via the claims ledger:
-./.venv/bin/python main.py --config scraper.conf --mode saints
+./.venv/bin/python main.py crawl --config scraper.conf --mode saints
 
 # OrthodoxWiki enrichment only (skips the Wikipedia ingest phase; reuses
 # saints/pages already in the DB — handy after a fresh `--mode wiki` crawl):
-./.venv/bin/python main.py --config scraper.conf --mode enrich
+./.venv/bin/python main.py crawl --config scraper.conf --mode enrich
 
 # Daily follower-notification job (feast/nameday/veneration/new-icon):
-./.venv/bin/python main.py --config scraper.conf --mode notify
+./.venv/bin/python main.py crawl --config scraper.conf --mode notify
 
 # Read-only coverage report (saints with bios/feast days, needs-review, icons):
-./.venv/bin/python main.py --config scraper.conf --mode stats
+./.venv/bin/python main.py crawl --config scraper.conf --mode stats
 
 # Read-only worklist: HOCON correction stubs for the needs-review pile:
-./.venv/bin/python main.py --config scraper.conf --mode review
+./.venv/bin/python main.py crawl --config scraper.conf --mode review
 ```
 
 All modes share the config file and the database, and each works with
 `--loop` (e.g. `--mode notify --loop 24h`). See
 [Icon & Saints data layer](#icon--saints-data-layer).
+
+## Android export
+
+`export` publishes a self-contained, licensing-filtered SQLite file for the
+Android app to bundle or download — a full rebuild every run, never
+incremental:
+
+```sh
+./.venv/bin/python main.py export --config scraper.conf --output flattened.db
+```
+
+It runs two passes against the same database `crawl` writes to (Postgres or
+SQLite per `database.backend`):
+
+1. **Consolidate** — reads only the servable subset: icons with
+   `crawl_status = 'approved'`, and saints with a resolved Wikidata QID plus
+   at least one servable field (a licensed bio, or the license-free facts
+   `feast_day`/`alt_names`/`description`). Each exported icon's image bytes
+   are read off disk from its content-addressed path. `icon_saints`/
+   `icon_tags`/`saint_tags` links are kept only when both sides made the cut.
+2. **Flatten** — writes those rows into a fresh SQLite file: `saints`,
+   `icons` (image bytes inlined as `image_data BLOB` — no separate asset
+   folder to ship), `tags`, and the three join tables.
+
+No `--loop` — this is an on-demand publish step, not a long-running process.
+See [docs/cli-export-prd.md](docs/cli-export-prd.md) for the full design.
 
 ## Configuration
 
@@ -398,7 +429,8 @@ answer to "what do we actually have, and where are the gaps."
 
 | File | Purpose |
 | --- | --- |
-| [`main.py`](main.py) | CLI entry point + run/loop orchestration; `--mode wiki\|icons\|saints\|enrich\|notify\|stats\|review`. |
+| [`main.py`](main.py) | CLI entry point: `crawl` (run/loop orchestration; `--mode wiki\|icons\|saints\|enrich\|notify\|stats\|review`) and `export` subcommands. |
+| [`export.py`](export.py) | Android export: consolidate (licensing-filtered query + image read) then flatten (write the SQLite file). |
 | [`config.py`](config.py) | HOCON loading + duration parsing into typed dataclasses. |
 | [`mediawiki.py`](mediawiki.py) | Async MediaWiki API client (category enumeration, content fetch). |
 | [`ratelimit.py`](ratelimit.py) | Token-bucket + concurrency limiter. |

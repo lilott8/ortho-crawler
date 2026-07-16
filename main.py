@@ -2,8 +2,9 @@
 """Entry point for the OrthodoxWiki scraper.
 
 Usage:
-    python3 main.py --config scraper.conf
-    python3 main.py --config scraper.conf --loop 6h   # run forever, sleeping between passes
+    python3 main.py crawl --config scraper.conf
+    python3 main.py crawl --config scraper.conf --loop 6h   # run forever, sleeping between passes
+    python3 main.py export --config scraper.conf --output flattened.db
 """
 
 from __future__ import annotations
@@ -25,6 +26,7 @@ from scraper import Scraper
 from icon_pipeline import IconPipeline
 from notifications import run_daily_notifications
 from icon_sources import _HttpJson
+from export import run_export
 from saint_sources import (ORTHODOXWIKI_LICENSE, WIKIPEDIA_LICENSE,
                            build_name_index, clean_wikitext_lead, fetch_saint_records,
                            normalize_name, resolve_qid)
@@ -412,7 +414,16 @@ async def run_once(config, modes: list) -> None:
         await db.close()
 
 
-async def main_async(args) -> int:
+async def run_export_once(config, output_path: str) -> None:
+    db = await create_storage(config.database)
+    try:
+        await db.apply_schema()
+        await run_export(db, output_path)
+    finally:
+        await db.close()
+
+
+async def main_crawl_async(args) -> int:
     config = load_config(args.config)
     config.icons.force_recrawl = bool(args.force_recrawl)
     modes = resolve_modes(args.mode)
@@ -436,30 +447,57 @@ async def main_async(args) -> int:
     return 0
 
 
-def main() -> int:
+async def main_export_async(args) -> int:
+    config = load_config(args.config)
+    await run_export_once(config, args.output)
+    return 0
+
+
+def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="OrthodoxWiki category scraper")
-    parser.add_argument("-c", "--config", default="scraper.conf",
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    crawl = sub.add_parser(
+        "crawl", help="Crawl OrthodoxWiki and/or ingest the Icon & Saints data layer "
+                       "(today's default CLI, unchanged).")
+    crawl.add_argument("-c", "--config", default="scraper.conf",
+                       help="Path to the HOCON config file (default: scraper.conf)")
+    crawl.add_argument("--mode", action="append", choices=[*_MODES, "all"],
+                       help="What to run; repeatable (e.g. --mode wiki --mode icons). "
+                            "'wiki' (OrthodoxWiki scraper, default), 'icons' (licensed "
+                            "icon/saints ingestion), 'saints' (Wikipedia saint-name "
+                            "roster + OrthodoxWiki enrichment, no icons/licensing), "
+                            "'enrich' (OrthodoxWiki enrichment only, skipping the "
+                            "Wikipedia ingest phase — reuses saints/pages already in "
+                            "the DB), 'notify' (daily follower notifications), or "
+                            "'all'. Runs in order: wiki, icons, saints, notify ('all' "
+                            "excludes 'enrich', already covered by 'saints').")
+    crawl.add_argument("--loop", metavar="DURATION", default=None,
+                       help="Run continuously, sleeping this long between passes "
+                            "(e.g. '6h', '30 minutes'). Default: run once and exit.")
+    crawl.add_argument("--force-recrawl", action="store_true",
+                       help="Icons: ignore icons.recrawl_after and re-fetch every "
+                            "discovered record this run (conditional GET still "
+                            "skips unchanged bytes).")
+    crawl.add_argument("-v", "--verbose", action="store_true",
+                       help="Enable debug logging.")
+
+    export = sub.add_parser(
+        "export", help="Publish a flattened, licensing-filtered SQLite file "
+                        "(approved icons + servable saints) for the Android app.")
+    export.add_argument("-c", "--config", default="scraper.conf",
                         help="Path to the HOCON config file (default: scraper.conf)")
-    parser.add_argument("--mode", action="append", choices=[*_MODES, "all"],
-                        help="What to run; repeatable (e.g. --mode wiki --mode icons). "
-                             "'wiki' (OrthodoxWiki scraper, default), 'icons' (licensed "
-                             "icon/saints ingestion), 'saints' (Wikipedia saint-name "
-                             "roster + OrthodoxWiki enrichment, no icons/licensing), "
-                             "'enrich' (OrthodoxWiki enrichment only, skipping the "
-                             "Wikipedia ingest phase — reuses saints/pages already in "
-                             "the DB), 'notify' (daily follower notifications), or "
-                             "'all'. Runs in order: wiki, icons, saints, notify ('all' "
-                             "excludes 'enrich', already covered by 'saints').")
-    parser.add_argument("--loop", metavar="DURATION", default=None,
-                        help="Run continuously, sleeping this long between passes "
-                             "(e.g. '6h', '30 minutes'). Default: run once and exit.")
-    parser.add_argument("--force-recrawl", action="store_true",
-                        help="Icons: ignore icons.recrawl_after and re-fetch every "
-                             "discovered record this run (conditional GET still "
-                             "skips unchanged bytes).")
-    parser.add_argument("-v", "--verbose", action="store_true",
+    export.add_argument("--output", required=True, metavar="PATH",
+                        help="Where to write the flattened SQLite file. Rebuilt "
+                             "from scratch every run.")
+    export.add_argument("-v", "--verbose", action="store_true",
                         help="Enable debug logging.")
-    args = parser.parse_args()
+
+    return parser
+
+
+def main() -> int:
+    args = _build_parser().parse_args()
 
     logging.basicConfig(
         level=logging.DEBUG if args.verbose else logging.INFO,
@@ -470,8 +508,9 @@ def main() -> int:
     for noisy in ("aiosqlite", "asyncio", "aiohttp", "asyncpg"):
         logging.getLogger(noisy).setLevel(logging.WARNING)
 
+    coro = main_export_async(args) if args.command == "export" else main_crawl_async(args)
     try:
-        return asyncio.run(main_async(args))
+        return asyncio.run(coro)
     except KeyboardInterrupt:
         log.info("Interrupted; exiting.")
         return 130
