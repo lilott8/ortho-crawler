@@ -214,20 +214,27 @@ async def run_saints(config, db) -> None:
 
 
 async def _apply_feast_corrections(db, corr, curated_source_id, stats) -> None:
-    """Curated feast days win the reducer outright (CURATED_WEIGHT)."""
-    for qid, days in corr.feast.items():
+    """Curated feast days win the reducer outright (CURATED_WEIGHT); a `remove`
+    list suppresses specific wrong values contributed by *other* sources (e.g. a
+    bad Wikidata P841 claim) — the union reducer can't otherwise drop one."""
+    qids = set(corr.feast) | set(corr.feast_remove)
+    for qid in qids:
         saint_id = await db.get_saint_id_by_qid(qid)
         if saint_id is None:
             log.warning("[saints] feast correction for QID %s skipped — no such "
                         "seeded saint.", qid)
             continue
-        await db.set_claims(saint_id, "feast_day", days, curated_source_id,
-                            CURATED_WEIGHT, None, None)
+        if qid in corr.feast:
+            await db.set_claims(saint_id, "feast_day", corr.feast[qid],
+                                curated_source_id, CURATED_WEIGHT, None, None)
+        if qid in corr.feast_remove:
+            await db.suppress_claim_values(saint_id, "feast_day",
+                                           corr.feast_remove[qid], curated_source_id)
         await db.recompute_saint(saint_id)
         stats.feast_corrections += 1
-    if corr.feast:
+    if qids:
         log.info("[saints] applied %d/%d feast correction(s).",
-                 stats.feast_corrections, len(corr.feast))
+                 stats.feast_corrections, len(qids))
 
 
 async def _log_saint_summary(db, stats: SaintRunStats) -> None:

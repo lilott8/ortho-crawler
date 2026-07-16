@@ -275,6 +275,20 @@ async def test_orthodoxwiki_enrichment():
     await db.close()
 
 
+def test_build_name_index_ambiguous_alias():
+    """A name/alias shared by two different saints is dropped from the index
+    entirely, not assigned to whichever saint happened to come first — a wrong
+    OrthodoxWiki bio attach is worse than a missed match."""
+    saints = [
+        {"id": 1, "canonical_name": "John Chrysostom", "alt_names": json.dumps(["John"])},
+        {"id": 2, "canonical_name": "John Climacus", "alt_names": json.dumps(["John"])},
+    ]
+    index = build_name_index(saints)
+    assert "john" not in index, index                  # ambiguous -> dropped
+    assert index[normalize_name("John Chrysostom")] == 1
+    assert index[normalize_name("John Climacus")] == 2  # own canonical name still matches
+
+
 async def test_orthodoxwiki_qid_match():
     """A page whose title matches no name/alias still attaches via QID resolution,
     and only because the resolved QID equals an already-seeded saint."""
@@ -353,6 +367,34 @@ async def test_curated_feast_correction():
     await db.close()
 
 
+async def test_feast_correction_remove():
+    """A `remove` correction suppresses a specific wrong date contributed by
+    another source — the union reducer otherwise can't drop just one value."""
+    from config import Corrections
+    from main import _apply_feast_corrections, SaintRunStats
+    tmp = os.path.join(tempfile.mkdtemp(), "cfr.db")
+    db = await SqliteStorage.connect(DatabaseConfig(backend="sqlite", path=tmp))
+    await db.apply_schema()
+    wiki = await db.upsert_source("wikipedia", "CC-BY-SA-4.0", None, False)
+    curated = await db.upsert_source("curated", "curated", None, False)
+    sid = await db.upsert_saint_by_qid("Q1", "Saint One")
+    # Wikidata contributed a wrong date alongside a good one.
+    await db.set_claims(sid, "feast_day", ["05-05", "12-25"], wiki.source_id, 100, None, None)
+    await db.recompute_saint(sid)
+
+    corr = Corrections(feast_remove={"Q1": ["12-25"]})
+    await _apply_feast_corrections(db, corr, curated.source_id, SaintRunStats())
+    days = json.loads((await _saint(db, sid))["feast_day"])
+    assert days == ["05-05"], days           # wrong date suppressed, good one kept
+
+    # Suppression doesn't touch the curated source's own additions.
+    corr2 = Corrections(feast={"Q1": ["11-13"]}, feast_remove={"Q1": ["11-13"]})
+    await _apply_feast_corrections(db, corr2, curated.source_id, SaintRunStats())
+    days = json.loads((await _saint(db, sid))["feast_day"])
+    assert "11-13" in days, days
+    await db.close()
+
+
 def test_http_calls_go_through_shared_retry_helper():
     """Guard against the saint_sources.py timeout crash recurring: a bare
     ``session.get()`` skips the retry/backoff + asyncio.TimeoutError handling
@@ -382,7 +424,7 @@ def test_corrections_config():
         'database { backend = "sqlite", path = "x.db" }\n'
         'corrections {\n'
         '  saint_qid = [ { name = "Foo", qid = "Q1" } ]\n'
-        '  feast = [ { qid = "Q1", days = ["11-13", "01-27"] } ]\n'
+        '  feast = [ { qid = "Q1", days = ["11-13", "01-27"], remove = ["12-25"] } ]\n'
         '  owiki_qid = [ { title = "Bar", qid = "Q2" } ]\n'
         '}\n')
     p = os.path.join(tempfile.mkdtemp(), "c.conf")
@@ -391,6 +433,7 @@ def test_corrections_config():
     c = load_config(p)
     assert c.corrections.saint_qid == {"Foo": "Q1"}, c.corrections.saint_qid
     assert c.corrections.feast == {"Q1": ["11-13", "01-27"]}, c.corrections.feast
+    assert c.corrections.feast_remove == {"Q1": ["12-25"]}, c.corrections.feast_remove
     assert c.corrections.owiki_qid == {"Bar": "Q2"}, c.corrections.owiki_qid
 
 
@@ -414,6 +457,8 @@ if __name__ == "__main__":
     asyncio.run(test_multi_feast_storage())
     asyncio.run(test_description_and_needs_review())
     asyncio.run(test_curated_feast_correction())
+    asyncio.run(test_feast_correction_remove())
+    test_build_name_index_ambiguous_alias()
     asyncio.run(test_orthodoxwiki_enrichment())
     asyncio.run(test_orthodoxwiki_qid_match())
     asyncio.run(test_icon_saint_linkage())

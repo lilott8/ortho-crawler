@@ -278,10 +278,15 @@ def normalize_name(name: str) -> str:
 def build_name_index(saints) -> dict:
     """Map normalized name -> saint_id from rows of {id, canonical_name, alt_names}.
 
-    Indexes the canonical name and every alias. On collision the first wins (and
-    canonical names are added first, so they beat aliases)."""
+    Indexes the canonical name and every alias. A key claimed by two *different*
+    saint ids is ambiguous (common with bare Wikidata aliases like "John", shared
+    by many distinct Orthodox saints) and is dropped rather than assigned to
+    whichever saint was seen first — a silent misattribution (one saint's bio
+    attached under another's name) is worse than a missed match; QID resolution
+    is the recovery path for the pages this costs."""
     import json
     index: dict = {}
+    ambiguous: set = set()
     for s in saints:
         names = [s.get("canonical_name")]
         raw = s.get("alt_names")
@@ -292,8 +297,13 @@ def build_name_index(saints) -> dict:
                 pass
         for name in names:
             key = normalize_name(name) if name else ""
-            if key and key not in index:
-                index[key] = s["id"]
+            if not key or key in ambiguous:
+                continue
+            if key in index and index[key] != s["id"]:
+                del index[key]
+                ambiguous.add(key)
+                continue
+            index[key] = s["id"]
     return index
 
 

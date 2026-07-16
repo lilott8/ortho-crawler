@@ -409,8 +409,11 @@ the audit trail), applied on every run:
 
 - **`saint_qid`** (`{ name, qid }`) — give a needs-review saint a QID; it's
   rescued *and* its Wikidata facts load on the same run.
-- **`feast`** (`{ qid, days }`) — curate feast day(s), applied at top weight so
-  the curated date sorts first (added to, not replacing, any others).
+- **`feast`** (`{ qid, days, remove }`) — `days` curates feast day(s), applied at
+  top weight so the curated date sorts first (added to, not replacing, any
+  others). `remove` suppresses specific wrong date(s) contributed by *other*
+  sources (e.g. a bad Wikidata feast claim) — `feast_day` is a union field, so
+  nothing else can make a bad date disappear.
 - **`owiki_qid`** (`{ title, qid }`) — map an OrthodoxWiki page straight to a QID.
 
 Run **`--mode review`** to get the worklist: it prints ready-to-edit HOCON

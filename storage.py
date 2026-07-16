@@ -257,6 +257,19 @@ class Storage(abc.ABC):
                               license, attribution)
 
     @abc.abstractmethod
+    async def suppress_claim_values(self, saint_id: int, field: str,
+                                    values: List[str], keep_source_id: int) -> None:
+        """Delete matching (saint, field, value) claims from every source except
+        ``keep_source_id``.
+
+        The curated-correction escape hatch for a multi-valued field: unlike
+        :meth:`set_claims` (which only replaces *one* source's contribution),
+        this reaches into other sources' claims to drop a specific wrong value
+        (e.g. a bad Wikidata feast day) that the union reducer would otherwise
+        keep forever.
+        """
+
+    @abc.abstractmethod
     async def recompute_saint(self, saint_id: int) -> None:
         """Fold this saint's claims into the materialized saints.* columns.
 

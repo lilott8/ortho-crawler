@@ -291,11 +291,14 @@ class Corrections:
     as ready-to-edit stubs.
     """
     saint_qid: Dict[str, str] = field(default_factory=dict)        # display name -> QID
-    feast: Dict[str, List[str]] = field(default_factory=dict)      # QID -> [MM-DD]
+    feast: Dict[str, List[str]] = field(default_factory=dict)      # QID -> [MM-DD] to add
+    # QID -> [MM-DD] to drop from any *other* source (the union reducer can't
+    # otherwise remove a wrong date, e.g. a bad Wikidata P841 claim).
+    feast_remove: Dict[str, List[str]] = field(default_factory=dict)
     owiki_qid: Dict[str, str] = field(default_factory=dict)        # OrthodoxWiki title -> QID
 
     def __bool__(self) -> bool:
-        return bool(self.saint_qid or self.feast or self.owiki_qid)
+        return bool(self.saint_qid or self.feast or self.feast_remove or self.owiki_qid)
 
 
 @dataclass
@@ -504,17 +507,20 @@ def _load_corrections(conf) -> Corrections:
     node = conf.get("corrections", None)
     if not node:
         return Corrections()
-    saint_qid, feast, owiki_qid = {}, {}, {}
+    saint_qid, feast, feast_remove, owiki_qid = {}, {}, {}, {}
     for item in node.get("saint_qid", []) or []:
         if item.get("name") and item.get("qid"):
             saint_qid[str(item["name"])] = str(item["qid"])
     for item in node.get("feast", []) or []:
         if item.get("qid") and item.get("days"):
             feast[str(item["qid"])] = [str(d) for d in item["days"]]
+        if item.get("qid") and item.get("remove"):
+            feast_remove[str(item["qid"])] = [str(d) for d in item["remove"]]
     for item in node.get("owiki_qid", []) or []:
         if item.get("title") and item.get("qid"):
             owiki_qid[str(item["title"])] = str(item["qid"])
-    return Corrections(saint_qid=saint_qid, feast=feast, owiki_qid=owiki_qid)
+    return Corrections(saint_qid=saint_qid, feast=feast, feast_remove=feast_remove,
+                       owiki_qid=owiki_qid)
 
 
 def _load_saints(conf) -> SaintsConfig:

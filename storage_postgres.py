@@ -399,10 +399,19 @@ class PostgresStorage(Storage):
                         [(saint_id, field, v, source_id, weight, license, attribution)
                          for v in values])
 
+    async def suppress_claim_values(self, saint_id, field, values, keep_source_id) -> None:
+        if not values:
+            return
+        await self._pool.execute(
+            """DELETE FROM saint_claims
+               WHERE saint_id = $1 AND field = $2 AND source_id != $3
+                 AND value = ANY($4::text[])""",
+            saint_id, field, keep_source_id, list(values))
+
     async def recompute_saint(self, saint_id) -> None:
         rows = await self._pool.fetch(
             """SELECT field, value, source_id, weight, license, attribution
-               FROM saint_claims WHERE saint_id = $1""", saint_id)
+               FROM saint_claims WHERE saint_id = $1 ORDER BY id""", saint_id)
         winners = reduce_claims([dict(r) for r in rows])
         cols = {c: None for c in managed_saint_columns()}
         cols.update(materialized_saint_columns(winners))

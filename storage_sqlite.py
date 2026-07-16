@@ -527,11 +527,23 @@ class SqliteStorage(Storage):
                      for v in values])
             await self._conn.commit()
 
+    async def suppress_claim_values(self, saint_id, field, values, keep_source_id) -> None:
+        if not values:
+            return
+        placeholders = ", ".join("?" * len(values))
+        async with self._lock:
+            await self._conn.execute(
+                f"""DELETE FROM saint_claims
+                    WHERE saint_id = ? AND field = ? AND source_id != ?
+                      AND value IN ({placeholders})""",
+                (saint_id, field, keep_source_id, *values))
+            await self._conn.commit()
+
     async def recompute_saint(self, saint_id) -> None:
         async with self._lock:
             async with self._conn.execute(
                 """SELECT field, value, source_id, weight, license, attribution
-                   FROM saint_claims WHERE saint_id = ?""", (saint_id,)) as cur:
+                   FROM saint_claims WHERE saint_id = ? ORDER BY id""", (saint_id,)) as cur:
                 claims = [_row_to_dict(r) for r in await cur.fetchall()]
             winners = reduce_claims(claims)
             # Reset every managed column, then apply winners: a claim that lost

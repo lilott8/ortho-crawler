@@ -68,11 +68,12 @@ tooling), not the core mechanism.
     "depicts" (`P180`) → a QID directly (add `RawRecord.saint_qid`, link via
     `get_saint_id_by_qid`, bypassing `wbsearchentities`). Met has no SDC, stays
     title-only.
-- **Feast corrections are additive, not suppressive.** A `feast` correction adds
-  its date (sorted first via `CURATED_WEIGHT`) but does not *remove* a wrong
-  Wikidata feast — `feast_day` is a multi-valued union. Fine for the common
-  "Wikidata missing a feast" case; suppressing a wrong date would need a
-  per-field "authoritative source replaces" rule (not built).
+- ~~**Feast corrections are additive, not suppressive.**~~ **Built.** A `feast`
+  correction's `days` still adds (sorted first via `CURATED_WEIGHT`); its new
+  `remove` list suppresses specific wrong values from *other* sources via
+  `Storage.suppress_claim_values` (deletes matching claims from every source
+  except the curated one, then recomputes) — the escape hatch the union reducer
+  otherwise lacked.
 - **OrthodoxWiki QID-fallback recall** — safe but bounded (see the enrichment
   section's caveat); `owiki_qid` corrections are the manual backstop for the
   stubborn few.
