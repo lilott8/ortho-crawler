@@ -35,11 +35,11 @@ tooling), not the core mechanism.
 - **Per-saint logging** — `run_saints` logs `[saints N] <name> | qid bio feast
   alias desc` per record, plus phase + end-of-run summaries (`SaintRunStats`), so
   a long crawl is observable in real time.
-- **Corrections + `--mode review`** — declarative `corrections { saint_qid, feast,
+- **Corrections + `review`** — declarative `corrections { saint_qid, feast,
   owiki_qid }` config (the needs-review workflow; version control = audit),
   applied each run: `saint_qid` rescues a needs-review saint and unlocks its
   Wikidata facts; `feast` enters the ledger via a `curated` source at
-  `CURATED_WEIGHT`; `owiki_qid` maps an enrichment page. `--mode review` emits
+  `CURATED_WEIGHT`; `owiki_qid` maps an enrichment page. `review` emits
   capped HOCON stubs for the pile (needs-review saints + unmatched OrthodoxWiki
   pages).
 - **OrthodoxWiki enrichment** — reuses crawled `pages`; matches by name/alias
@@ -53,7 +53,7 @@ tooling), not the core mechanism.
   their icons can attach; a wrong guess simply fails to link.
 - **Licensing overrides** — per-type `license_policies` (config), most-specific
   wins, attribution mandatory; precedence: per-record DB → per-type → gate.
-- **Visibility** — `storage.coverage()` + `--mode stats` (saints with bio,
+- **Visibility** — `storage.coverage()` + `stats` (saints with bio,
   needs-review, icons linked/orphan, claims).
 - **Migrations** — both backends in lockstep (`qid` column; ledger UNIQUE key
   incl. `value`; SQLite ledger rebuild; Postgres constraint swap).
@@ -83,7 +83,7 @@ tooling), not the core mechanism.
   value (images aware of saints) is achieved with the targeted `_resolve_saint`
   change; a full rewrite is churn without new behavior.
 - **Unified in-run `RunStats` object** — both pipelines log consistent
-  summaries; `--mode stats` gives the cross-pipeline view. Merge only if they
+  summaries; `stats` gives the cross-pipeline view. Merge only if they
   diverge.
 - **Read-time merge / a metrics-history table** — rejected during design (see
   the licensing and visibility sections).
@@ -189,8 +189,8 @@ one winner, which is a total order (weight), not a Pareto frontier.
   an axis independent of merge-location.
 - **Coverage is SQL over the ledger** — "saints with ≥1 cleared bio",
   "needs-review count", "per-source win-rate", "image-but-no-text". A
-  `--mode stats` / `report()`. **No history table, no metrics platform** until
-  trends are actually wanted.
+  `stats` subcommand / `report()`. **No history table, no metrics platform**
+  until trends are actually wanted.
 
 ## Migration
 - Add `saints.qid` (nullable, UNIQUE-when-set). `canonical_name` demotes from
@@ -238,7 +238,7 @@ wiki crawler's emitter in, and unify `RunStats`.
 ## OrthodoxWiki enrichment  *(built)*
 
 The saints job runs a second pass after the Wikipedia spine: it reads the pages
-`--mode wiki` already crawled, matches each to an existing saint, extracts a
+`wiki` already crawled, matches each to an existing saint, extracts a
 plain-text lead from the wikitext (`clean_wikitext_lead`, a heuristic cleaner),
 and emits a CC BY-SA 2.5 bio claim at `orthodoxwiki_weight` (50, below
 Wikipedia's 100). It **never seeds** saints — an unmatched page is skipped.

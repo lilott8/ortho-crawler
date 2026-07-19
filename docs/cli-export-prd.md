@@ -1,6 +1,12 @@
 # CLI subcommands + Android export — PRD
 
-Status: **proposed** (design agreed via grilling session, not yet implemented).
+Status: **implemented, then superseded.** The `crawl`/`export` split described
+below shipped as designed, but a later grilling session replaced `crawl
+--mode X` with one top-level subcommand per mode (`wiki`, `icons`, `saints`,
+`enrich`, `notify`, `stats`, `review`, `all`), sitting alongside `export`. The
+`export` design in this doc (thresholds, two-pass consolidate/flatten,
+`export.py`) is unchanged and still current; only the `crawl`/`--mode` shape
+below is historical. See the README's "Usage" section for the current CLI.
 
 ## Problem
 

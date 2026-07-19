@@ -68,52 +68,52 @@ Set `database.backend` to `"postgres"` or `"sqlite"`.
 
 ## Usage
 
-The CLI has two subcommands: `crawl` (everything below — the wiki scraper and
-the Icon & Saints ingestion pipeline) and `export` (publish a flattened
-SQLite file for the Android app; see
-[Android export](#android-export)).
+Each thing the scraper can do is its own subcommand — `wiki`, `icons`,
+`saints`, `enrich`, `notify`, `stats`, `review`, `all`, `export`. All of them
+share `-c/--config` and `-v/--verbose`; the ingest subcommands (`wiki`,
+`icons`, `saints`, `enrich`, `notify`, `all`) also share `--loop` for a
+continuously-running process, and `icons`/`all` additionally take
+`--force-recrawl`.
 
 ```sh
-# Run a single pass and exit (ideal for cron):
-./.venv/bin/python main.py crawl --config scraper.conf
+# OrthodoxWiki category scraper:
+./.venv/bin/python main.py wiki --config scraper.conf
 
 # Run continuously, sleeping between passes:
-./.venv/bin/python main.py crawl --config scraper.conf --loop 6h
+./.venv/bin/python main.py wiki --config scraper.conf --loop 6h
 
 # Debug logging:
-./.venv/bin/python main.py crawl --config scraper.conf -v
-```
-
-`--mode` selects what to run (default `wiki`):
-
-```sh
-# OrthodoxWiki category scraper (default):
-./.venv/bin/python main.py crawl --config scraper.conf --mode wiki
+./.venv/bin/python main.py wiki --config scraper.conf -v
 
 # Licensed Icon & Saints ingestion (Met / Wikimedia / Wikipedia / WikiArt / ICONSAINT):
-./.venv/bin/python main.py crawl --config scraper.conf --mode icons
+./.venv/bin/python main.py icons --config scraper.conf
 # ...add --force-recrawl to re-fetch every stored icon (ignores recrawl_after).
 
 # Saints: identity (Wikidata QID) + licensed bios + aliases + feast days,
 # merged from Wikipedia and OrthodoxWiki via the claims ledger:
-./.venv/bin/python main.py crawl --config scraper.conf --mode saints
+./.venv/bin/python main.py saints --config scraper.conf
 
 # OrthodoxWiki enrichment only (skips the Wikipedia ingest phase; reuses
-# saints/pages already in the DB — handy after a fresh `--mode wiki` crawl):
-./.venv/bin/python main.py crawl --config scraper.conf --mode enrich
+# saints/pages already in the DB — handy after a fresh `wiki` crawl):
+./.venv/bin/python main.py enrich --config scraper.conf
 
 # Daily follower-notification job (feast/nameday/veneration/new-icon):
-./.venv/bin/python main.py crawl --config scraper.conf --mode notify
+./.venv/bin/python main.py notify --config scraper.conf
 
 # Read-only coverage report (saints with bios/feast days, needs-review, icons):
-./.venv/bin/python main.py crawl --config scraper.conf --mode stats
+./.venv/bin/python main.py stats --config scraper.conf
 
 # Read-only worklist: HOCON correction stubs for the needs-review pile:
-./.venv/bin/python main.py crawl --config scraper.conf --mode review
+./.venv/bin/python main.py review --config scraper.conf
+
+# Everything in one supervised process (wiki, icons, saints, then notify —
+# 'enrich' is skipped, 'saints' already covers it):
+./.venv/bin/python main.py all --config scraper.conf --loop 6h
 ```
 
-All modes share the config file and the database, and each works with
-`--loop` (e.g. `--mode notify --loop 24h`). See
+Each subcommand's own `--help` lists exactly the flags it accepts (e.g.
+`main.py icons --help` shows `--force-recrawl`; `main.py stats --help` won't,
+since a read-only report has no recrawl to force). See
 [Icon & Saints data layer](#icon--saints-data-layer).
 
 ## Android export
@@ -126,8 +126,8 @@ incremental:
 ./.venv/bin/python main.py export --config scraper.conf --output flattened.db
 ```
 
-It runs two passes against the same database `crawl` writes to (Postgres or
-SQLite per `database.backend`):
+It runs two passes against the same database the ingest subcommands write to
+(Postgres or SQLite per `database.backend`):
 
 1. **Consolidate** — reads only the servable subset: icons with
    `crawl_status = 'approved'`, and saints with a resolved Wikidata QID plus
@@ -305,7 +305,7 @@ as unlicensed; a per-record human override is available (see below).
 
 1. **Source rows** are seeded from config into the `sources` table. Editing a
    source's `base_license` invalidates its cached approvals — affected icons are
-   re-flagged `pending_license_check` on the next `--mode icons` run.
+   re-flagged `pending_license_check` on the next `icons` run.
 2. **Adapters** ([`icon_sources.py`](icon_sources.py)) pull raw records and
    surface only the license signal the gate needs; all HTTP is rate-limited.
 3. **The gate** classifies each record. Precedence: a per-record
@@ -335,12 +335,12 @@ relate them. Populated via the storage API (`link_icon_tags` / `link_saint_tags`
 
 ### Notifications
 
-`--mode notify` runs a daily job ([`notifications.py`](notifications.py)),
+`notify` runs a daily job ([`notifications.py`](notifications.py)),
 decoupled from crawl cadence. It matches recurring events (feast/nameday/
 veneration) on `MM-DD` and one-off `new_icon_added` events on today's date, then
 notifies each follower exactly once per day (re-running the job is safe).
 Delivery is pluggable (a `dispatch` callable; the default logs) — push/email
-infra is out of scope. **Feast dates are now populated by `--mode saints`** (from
+infra is out of scope. **Feast dates are now populated by `saints`** (from
 Wikidata `P841`), and `sync_recurring_events` materializes the events from any
 saint with a `feast_day`; saints whose Wikidata entry has no feast day stay
 NULL (and uncounted) until a future producer or a curated override fills them.
@@ -358,7 +358,7 @@ least one source under `icons.sources`. Each source carries its
 `search_terms` / `max_files`, or `dataset_path` / `manifest`). The layer has its
 own `rate_limit` and `http` blocks (separate budget — different hosts).
 
-## Saints: multi-source claims (`--mode saints`)
+## Saints: multi-source claims (`saints`)
 
 Saints are built by merging signals from several sources into one record, keyed
 by **Wikidata QID** (so "St. John Chrysostom" and "John Chrysostom" are the same
@@ -366,7 +366,7 @@ saint). Each source contributes *claims* to a `saint_claims` ledger; a per-field
 reducer folds them into the servable `saints.*` columns. See
 [`docs/saints-redesign.md`](docs/saints-redesign.md) for the full design.
 
-What a `--mode saints` run does:
+What a `saints` run does:
 
 1. **Wikipedia (the content spine).** For each saint in the configured list
    articles, fetch its Wikidata QID, lead-extract **bio** (CC BY-SA, attributed),
@@ -375,11 +375,14 @@ What a `--mode saints` run does:
    Wikidata **description** (a core-data one-liner for list views). A name with no
    QID is kept as **needs-review** (`qid IS NULL`), never wrongly merged.
 2. **OrthodoxWiki enrichment** (if `orthodoxwiki_weight > 0`). Reuses pages
-   already crawled by `--mode wiki` — no extra crawl. Matches each page to an
+   already crawled by `wiki` — no extra crawl. Matches each page to an
    existing saint by name/alias, then by QID for misses, and contributes a
    lower-weight CC BY-SA 2.5 bio. It **only wins** a saint's bio slot when
-   Wikipedia has none. Run **`--mode enrich`** to redo just this phase (e.g.
-   after a fresh `--mode wiki` crawl) without re-fetching the Wikipedia roster.
+   Wikipedia has none. A name/alias shared by two *different* saints (common
+   with bare Wikidata aliases) is ambiguous and matches neither — a missed
+   match is safer than silently attaching the wrong saint's bio. Run
+   **`enrich`** to redo just this phase (e.g. after a fresh `wiki` crawl)
+   without re-fetching the Wikipedia roster.
 
 The run is logged per saint — `[saints N] <name> | qid=… bio=… feast=… alias=…
 desc=…` — with phase summaries and an end-of-run banner, so a long crawl is
@@ -399,7 +402,7 @@ the source weights `wikipedia_weight` / `orthodoxwiki_weight`, and `rate_limit`
 (politeness for the Wikipedia/Wikidata HTTP calls). Coarse, per-type licensing
 overrides live in the top-level `license_policies` list.
 
-### Corrections & review (`--mode review`)
+### Corrections & review (`review`)
 
 Automation can't resolve everything: some saints get no Wikidata QID from
 Wikipedia (needs-review), Wikidata sometimes lacks a feast day, and an
@@ -416,14 +419,14 @@ the audit trail), applied on every run:
   nothing else can make a bad date disappear.
 - **`owiki_qid`** (`{ title, qid }`) — map an OrthodoxWiki page straight to a QID.
 
-Run **`--mode review`** to get the worklist: it prints ready-to-edit HOCON
+Run **`review`** to get the worklist: it prints ready-to-edit HOCON
 correction stubs (`{ name = "…", qid = "" }`) for the needs-review pile and
 unmatched OrthodoxWiki pages, capped to keep you focused on the few that matter.
 Fill in the QIDs, paste into your `.conf`, re-run.
 
-### Visibility (`--mode stats`)
+### Visibility (`stats`)
 
-`--mode stats` prints a read-only coverage report straight from the ledger:
+`stats` prints a read-only coverage report straight from the ledger:
 saints total, saints with a servable bio, saints with a feast day, needs-review
 count, icons total/approved/linked/orphan, and claims in the ledger — the quick
 answer to "what do we actually have, and where are the gaps."
@@ -432,7 +435,7 @@ answer to "what do we actually have, and where are the gaps."
 
 | File | Purpose |
 | --- | --- |
-| [`main.py`](main.py) | CLI entry point: `crawl` (run/loop orchestration; `--mode wiki\|icons\|saints\|enrich\|notify\|stats\|review`) and `export` subcommands. |
+| [`main.py`](main.py) | CLI entry point: one subcommand per operation (`wiki`, `icons`, `saints`, `enrich`, `notify`, `stats`, `review`, `all`, `export`). |
 | [`export.py`](export.py) | Android export: consolidate (licensing-filtered query + image read) then flatten (write the SQLite file). |
 | [`config.py`](config.py) | HOCON loading + duration parsing into typed dataclasses. |
 | [`mediawiki.py`](mediawiki.py) | Async MediaWiki API client (category enumeration, content fetch). |

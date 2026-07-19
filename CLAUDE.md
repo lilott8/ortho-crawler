@@ -34,10 +34,14 @@ the required search/retrieval path:
 ```sh
 python3 -m venv .venv
 ./.venv/bin/pip install -r requirements.txt
-./.venv/bin/python main.py --config scraper.conf        # one pass (good for cron)
-./.venv/bin/python main.py --config scraper.conf --loop 6h
-./.venv/bin/python main.py --config scraper.conf -v     # debug logging
+./.venv/bin/python main.py wiki --config scraper.conf        # one pass (good for cron)
+./.venv/bin/python main.py wiki --config scraper.conf --loop 6h
+./.venv/bin/python main.py wiki --config scraper.conf -v     # debug logging
 ```
+
+One subcommand per operation: `wiki`, `icons`, `saints`, `enrich`, `notify`,
+`stats`, `review`, `all` (wiki→icons→saints→notify in sequence), `export`. See
+the README's "Usage" section for the full list and which flags each accepts.
 
 There is no test suite. Verify changes by byte-compiling and running a small
 live crawl against SQLite:
@@ -72,7 +76,7 @@ Flat module layout; the crawl pipeline lives in `scraper.py`.
 - `scraper.py` — `Scraper.run()`: discover → mark_seen → crawl stale → reconcile
   deletions.
 
-### Icon & Saints data layer (modes: `saints` / `icons` / `notify` / `stats` / `review`)
+### Icon & Saints data layer (subcommands: `saints` / `icons` / `notify` / `stats` / `review`)
 
 A licensing-first consumer data layer independent of the wiki scraper, in the
 same DB, **disabled by default** (`saints.enabled` / `icons.enabled`). Two
@@ -111,7 +115,7 @@ per-field reducer materializes the winners into `saints.*`. Modules:
 
 **Corrections** (`corrections { saint_qid, feast, owiki_qid }` in config) are the
 declarative needs-review workflow — operator-curated, version-controlled, applied
-each run; `--mode review` lists candidates as stubs. Feast corrections enter the
+each run; `review` lists candidates as stubs. Feast corrections enter the
 ledger as a `curated` source at `CURATED_WEIGHT`.
 
 Invariants here: **only `crawl_status='approved'` is servable** (icons); the gate

@@ -2,8 +2,9 @@
 """Entry point for the OrthodoxWiki scraper.
 
 Usage:
-    python3 main.py crawl --config scraper.conf
-    python3 main.py crawl --config scraper.conf --loop 6h   # run forever, sleeping between passes
+    python3 main.py wiki --config scraper.conf
+    python3 main.py wiki --config scraper.conf --loop 6h   # run forever, sleeping between passes
+    python3 main.py all --config scraper.conf --loop 6h    # wiki, icons, saints, notify in sequence
     python3 main.py export --config scraper.conf --output flattened.db
 """
 
@@ -33,7 +34,7 @@ from saint_sources import (ORTHODOXWIKI_LICENSE, WIKIPEDIA_LICENSE,
 
 log = logging.getLogger("ortho_scraper")
 
-# Cap on stubs emitted by `--mode review` (enforces "high-value few" curation).
+# Cap on stubs emitted by `review` (enforces "high-value few" curation).
 REVIEW_CAP = 50
 
 
@@ -319,10 +320,10 @@ async def _enrich_from_orthodoxwiki(config, db, stats=None) -> None:
 async def run_enrich(config, db) -> None:
     """OrthodoxWiki enrichment only, skipping the Wikipedia ingest phase.
 
-    Reuses saints and pages already in the DB from prior `--mode saints` /
-    `--mode wiki` runs; needs no HTTP unless a name-miss requires a QID resolve.
-    Useful for re-running enrichment after a fresh `--mode wiki` crawl without
-    re-fetching the Wikipedia roster.
+    Reuses saints and pages already in the DB from prior `saints` / `wiki` runs;
+    needs no HTTP unless a name-miss requires a QID resolve. Useful for
+    re-running enrichment after a fresh `wiki` crawl without re-fetching the
+    Wikipedia roster.
     """
     sc = config.saints
     if not sc.enabled:
@@ -391,24 +392,12 @@ def _print_correction_stubs(saint_names, owiki_titles) -> None:
     print("}")
 
 
-# Canonical order: scrape, then ingest icons, then saints, then notify.
-_MODES = {"wiki": run_wiki, "icons": run_icons, "saints": run_saints,
-          "enrich": run_enrich, "notify": run_notify, "stats": run_stats,
-          "review": run_review}
-
-# Modes excluded from an 'all' ingest run: read-only reports (stats, review),
-# plus 'enrich', which 'saints' already runs internally when
-# orthodoxwiki_weight > 0 — including it in 'all' would just redo that work.
-_EXCLUDED_FROM_ALL = {"stats", "review", "enrich"}
-
-
-def resolve_modes(selected) -> list:
-    """Expand 'all', dedupe, and force canonical order. None -> ['wiki']."""
-    if not selected:
-        return ["wiki"]
-    if "all" in selected:
-        return [m for m in _MODES if m not in _EXCLUDED_FROM_ALL]
-    return [m for m in _MODES if m in selected]
+# The loopable ingest subcommands (as opposed to the read-only stats/review
+# reports and the one-shot export). 'all' runs these except 'enrich', which
+# 'saints' already covers internally when orthodoxwiki_weight > 0.
+_INGEST_FUNCS = {"wiki": run_wiki, "icons": run_icons, "saints": run_saints,
+                 "enrich": run_enrich, "notify": run_notify}
+_ALL_SEQUENCE = ["wiki", "icons", "saints", "notify"]
 
 
 async def run_once(config, modes: list) -> None:
@@ -416,7 +405,16 @@ async def run_once(config, modes: list) -> None:
     try:
         await db.apply_schema()
         for mode in modes:
-            await _MODES[mode](config, db)
+            await _INGEST_FUNCS[mode](config, db)
+    finally:
+        await db.close()
+
+
+async def run_readonly(config, func) -> None:
+    db = await create_storage(config.database)
+    try:
+        await db.apply_schema()
+        await func(config, db)
     finally:
         await db.close()
 
@@ -430,10 +428,9 @@ async def run_export_once(config, output_path: str) -> None:
         await db.close()
 
 
-async def main_crawl_async(args) -> int:
+async def main_ingest_async(args, modes: list) -> int:
     config = load_config(args.config)
-    config.icons.force_recrawl = bool(args.force_recrawl)
-    modes = resolve_modes(args.mode)
+    config.icons.force_recrawl = bool(getattr(args, "force_recrawl", False))
     label = "+".join(modes)
 
     if args.loop:
@@ -454,6 +451,12 @@ async def main_crawl_async(args) -> int:
     return 0
 
 
+async def main_readonly_async(args, func) -> int:
+    config = load_config(args.config)
+    await run_readonly(config, func)
+    return 0
+
+
 async def main_export_async(args) -> int:
     config = load_config(args.config)
     await run_export_once(config, args.output)
@@ -464,41 +467,66 @@ def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="OrthodoxWiki category scraper")
     sub = parser.add_subparsers(dest="command", required=True)
 
-    crawl = sub.add_parser(
-        "crawl", help="Crawl OrthodoxWiki and/or ingest the Icon & Saints data layer "
-                       "(today's default CLI, unchanged).")
-    crawl.add_argument("-c", "--config", default="scraper.conf",
-                       help="Path to the HOCON config file (default: scraper.conf)")
-    crawl.add_argument("--mode", action="append", choices=[*_MODES, "all"],
-                       help="What to run; repeatable (e.g. --mode wiki --mode icons). "
-                            "'wiki' (OrthodoxWiki scraper, default), 'icons' (licensed "
-                            "icon/saints ingestion), 'saints' (Wikipedia saint-name "
-                            "roster + OrthodoxWiki enrichment, no icons/licensing), "
-                            "'enrich' (OrthodoxWiki enrichment only, skipping the "
-                            "Wikipedia ingest phase — reuses saints/pages already in "
-                            "the DB), 'notify' (daily follower notifications), or "
-                            "'all'. Runs in order: wiki, icons, saints, notify ('all' "
-                            "excludes 'enrich', already covered by 'saints').")
-    crawl.add_argument("--loop", metavar="DURATION", default=None,
-                       help="Run continuously, sleeping this long between passes "
-                            "(e.g. '6h', '30 minutes'). Default: run once and exit.")
-    crawl.add_argument("--force-recrawl", action="store_true",
+    # Shared by every subcommand.
+    common = argparse.ArgumentParser(add_help=False)
+    common.add_argument("-c", "--config", default="scraper.conf",
+                        help="Path to the HOCON config file (default: scraper.conf)")
+    common.add_argument("-v", "--verbose", action="store_true",
+                        help="Enable debug logging.")
+
+    # Shared by every long-running ingest subcommand (not the read-only reports
+    # or the one-shot export).
+    loopable = argparse.ArgumentParser(add_help=False, parents=[common])
+    loopable.add_argument("--loop", metavar="DURATION", default=None,
+                          help="Run continuously, sleeping this long between passes "
+                               "(e.g. '6h', '30 minutes'). Default: run once and exit.")
+
+    sub.add_parser("wiki", parents=[loopable],
+                   help="OrthodoxWiki category scraper (default crawl).")
+
+    icons = sub.add_parser("icons", parents=[loopable],
+                           help="Licensed Icon & Saints ingestion pipeline "
+                                "(Met/Wikimedia/Wikipedia/WikiArt/ICONSAINT).")
+    icons.add_argument("--force-recrawl", action="store_true",
+                       help="Ignore icons.recrawl_after and re-fetch every discovered "
+                            "record this run (conditional GET still skips unchanged "
+                            "bytes).")
+
+    sub.add_parser("saints", parents=[loopable],
+                   help="Wikipedia saint-name roster (QID + licensed bio/aliases/"
+                        "feast/description) + OrthodoxWiki enrichment.")
+
+    sub.add_parser("enrich", parents=[loopable],
+                   help="OrthodoxWiki enrichment only, skipping the Wikipedia ingest "
+                        "phase — reuses saints/pages already in the DB.")
+
+    sub.add_parser("notify", parents=[loopable],
+                   help="Daily follower-notification job (feast/nameday/veneration/"
+                        "new-icon).")
+
+    sub.add_parser("stats", parents=[common],
+                   help="Read-only coverage report (saints with bios/feast days, "
+                        "needs-review, icons linked/orphan, claims).")
+
+    sub.add_parser("review", parents=[common],
+                   help="Read-only worklist: HOCON correction stubs for the "
+                        "needs-review pile.")
+
+    all_p = sub.add_parser("all", parents=[loopable],
+                           help="Run wiki, icons, saints, then notify in sequence "
+                                "(enrich is already covered by saints).")
+    all_p.add_argument("--force-recrawl", action="store_true",
                        help="Icons: ignore icons.recrawl_after and re-fetch every "
                             "discovered record this run (conditional GET still "
                             "skips unchanged bytes).")
-    crawl.add_argument("-v", "--verbose", action="store_true",
-                       help="Enable debug logging.")
 
     export = sub.add_parser(
-        "export", help="Publish a flattened, licensing-filtered SQLite file "
-                        "(approved icons + servable saints) for the Android app.")
-    export.add_argument("-c", "--config", default="scraper.conf",
-                        help="Path to the HOCON config file (default: scraper.conf)")
+        "export", parents=[common],
+        help="Publish a flattened, licensing-filtered SQLite file "
+             "(approved icons + servable saints) for the Android app.")
     export.add_argument("--output", required=True, metavar="PATH",
                         help="Where to write the flattened SQLite file. Rebuilt "
                              "from scratch every run.")
-    export.add_argument("-v", "--verbose", action="store_true",
-                        help="Enable debug logging.")
 
     return parser
 
@@ -515,7 +543,17 @@ def main() -> int:
     for noisy in ("aiosqlite", "asyncio", "aiohttp", "asyncpg"):
         logging.getLogger(noisy).setLevel(logging.WARNING)
 
-    coro = main_export_async(args) if args.command == "export" else main_crawl_async(args)
+    if args.command == "export":
+        coro = main_export_async(args)
+    elif args.command == "stats":
+        coro = main_readonly_async(args, run_stats)
+    elif args.command == "review":
+        coro = main_readonly_async(args, run_review)
+    elif args.command == "all":
+        coro = main_ingest_async(args, _ALL_SEQUENCE)
+    else:  # wiki, icons, saints, enrich, notify
+        coro = main_ingest_async(args, [args.command])
+
     try:
         return asyncio.run(coro)
     except KeyboardInterrupt:
