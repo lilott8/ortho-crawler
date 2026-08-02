@@ -97,6 +97,10 @@ continuously-running process, and `icons`/`all` additionally take
 # saints/pages already in the DB — handy after a fresh `wiki` crawl):
 ./.venv/bin/python main.py enrich --config scraper.conf
 
+# Orthodox feast days from the orthocal.info calendar (the fixed Menaion) —
+# also the source of ~1600 commemorations the Wikipedia roster doesn't have:
+./.venv/bin/python main.py calendar --config scraper.conf
+
 # Daily follower-notification job (feast/nameday/veneration/new-icon):
 ./.venv/bin/python main.py notify --config scraper.conf
 
@@ -106,8 +110,8 @@ continuously-running process, and `icons`/`all` additionally take
 # Read-only worklist: HOCON correction stubs for the needs-review pile:
 ./.venv/bin/python main.py review --config scraper.conf
 
-# Everything in one supervised process (wiki, icons, saints, then notify —
-# 'enrich' is skipped, 'saints' already covers it):
+# Everything in one supervised process (wiki, icons, saints, calendar, then
+# notify — 'enrich' is skipped, 'saints' already covers it):
 ./.venv/bin/python main.py all --config scraper.conf --loop 6h
 ```
 
@@ -137,7 +141,10 @@ It runs two passes against the same database the ingest subcommands write to
    `icon_tags`/`saint_tags` links are kept only when both sides made the cut.
 2. **Flatten** — writes those rows into a fresh SQLite file: `saints`,
    `icons` (image bytes inlined as `image_data BLOB` — no separate asset
-   folder to ship), `tags`, and the three join tables.
+   folder to ship), `tags`, and the three join tables. `saints.id`/`icons.id`
+   are carried over **verbatim** from the source DB (plain `INTEGER PRIMARY
+   KEY`, not autoincrement-reassigned) — the app's `follows`/`favorites` key on
+   these ids server-side, so a full rebuild must never renumber them.
 
 No `--loop` — this is an on-demand publish step, not a long-running process.
 See [docs/cli-export-prd.md](docs/cli-export-prd.md) for the full design.
@@ -361,10 +368,16 @@ own `rate_limit` and `http` blocks (separate budget — different hosts).
 ## Saints: multi-source claims (`saints`)
 
 Saints are built by merging signals from several sources into one record, keyed
-by **Wikidata QID** (so "St. John Chrysostom" and "John Chrysostom" are the same
-saint). Each source contributes *claims* to a `saint_claims` ledger; a per-field
-reducer folds them into the servable `saints.*` columns. See
-[`docs/saints-redesign.md`](docs/saints-redesign.md) for the full design.
+by **Wikidata QID** where there is one (so "St. John Chrysostom" and "John
+Chrysostom" are the same saint). Each source contributes *claims* to a
+`saint_claims` ledger; a per-field reducer folds them into the servable
+`saints.*` columns. See [`docs/saints-redesign.md`](docs/saints-redesign.md) for
+the full design.
+
+Two of the three sources — Wikipedia and OrthodoxWiki — are article-shaped and
+QID-anchored, and are covered below. The third,
+[the calendar](#the-calendar-source-calendar), is not: it is keyed by
+commemoration string and supplies most of the roster by count.
 
 What a `saints` run does:
 
@@ -390,17 +403,61 @@ observable in real time.
 
 Merge rules: **per-field reducers**, not a single overwrite. Scalar fields
 (`bio`) take the highest-weight *license-cleared* claim; multi-valued fields
-(`alt_names`, `feast_day`) union all values in weight order. **Facts** (`feast_day`,
-names, the CC0 `description`) are servable without a license; **prose** (`bio`) is
-withheld unless a license is captured — so `saints.bio_text` is served only when
-`saints.bio_license` is set. (Different fields carry different licensing
-contracts — that's by design.)
+(`alt_names`, `feast_day`) union all values in weight order. A tie (two claims
+at the same weight) is broken by ledger insertion order, deterministically —
+the reducer's fetch is `ORDER BY id`, not left to the database's unspecified
+scan order. **Facts** (`feast_day`, names, the CC0 `description`) are servable
+without a license; **prose** (`bio`) is withheld unless a license is captured —
+so `saints.bio_text` is served only when `saints.bio_license` is set.
+(Different fields carry different licensing contracts — that's by design.)
 
 Configure it in the `saints { … }` block of [`scraper.conf`](scraper.conf):
 `enabled`, `wikipedia_articles` (article **titles**, not URLs), `max_records`,
 the source weights `wikipedia_weight` / `orthodoxwiki_weight`, and `rate_limit`
 (politeness for the Wikipedia/Wikidata HTTP calls). Coarse, per-type licensing
 overrides live in the top-level `license_policies` list.
+
+### The calendar source (`calendar`)
+
+[orthocal.info](https://orthocal.info) is the third saint source, and the only
+one built around the **liturgical calendar** rather than around articles. It
+supplies the fixed Menaion: for each day of the year, who is commemorated. Two
+things come out of it — authoritative Orthodox feast dates for saints you
+already have, and roughly **1600 commemorations the Wikipedia roster doesn't
+have at all**, which is what makes a "who is commemorated today" view possible.
+
+One leap year is the entire calendar: the data is cyclical (of 908 slavic
+commemorations, exactly 2 differed between 2024 and 2025, and both were
+liturgical rubrics). A run is **24 requests** — twelve whole-month calls per
+tradition — and takes about 25 seconds.
+
+Two design points worth knowing, because they're unusual for this codebase:
+
+- **Commemoration strings are the identity, verbatim.** orthocal returns bare
+  strings (`"St Athanasius the Great, Patr. of Alexandria"`) with no
+  identifier, and automated resolution to a Wikidata QID was measured and
+  rejected — `wbsearchentities` finds nothing for ~90% of them, and Wikipedia
+  full-text search silently returns a *wrong* QID about half the time
+  (`Helikonis the Martyr` → Ferenc Kazinczy, a Hungarian poet). So orthocal
+  saints are stored under their exact string with `qid` left NULL, and the ~25
+  rows that look like a saint you already have are proposed to you by `review`
+  rather than merged by machine. Details and the full measurements:
+  [`docs/orthocal-calendar-prd.md`](docs/orthocal-calendar-prd.md).
+- **Facts only, never prose.** It writes exactly two claims — `feast_day` and a
+  cleaned-up `alt_names` — both of which are `FACT_FIELDS`, servable with no
+  license. The API's `stories` field (HTML lives of saints, unclear provenance)
+  is never fetched.
+
+Because so many of these saints have no QID, the Android export threshold is
+`qid IS NOT NULL **OR** feast_day IS NOT NULL`: we ship a saint if we know who
+they are *or* when they're commemorated. Notifications need no special wiring —
+`sync_recurring_events` already expands `saints.feast_day` into events.
+
+Configure it in the `orthocal { … }` block: `enabled`, `year` (**must be a leap
+year** — Feb 29 carries a real commemoration, and the loader rejects a non-leap
+value rather than losing it silently), `traditions` (`slavic` and/or `greek`;
+neither is a superset of the other), `weight` (150 — above Wikipedia, so the
+liturgical date sorts first), and `rate_limit`.
 
 ### Corrections & review (`review`)
 
@@ -418,24 +475,39 @@ the audit trail), applied on every run:
   sources (e.g. a bad Wikidata feast claim) — `feast_day` is a union field, so
   nothing else can make a bad date disappear.
 - **`owiki_qid`** (`{ title, qid }`) — map an OrthodoxWiki page straight to a QID.
+- **`orthocal_qid`** (`{ name, qid }`) — declare that an orthocal commemoration
+  string *is* a saint you already have. Its claims attach to that saint, and any
+  row already created under the verbatim string is merged away — its followers
+  moving with it. This is the **only** way two saint rows ever become one.
 
 Run **`review`** to get the worklist: it prints ready-to-edit HOCON
-correction stubs (`{ name = "…", qid = "" }`) for the needs-review pile and
-unmatched OrthodoxWiki pages, capped to keep you focused on the few that matter.
-Fill in the QIDs, paste into your `.conf`, re-run.
+correction stubs (`{ name = "…", qid = "" }`) for the needs-review pile,
+unmatched OrthodoxWiki pages, calendar merge candidates, and saints whose
+orthocal and Wikidata feast days disagree completely — capped to keep you
+focused on the few that matter. Fill in the QIDs, paste into your `.conf`,
+re-run.
+
+The calendar stubs deliberately leave `qid = ""` and put the suggested saint in
+a trailing comment, even though the tool knows it. The matcher folds away the
+dating parenthetical that is often the only disambiguator, so it will cheerfully
+propose `Holy Martyr Anthony (2nd c.)` → `Anthony the Great` — different people,
+four centuries apart. A merge is irreversible; read the comment before filling
+in the QID.
 
 ### Visibility (`stats`)
 
 `stats` prints a read-only coverage report straight from the ledger:
 saints total, saints with a servable bio, saints with a feast day, needs-review
-count, icons total/approved/linked/orphan, and claims in the ledger — the quick
-answer to "what do we actually have, and where are the gaps."
+count, icons total/approved/linked/orphan, claims in the ledger, plus how many
+saints carry an orthocal feast day and how many feast divergences are pending —
+the quick answer to "what do we actually have, and where are the gaps."
 
 ## Files
 
 | File | Purpose |
 | --- | --- |
-| [`main.py`](main.py) | CLI entry point: one subcommand per operation (`wiki`, `icons`, `saints`, `enrich`, `notify`, `stats`, `review`, `all`, `export`). |
+| [`main.py`](main.py) | CLI entry point: one subcommand per operation (`wiki`, `icons`, `saints`, `enrich`, `calendar`, `notify`, `stats`, `review`, `all`, `export`). |
+| [`orthocal.py`](orthocal.py) | orthocal.info calendar source: month fetch, rubric denylist, commemoration-string cleaning/normalization. |
 | [`export.py`](export.py) | Android export: consolidate (licensing-filtered query + image read) then flatten (write the SQLite file). |
 | [`config.py`](config.py) | HOCON loading + duration parsing into typed dataclasses. |
 | [`mediawiki.py`](mediawiki.py) | Async MediaWiki API client (category enumeration, content fetch). |

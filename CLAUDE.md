@@ -39,9 +39,10 @@ python3 -m venv .venv
 ./.venv/bin/python main.py wiki --config scraper.conf -v     # debug logging
 ```
 
-One subcommand per operation: `wiki`, `icons`, `saints`, `enrich`, `notify`,
-`stats`, `review`, `all` (wiki→icons→saints→notify in sequence), `export`. See
-the README's "Usage" section for the full list and which flags each accepts.
+One subcommand per operation: `wiki`, `icons`, `saints`, `enrich`, `calendar`,
+`notify`, `stats`, `review`, `all` (wiki→icons→saints→calendar→notify in
+sequence), `export`. See the README's "Usage" section for the full list and
+which flags each accepts.
 
 There is no test suite. Verify changes by byte-compiling and running a small
 live crawl against SQLite:
@@ -70,13 +71,23 @@ Flat module layout; the crawl pipeline lives in `scraper.py`.
 - `ratelimit.py` — token bucket (sustained rate + burst) and a concurrency
   semaphore, combined in `RateLimiter` (an async context manager).
 - `licenses.py` — maps OrthodoxWiki license templates to normalized license info.
+- `orthocal.py` — orthocal.info calendar source (`calendar` subcommand): month
+  fetch, rubric denylist, commemoration-string cleaning/normalization. Pure/sync
+  except `fetch_tradition_year`; `python3 orthocal.py` runs its self-check.
 - `storage.py` — backend-agnostic `Storage` ABC + `create_storage()` factory +
   shared `parse_ts`. `storage_postgres.py` (asyncpg) and `storage_sqlite.py`
   (aiosqlite) implement it.
 - `scraper.py` — `Scraper.run()`: discover → mark_seen → crawl stale → reconcile
   deletions.
+- `export.py` — Android export (`export` subcommand): Pass 1 `consolidate()`
+  reads the licensing-filtered subset (`Storage.export_*` methods) and inlines
+  image bytes off disk; Pass 2 `_flatten()` writes a fresh, self-contained
+  SQLite file (full rebuild every run, `saints.id`/`icons.id` preserved
+  verbatim — no new ids assigned on export, since `follows`/`favorites`
+  already key on the source DB's `saints.id`). See
+  `docs/cli-export-prd.md`.
 
-### Icon & Saints data layer (subcommands: `saints` / `icons` / `notify` / `stats` / `review`)
+### Icon & Saints data layer (subcommands: `saints` / `icons` / `enrich` / `calendar` / `notify` / `stats` / `review`)
 
 A licensing-first consumer data layer independent of the wiki scraper, in the
 same DB, **disabled by default** (`saints.enabled` / `icons.enabled`). Two
@@ -91,6 +102,10 @@ per-field reducer materializes the winners into `saints.*`. Modules:
   QID/aliases/feast(`P841`)/CC0 description, with a `qid_overrides` correction
   hook); `resolve_qid` (wbsearchentities, shared with icons); `clean_wikitext_lead`
   + `build_name_index`/`normalize_name` for OrthodoxWiki enrichment.
+  `build_name_index` drops (not first-wins) a normalized name/alias claimed by
+  two *different* saint ids — a bare Wikidata alias shared across saints (e.g.
+  "John") must never silently misattach a bio; a missed match is safe, a wrong
+  one isn't.
 - `main.run_saints` — Wikipedia spine → `_apply_feast_corrections` →
   `_enrich_from_orthodoxwiki` (reuses crawled `pages`, matches by override→name→
   QID). Logged per saint (`[saints N] …`) with phase + end-of-run summaries
@@ -98,8 +113,12 @@ per-field reducer materializes the winners into `saints.*`. Modules:
   needs-review pile; `run_stats` prints `coverage()`.
 - `storage.py` — `reduce_claims`/`materialized_saint_columns` (per-field:
   `FACT_FIELDS` servable w/o license, `MULTI_VALUED_FIELDS` union→JSON array,
-  scalars take-top by weight); `set_claims` (replace a source's whole
-  contribution), `recompute_saint`, `CURATED_WEIGHT` (corrections always win).
+  scalars take-top by weight, ties broken by ledger insertion order — both
+  backends' `recompute_saint` query is `ORDER BY id` so this is actually
+  deterministic, not scan-order-dependent); `set_claims` (replace a source's
+  whole contribution), `suppress_claim_values` (delete a specific wrong value
+  from every *other* source — the escape hatch a union field otherwise lacks),
+  `recompute_saint`, `CURATED_WEIGHT` (corrections always win).
 
 **Icons = a per-record license gate** (the original pipeline):
 
@@ -113,13 +132,36 @@ per-field reducer materializes the winners into `saints.*`. Modules:
   once-per-day-per-user dedup. Reads `saints.feast_day` (a JSON array) via
   `sync_recurring_events`.
 
-**Corrections** (`corrections { saint_qid, feast, owiki_qid }` in config) are the
+**The calendar is a third saint source, and the odd one out** (`orthocal.py` +
+`main.run_calendar`, `docs/orthocal-calendar-prd.md`). orthocal.info's per-day
+`saints[]` is the fixed Menaion — cyclical, so one **leap** year (Feb 29 has a
+commemoration) is the whole calendar at 24 requests (12 months × 2 traditions,
+`slavic`+`greek`, each its own `sources` row so tradition stays recoverable per
+claim). Unlike every other saint path it is **not QID-anchored**: entries are
+bare strings, automated QID resolution was measured and rejected (wbsearchentities
+finds ~10%; Wikipedia full-text is ~50% *wrong* and fails silently), so the
+verbatim string is `canonical_name` and `qid` stays NULL. It writes exactly two
+claims, `feast_day` + a cleaned `alt_names` — both FACT_FIELDS, **never prose**
+(the API's `stories` is never fetched). ~1600 of its ~1625 commemorations are
+saints the Wikipedia spine doesn't have; the ~25 that collide are surfaced by
+`review` as `orthocal_qid` stubs and merged **only** by an operator, never
+automatically. `_feast_divergences` flags saints whose orthocal and Wikidata
+dates share nothing (a union field can't self-correct); `merge_saint_by_name`
+repoints `follows` before deleting the loser, since `follows.target_id` has no FK.
+
+**Corrections** (`corrections { saint_qid, feast, owiki_qid, orthocal_qid }` in config) are the
 declarative needs-review workflow — operator-curated, version-controlled, applied
 each run; `review` lists candidates as stubs. Feast corrections enter the
-ledger as a `curated` source at `CURATED_WEIGHT`.
+ledger as a `curated` source at `CURATED_WEIGHT`; a `feast` entry's `remove`
+list additionally suppresses a specific wrong value from another source (e.g.
+a bad Wikidata `P841` claim) via `suppress_claim_values` — `days` alone can
+only add, since `feast_day` is a union field.
 
 Invariants here: **only `crawl_status='approved'` is servable** (icons); the gate
-fails closed; **different saint fields carry different licensing contracts** —
+fails closed; **the saint export threshold is `qid IS NOT NULL OR feast_day IS
+NOT NULL`** — deliberately not `qid` alone, or the ~1600 QID-less calendar saints
+would be complete server-side and absent on-device; **different saint fields
+carry different licensing contracts** —
 prose (`bio`) is withheld while its `*_license` IS NULL, while facts (`feast_day`,
 `alt_names`, CC0 `description`) are core data served without a license; corrections
 always win the reducer; dates are **UTC** end-to-end (`new_icon_added` event_date,

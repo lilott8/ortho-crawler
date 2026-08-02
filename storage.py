@@ -292,8 +292,35 @@ class Storage(abc.ABC):
 
     @abc.abstractmethod
     async def all_saint_names(self) -> List[dict]:
-        """Rows of {id, canonical_name, alt_names, qid} for building name and QID
-        indexes (OrthodoxWiki enrichment matches crawled pages by name, then QID)."""
+        """Rows of {id, canonical_name, alt_names, qid, feast_day} for building
+        name and QID indexes (OrthodoxWiki enrichment matches crawled pages by
+        name, then QID; the calendar ingest matches commemoration strings)."""
+
+    @abc.abstractmethod
+    async def feast_day_claims(self) -> List[dict]:
+        """Every feast_day claim as {saint_id, canonical_name, source, value}.
+
+        The materialized ``saints.feast_day`` array is a union with the
+        contributing source folded away, so this is the only way to see *which*
+        source claimed a date — needed to spot orthocal/Wikidata divergence and
+        to tell orthocal-created saints from the Wikipedia spine.
+        """
+
+    @abc.abstractmethod
+    async def merge_saint_by_name(self, canonical_name: str, winner_id: int) -> bool:
+        """Merge the saint stored under ``canonical_name`` into ``winner_id``.
+
+        Repoints ``follows``/``icon_saints``/``saint_tags`` at the winner (deduped
+        — the loser and winner may share rows), drops the loser's claims, then
+        deletes the loser. Returns False when there is nothing to merge.
+
+        ``follows.target_id`` is a bare integer with no foreign key (it's
+        polymorphic over saints and icons), so deleting a followed saint would
+        otherwise leave an orphan that ``notifications.py`` silently stops
+        matching — no error, just a user who quietly stops being notified.
+        Repointing is the whole reason this is one atomic method and not a
+        delete.
+        """
 
     @abc.abstractmethod
     async def fetch_saint_candidate_pages(self) -> List[dict]:
@@ -367,8 +394,16 @@ CURATED_WEIGHT = 1_000_000
 # both backends, so it's defined once here instead of duplicated per backend.
 # Table-qualified: the m2m export queries join saints against icons, which also
 # has a `description` column, so a bare column name would be ambiguous there.
+# The identity clause is `qid OR feast_day`, not `qid` alone: we ship a saint if
+# we know *who* they are or *when* they are commemorated. Orthocal supplies ~1600
+# commemorations that Wikidata has no item for (automated QID resolution was
+# measured and rejected — docs/orthocal-calendar-prd.md); gating on `qid` alone
+# would leave them complete server-side and missing on-device, which is the wrong
+# half to be complete. The bare-name guard survives: no identity *and* no date
+# still means no export.
 SAINT_EXPORT_THRESHOLD_SQL = (
-    "saints.qid IS NOT NULL AND (saints.bio_license IS NOT NULL "
+    "(saints.qid IS NOT NULL OR saints.feast_day IS NOT NULL) "
+    "AND (saints.bio_license IS NOT NULL "
     "OR saints.feast_day IS NOT NULL OR saints.alt_names IS NOT NULL "
     "OR saints.description IS NOT NULL)"
 )

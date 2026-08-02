@@ -4,7 +4,7 @@
 Usage:
     python3 main.py wiki --config scraper.conf
     python3 main.py wiki --config scraper.conf --loop 6h   # run forever, sleeping between passes
-    python3 main.py all --config scraper.conf --loop 6h    # wiki, icons, saints, notify in sequence
+    python3 main.py all --config scraper.conf --loop 6h    # wiki, icons, saints, calendar, notify in sequence
     python3 main.py export --config scraper.conf --output flattened.db
 """
 
@@ -31,6 +31,10 @@ from export import run_export
 from saint_sources import (ORTHODOXWIKI_LICENSE, WIKIPEDIA_LICENSE,
                            build_name_index, clean_wikitext_lead, fetch_saint_records,
                            normalize_name, resolve_qid)
+from orthocal import (ORTHOCAL_ATTRIBUTION, ORTHOCAL_LICENSE,
+                      build_commemoration_index, clean_commemoration,
+                      fetch_tradition_year, is_orthocal_source,
+                      normalize_commemoration, source_name)
 
 log = logging.getLogger("ortho_scraper")
 
@@ -335,6 +339,203 @@ async def run_enrich(config, db) -> None:
     await _enrich_from_orthodoxwiki(config, db)
 
 
+@dataclass
+class CalendarRunStats:
+    """Per-run counters for the orthocal calendar ingest."""
+    started: float = field(default_factory=time.monotonic)
+    commemorations: int = 0     # distinct strings fetched this run
+    created: int = 0            # new saint rows
+    updated: int = 0            # strings that already had a row
+    attached: int = 0           # routed onto an existing saint by correction
+    merged: int = 0             # duplicate rows merged away by correction
+    feast_claims: int = 0
+    alias_claims: int = 0
+    missing: int = 0            # orthocal saints whose string didn't reappear
+
+    def elapsed(self) -> float:
+        return time.monotonic() - self.started
+
+
+async def run_calendar(config, db) -> None:
+    """One pass of the orthocal.info calendar ingest (feast days + roster).
+
+    Commemoration strings are the identity, verbatim — no QID resolution. See
+    ``docs/orthocal-calendar-prd.md`` for the measurements behind that.
+    """
+    oc = config.orthocal
+    if not oc.enabled:
+        log.warning("orthocal.enabled is false in the config; nothing to ingest.")
+        return
+    corr = config.corrections
+    headers = {"User-Agent": config.scraper.user_agent}
+    rl = oc.rate_limit
+    limiter = RateLimiter(requests_per_second=rl.requests_per_second, burst=rl.burst,
+                          max_concurrency=rl.max_concurrency)
+    stats = CalendarRunStats()
+
+    log.info("=" * 64)
+    log.info("Calendar ingest starting | orthocal.info %d | traditions: %s | weight %d",
+             oc.year, ", ".join(oc.traditions), oc.weight)
+    log.info("=" * 64)
+
+    # Snapshot before writing: which names already exist (created vs updated),
+    # and which saints orthocal already owns (the rename-drift counter).
+    roster = await db.all_saint_names()
+    existing_names = {s["canonical_name"] for s in roster}
+    qid_index = {s["qid"]: s["id"] for s in roster if s.get("qid")}
+    prior = await db.feast_day_claims()
+    prior_orthocal = {r["canonical_name"] for r in prior if is_orthocal_source(r["source"])}
+
+    per_tradition = {}
+    async with aiohttp.ClientSession(headers=headers) as session:
+        http = _HttpJson(session, limiter)
+        for tradition in oc.traditions:
+            src = await db.upsert_source(
+                name=source_name(tradition), base_license=ORTHOCAL_LICENSE,
+                attribution_template=ORTHOCAL_ATTRIBUTION,
+                requires_per_item_check=False,
+                notes=f"orthocal.info {tradition} calendar, {oc.year} "
+                      f"(fixed Menaion; names + dates only, no prose).")
+            days = await fetch_tradition_year(http, oc.year, tradition)
+            per_tradition[tradition] = (src.source_id, days)
+            log.info("[calendar] %s: %d commemoration(s) across the year.",
+                     tradition, len(days))
+
+    names = sorted(set().union(*(d.keys() for _, d in per_tradition.values()))
+                   if per_tradition else set())
+    stats.commemorations = len(names)
+    total = len(names)
+    for i, name in enumerate(names, 1):
+        try:
+            saint_id = await _resolve_calendar_saint(db, name, corr, qid_index, stats)
+            if name in existing_names:
+                stats.updated += 1
+            else:
+                stats.created += 1
+            alias = clean_commemoration(name)
+            for source_id, days in per_tradition.values():
+                dates = sorted(days.get(name) or ())
+                if not dates:
+                    continue
+                # Facts, not prose: no license, servable by the FACT_FIELDS rule.
+                await db.set_claims(saint_id, "feast_day", dates, source_id,
+                                    oc.weight, None, None)
+                stats.feast_claims += len(dates)
+                if alias:
+                    await db.set_claims(saint_id, "alt_names", [alias], source_id,
+                                        oc.weight, None, None)
+                    stats.alias_claims += 1
+            await db.recompute_saint(saint_id)
+        except Exception as exc:  # noqa: BLE001 - one bad entry must not sink the run
+            log.warning("[calendar] skipping %r after error: %s", name, exc)
+        if i % 100 == 0 or i == total:
+            pct = 100.0 * i / total if total else 100.0
+            log.info("[calendar %d/%d %4.1f%%] %d created, %d updated, %d attached "
+                     "by correction in %.0fs.", i, total, pct, stats.created,
+                     stats.updated, stats.attached, stats.elapsed())
+
+    # Rename drift: a string that stops appearing leaves its old row behind with a
+    # stale (but historically correct) feast day. Counted, not reconciled — see
+    # the PRD; a stale saint is harmless in a way a stale wiki page is not.
+    stats.missing = len(prior_orthocal - set(names))
+    await _log_calendar_summary(db, stats)
+
+
+async def _resolve_calendar_saint(db, name, corr, qid_index, stats) -> int:
+    """Saint id for a commemoration string: correction first, else verbatim.
+
+    A ``corrections.orthocal_qid`` entry is the operator saying "this string is
+    that saint" — claims go onto the existing saint, and any row already created
+    under the verbatim string is merged away (carrying its follows with it).
+    """
+    qid = corr.orthocal_qid.get(name)
+    if qid:
+        target = qid_index.get(qid)
+        if target is None:
+            target = await db.get_saint_id_by_qid(qid)
+        if target is None:
+            log.warning("[calendar] orthocal_qid correction %r -> %s skipped — no "
+                        "seeded saint has that QID.", name, qid)
+        else:
+            if await db.merge_saint_by_name(name, target):
+                stats.merged += 1
+                log.info("[calendar] merged %r into saint %d (%s).", name, target, qid)
+            stats.attached += 1
+            return target
+    return await db.upsert_saint(name)
+
+
+def _calendar_merge_candidates(roster, claims):
+    """(orthocal name, roster name, roster qid) triples worth a human look.
+
+    Strict normalized equality between an orthocal-created saint and one from the
+    Wikipedia spine. Advisory only — the normalizer drops the dating parenthetical
+    that is often the sole disambiguator (``Holy Martyr Anthony (2nd c.)`` folds
+    onto ``Anthony the Great``, a different person), so these are proposals for
+    ``corrections.orthocal_qid``, never automatic merges.
+    """
+    orthocal_ids = {r["saint_id"] for r in claims if is_orthocal_source(r["source"])}
+    by_id = {s["id"]: s for s in roster}
+    spine_index = build_commemoration_index(
+        [s for s in roster if s["id"] not in orthocal_ids])
+    out = []
+    for sid in orthocal_ids:
+        s = by_id.get(sid)
+        if not s:
+            continue
+        match = spine_index.get(normalize_commemoration(s["canonical_name"]))
+        if match is not None and match != sid:
+            out.append((s["canonical_name"], by_id[match]["canonical_name"],
+                        by_id[match].get("qid")))
+    return sorted(out)
+
+
+def _feast_divergences(claims, qid_by_id=None):
+    """(name, qid, orthocal dates, other dates) where the two sets share nothing.
+
+    `feast_day` is a union field, so orthocal can only *add* a date — it can never
+    correct a wrong Wikidata P841 one, and the saint ends up commemorated twice a
+    year with one of them wrong. Total disagreement is the signal that a curated
+    `feast` correction is needed. Curated claims are excluded: the operator
+    already ruled there, and re-listing it would nag forever.
+    """
+    qid_by_id = qid_by_id or {}
+    by_saint = {}
+    for r in claims:
+        if r["source"] == "curated":
+            continue
+        e = by_saint.setdefault(r["saint_id"],
+                                {"name": r["canonical_name"], "id": r["saint_id"],
+                                 "oc": set(), "other": set()})
+        key = "oc" if is_orthocal_source(r["source"]) else "other"
+        e[key].add(r["value"])
+    return sorted((e["name"], qid_by_id.get(e["id"]) or "",
+                   sorted(e["oc"]), sorted(e["other"]))
+                  for e in by_saint.values()
+                  if e["oc"] and e["other"] and not (e["oc"] & e["other"]))
+
+
+async def _log_calendar_summary(db, stats: CalendarRunStats) -> None:
+    roster = await db.all_saint_names()
+    claims = await db.feast_day_claims()
+    candidates = _calendar_merge_candidates(roster, claims)
+    divergences = _feast_divergences(claims)
+    log.info("=" * 64)
+    log.info("Calendar ingest complete in %.1fs", stats.elapsed())
+    log.info("  Fetched   : %d commemoration(s)", stats.commemorations)
+    log.info("  Saints    : %d created, %d updated, %d attached by correction "
+             "(%d row(s) merged)", stats.created, stats.updated, stats.attached,
+             stats.merged)
+    log.info("  Claims    : %d feast, %d alias", stats.feast_claims, stats.alias_claims)
+    log.info("  Review    : %d merge candidate(s), %d feast divergence(s) — run "
+             "`review` for stubs", len(candidates), len(divergences))
+    if stats.missing:
+        log.warning("  Drift     : %d orthocal saint(s) did not reappear this run "
+                    "(upstream rename?); their rows keep the old feast day.",
+                    stats.missing)
+    log.info("=" * 64)
+
+
 async def run_stats(config, db) -> None:
     """Print a unified coverage report (read-only) — the saints/icons visibility."""
     c = await db.coverage()
@@ -346,6 +547,14 @@ async def run_stats(config, db) -> None:
     log.info("  Icons  : %d total | %d approved | %d linked to a saint | %d orphan",
              c["icons_total"], c["icons_approved"], c["icons_linked"], c["icons_orphan"])
     log.info("  Claims : %d in the ledger", c["claims_total"])
+    # Derived in Python from the claims ledger rather than added to coverage():
+    # the source split lives in saint_claims, and one read beats a new column in
+    # two backends' coverage queries.
+    claims = await db.feast_day_claims()
+    orthocal_saints = {r["saint_id"] for r in claims if is_orthocal_source(r["source"])}
+    log.info("  Calendar: %d saint(s) with an orthocal feast day | %d feast "
+             "divergence(s) between orthocal and other sources",
+             len(orthocal_saints), len(_feast_divergences(claims)))
     log.info("=" * 64)
 
 
@@ -366,13 +575,23 @@ async def run_review(config, db) -> None:
     unmatched = [p["title"] for p in pages
                  if normalize_name(p["title"]) not in name_index]
 
+    # Calendar worklist: orthocal rows that look like a saint we already have,
+    # and saints whose orthocal and Wikidata feast days disagree completely.
+    claims = await db.feast_day_claims()
+    candidates = _calendar_merge_candidates(saints, claims)
+    divergences = _feast_divergences(claims, {s["id"]: s.get("qid") for s in saints})
+
     log.info("Review worklist: %d needs-review saint(s), %d unmatched OrthodoxWiki "
-             "page(s); showing up to %d of each below.",
-             c["saints_needs_review"], len(unmatched), REVIEW_CAP)
-    _print_correction_stubs(names, unmatched[:REVIEW_CAP])
+             "page(s), %d calendar merge candidate(s), %d feast divergence(s); "
+             "showing up to %d of each below.",
+             c["saints_needs_review"], len(unmatched), len(candidates),
+             len(divergences), REVIEW_CAP)
+    _print_correction_stubs(names, unmatched[:REVIEW_CAP],
+                            candidates[:REVIEW_CAP], divergences[:REVIEW_CAP])
 
 
-def _print_correction_stubs(saint_names, owiki_titles) -> None:
+def _print_correction_stubs(saint_names, owiki_titles,
+                            calendar_candidates=(), divergences=()) -> None:
     # ponytail: print (not log) on purpose — this block is the command's product,
     # meant to be copy-pasted into a .conf; log timestamps would corrupt it.
     def esc(s):
@@ -389,6 +608,30 @@ def _print_correction_stubs(saint_names, owiki_titles) -> None:
         for t in owiki_titles:
             print(f'    {{ title = "{esc(t)}", qid = "" }}')
         print("  ]")
+    if calendar_candidates:
+        # The suggested saint is a trailing comment, never a prefilled qid: these
+        # are normalized-name collisions, and a rubber-stamped wrong QID merges
+        # two different saints irreversibly. Confirm the person, then fill it in.
+        print("  # Calendar rows that may duplicate a saint you already have.")
+        print("  # Verify each (the dating parenthetical is the usual tie-break),")
+        print("  # then fill in the qid of the saint it should merge into.")
+        print("  orthocal_qid = [")
+        for name, match, qid in calendar_candidates:
+            print(f'    {{ name = "{esc(name)}", qid = "" }}'
+                  f'   # looks like: {match}{f" ({qid})" if qid else ""}')
+        print("  ]")
+    if divergences:
+        # A union field can only gain values, so a wrong P841 date needs an
+        # explicit `remove`. Left blank: emitting a prefilled remove list would
+        # delete another source's claim on paste, sight unseen.
+        print("  # Saints whose orthocal and other-source feast days fully disagree.")
+        print("  # Fill `days` with the correct date(s) and `remove` with the wrong")
+        print("  # ones; a union field cannot drop a value any other way.")
+        print("  feast = [")
+        for name, qid, oc_days, other_days in divergences:
+            print(f'    {{ qid = "{esc(qid)}", days = [], remove = [] }}'
+                  f'   # {name}: orthocal {oc_days} vs {other_days}')
+        print("  ]")
     print("}")
 
 
@@ -396,8 +639,11 @@ def _print_correction_stubs(saint_names, owiki_titles) -> None:
 # reports and the one-shot export). 'all' runs these except 'enrich', which
 # 'saints' already covers internally when orthodoxwiki_weight > 0.
 _INGEST_FUNCS = {"wiki": run_wiki, "icons": run_icons, "saints": run_saints,
-                 "enrich": run_enrich, "notify": run_notify}
-_ALL_SEQUENCE = ["wiki", "icons", "saints", "notify"]
+                 "enrich": run_enrich, "calendar": run_calendar, "notify": run_notify}
+# 'calendar' sits after 'saints' so its merge-candidate matching sees the full
+# roster, and before 'notify' so the new feast days reach sync_recurring_events
+# in the same pass.
+_ALL_SEQUENCE = ["wiki", "icons", "saints", "calendar", "notify"]
 
 
 async def run_once(config, modes: list) -> None:
@@ -500,6 +746,10 @@ def _build_parser() -> argparse.ArgumentParser:
                    help="OrthodoxWiki enrichment only, skipping the Wikipedia ingest "
                         "phase — reuses saints/pages already in the DB.")
 
+    sub.add_parser("calendar", parents=[loopable],
+                   help="orthocal.info calendar ingest: Orthodox feast days (and the "
+                        "commemorations themselves) from the fixed Menaion.")
+
     sub.add_parser("notify", parents=[loopable],
                    help="Daily follower-notification job (feast/nameday/veneration/"
                         "new-icon).")
@@ -513,8 +763,8 @@ def _build_parser() -> argparse.ArgumentParser:
                         "needs-review pile.")
 
     all_p = sub.add_parser("all", parents=[loopable],
-                           help="Run wiki, icons, saints, then notify in sequence "
-                                "(enrich is already covered by saints).")
+                           help="Run wiki, icons, saints, calendar, then notify in "
+                                "sequence (enrich is already covered by saints).")
     all_p.add_argument("--force-recrawl", action="store_true",
                        help="Icons: ignore icons.recrawl_after and re-fetch every "
                             "discovered record this run (conditional GET still "
@@ -551,7 +801,7 @@ def main() -> int:
         coro = main_readonly_async(args, run_review)
     elif args.command == "all":
         coro = main_ingest_async(args, _ALL_SEQUENCE)
-    else:  # wiki, icons, saints, enrich, notify
+    else:  # wiki, icons, saints, enrich, calendar, notify
         coro = main_ingest_async(args, [args.command])
 
     try:

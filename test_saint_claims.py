@@ -367,6 +367,69 @@ async def test_curated_feast_correction():
     await db.close()
 
 
+async def test_merge_saint_by_name_carries_follows():
+    """Merging an orthocal row into a real saint must carry its followers.
+
+    `follows.target_id` is polymorphic (saint|icon) so it has no foreign key —
+    nothing in the DB stops a merge from orphaning a follow, and the failure is
+    silent: notifications.py simply stops matching. Also covers the dedupe path,
+    where the user already follows both rows.
+    """
+    tmp = os.path.join(tempfile.mkdtemp(), "merge.db")
+    db = await SqliteStorage.connect(DatabaseConfig(backend="sqlite", path=tmp))
+    await db.apply_schema()
+    oc = await db.upsert_source("orthocal_slavic", "MIT", None, False)
+    winner = await db.upsert_saint_by_qid("Q237583", "Mary of Egypt")
+    loser = await db.upsert_saint("Ven. Mary of Egypt")
+    other = await db.upsert_saint("Ven. Alypius the Stylite")
+    await db.set_claims(loser, "feast_day", ["04-01"], oc.source_id, 150, None, None)
+
+    async with db._conn.execute("INSERT INTO users (id) VALUES (1)"):
+        pass
+    for uid, target in ((1, loser), (1, winner), (1, other)):
+        async with db._conn.execute(
+                "INSERT INTO follows (user_id, target_type, target_id) VALUES (?,'saint',?)",
+                (uid, target)):
+            pass
+    await db._conn.commit()
+
+    assert await db.merge_saint_by_name("Ven. Mary of Egypt", winner) is True
+    # Idempotent: nothing left under that name to merge a second time.
+    assert await db.merge_saint_by_name("Ven. Mary of Egypt", winner) is False
+    # Merging a name onto itself is a no-op, not a self-delete.
+    assert await db.merge_saint_by_name("Ven. Alypius the Stylite", other) is False
+
+    async with db._conn.execute(
+            "SELECT target_id FROM follows WHERE target_type='saint' ORDER BY target_id") as cur:
+        targets = [r["target_id"] for r in await cur.fetchall()]
+    assert targets == sorted([winner, other]), targets   # deduped, none orphaned
+    async with db._conn.execute(
+            "SELECT COUNT(*) AS n FROM saints WHERE id = ?", (loser,)) as cur:
+        assert (await cur.fetchone())["n"] == 0
+    async with db._conn.execute(
+            "SELECT COUNT(*) AS n FROM saint_claims WHERE saint_id = ?", (loser,)) as cur:
+        assert (await cur.fetchone())["n"] == 0
+    await db.close()
+
+
+async def test_export_threshold_admits_qidless_with_feast():
+    """A calendar saint has no QID but a real feast day, and must still export —
+    gating on `qid` alone would leave ~1600 of them stranded server-side."""
+    tmp = os.path.join(tempfile.mkdtemp(), "thresh.db")
+    db = await SqliteStorage.connect(DatabaseConfig(backend="sqlite", path=tmp))
+    await db.apply_schema()
+    oc = await db.upsert_source("orthocal_greek", "MIT", None, False)
+    dated = await db.upsert_saint("Ven. Alypius the Stylite")
+    await db.set_claims(dated, "feast_day", ["11-26"], oc.source_id, 150, None, None)
+    await db.recompute_saint(dated)
+    bare = await db.upsert_saint("A Name And Nothing Else")
+
+    ids = {r["id"] for r in await db.export_saints()}
+    assert dated in ids, "qid-less saint with a feast day must export"
+    assert bare not in ids, "no identity and no date must still be excluded"
+    await db.close()
+
+
 async def test_feast_correction_remove():
     """A `remove` correction suppresses a specific wrong date contributed by
     another source — the union reducer otherwise can't drop just one value."""
@@ -457,6 +520,8 @@ if __name__ == "__main__":
     asyncio.run(test_multi_feast_storage())
     asyncio.run(test_description_and_needs_review())
     asyncio.run(test_curated_feast_correction())
+    asyncio.run(test_merge_saint_by_name_carries_follows())
+    asyncio.run(test_export_threshold_admits_qidless_with_feast())
     asyncio.run(test_feast_correction_remove())
     test_build_name_index_ambiguous_alias()
     asyncio.run(test_orthodoxwiki_enrichment())

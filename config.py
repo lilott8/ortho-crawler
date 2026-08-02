@@ -15,6 +15,8 @@ from typing import Dict, List, Optional
 
 from pyhocon import ConfigFactory
 
+from orthocal import is_leap_year
+
 
 def expand_path(value: str) -> str:
     """Expand ``~`` and ``$VARS`` in a configured filesystem path.
@@ -296,9 +298,17 @@ class Corrections:
     # otherwise remove a wrong date, e.g. a bad Wikidata P841 claim).
     feast_remove: Dict[str, List[str]] = field(default_factory=dict)
     owiki_qid: Dict[str, str] = field(default_factory=dict)        # OrthodoxWiki title -> QID
+    # Orthocal commemoration string -> QID of the *existing* saint it belongs to.
+    # The merge instruction: orthocal's claims attach to that saint instead of
+    # creating a row, and any row already created under the verbatim string is
+    # merged away. Sourced from the `review` worklist — never automatic, because
+    # matching these strings by machine was measured and rejected (see
+    # docs/orthocal-calendar-prd.md).
+    orthocal_qid: Dict[str, str] = field(default_factory=dict)
 
     def __bool__(self) -> bool:
-        return bool(self.saint_qid or self.feast or self.feast_remove or self.owiki_qid)
+        return bool(self.saint_qid or self.feast or self.feast_remove
+                    or self.owiki_qid or self.orthocal_qid)
 
 
 @dataclass
@@ -345,6 +355,31 @@ class SaintsConfig:
 
 
 @dataclass
+class OrthocalConfig:
+    """orthocal.info calendar ingest — the fixed-Menaion feast-day source.
+
+    Supplies Orthodox feast dates (and, for most commemorations, the saint rows
+    themselves) independently of the Wikipedia spine. See
+    ``docs/orthocal-calendar-prd.md``.
+    """
+    enabled: bool = False
+    # Must be a leap year: Feb 29 carries a real commemoration (Ven. John
+    # Cassian), which silently vanishes from a non-leap year's data.
+    year: int = 2024
+    # `greek` is the larger set (1622 vs 908 strings) but is NOT a superset —
+    # 9 slavic-only commemorations, including Greatmartyr Catherine of
+    # Alexandria. Ingest both; each becomes its own row in `sources`.
+    traditions: List[str] = field(default_factory=lambda: ["slavic", "greek"])
+    # Above saints.wikipedia_weight (100) so the liturgical date sorts first in
+    # the multi-valued feast_day array; far below CURATED_WEIGHT.
+    weight: int = 150
+    # 12 requests per tradition per year — light, but stay polite to a small
+    # volunteer service.
+    rate_limit: "RateLimitConfig" = field(default_factory=lambda: RateLimitConfig(
+        requests_per_second=1.0, burst=2, max_concurrency=1))
+
+
+@dataclass
 class DatabaseConfig:
     backend: str = "postgres"  # "postgres" or "sqlite"
 
@@ -376,6 +411,7 @@ class Config:
     database: DatabaseConfig
     icons: IconsConfig = field(default_factory=IconsConfig)
     saints: SaintsConfig = field(default_factory=SaintsConfig)
+    orthocal: OrthocalConfig = field(default_factory=OrthocalConfig)
     license_policies: List[LicensePolicy] = field(default_factory=list)
     corrections: Corrections = field(default_factory=Corrections)
 
@@ -507,7 +543,7 @@ def _load_corrections(conf) -> Corrections:
     node = conf.get("corrections", None)
     if not node:
         return Corrections()
-    saint_qid, feast, feast_remove, owiki_qid = {}, {}, {}, {}
+    saint_qid, feast, feast_remove, owiki_qid, orthocal_qid = {}, {}, {}, {}, {}
     for item in node.get("saint_qid", []) or []:
         if item.get("name") and item.get("qid"):
             saint_qid[str(item["name"])] = str(item["qid"])
@@ -519,8 +555,11 @@ def _load_corrections(conf) -> Corrections:
     for item in node.get("owiki_qid", []) or []:
         if item.get("title") and item.get("qid"):
             owiki_qid[str(item["title"])] = str(item["qid"])
+    for item in node.get("orthocal_qid", []) or []:
+        if item.get("name") and item.get("qid"):
+            orthocal_qid[str(item["name"])] = str(item["qid"])
     return Corrections(saint_qid=saint_qid, feast=feast, feast_remove=feast_remove,
-                       owiki_qid=owiki_qid)
+                       owiki_qid=owiki_qid, orthocal_qid=orthocal_qid)
 
 
 def _load_saints(conf) -> SaintsConfig:
@@ -541,6 +580,38 @@ def _load_saints(conf) -> SaintsConfig:
         max_records=int(node.get("max_records", d.max_records)),
         wikipedia_weight=int(node.get("wikipedia_weight", d.wikipedia_weight)),
         orthodoxwiki_weight=int(node.get("orthodoxwiki_weight", d.orthodoxwiki_weight)),
+        rate_limit=rate_limit,
+    )
+
+
+def _load_orthocal(conf) -> OrthocalConfig:
+    node = conf.get("orthocal", None)
+    if node is None:
+        return OrthocalConfig()
+    d = OrthocalConfig()
+    rl = node.get("rate_limit", {})
+    rate_limit = RateLimitConfig(
+        requests_per_second=float(rl.get("requests_per_second", d.rate_limit.requests_per_second)),
+        burst=int(rl.get("burst", d.rate_limit.burst)),
+        max_concurrency=int(rl.get("max_concurrency", d.rate_limit.max_concurrency)),
+    )
+    year = int(node.get("year", d.year))
+    # Fail loudly at load: a non-leap year silently drops Feb 29's commemoration
+    # rather than erroring anywhere downstream.
+    if not is_leap_year(year):
+        raise ValueError(
+            f"orthocal.year must be a leap year (got {year}); Feb 29 carries a "
+            "commemoration that a non-leap year's data omits entirely.")
+    traditions = [str(t).lower() for t in node.get("traditions", d.traditions)]
+    unknown = [t for t in traditions if t not in ("slavic", "greek")]
+    if unknown:
+        raise ValueError(f"orthocal.traditions: unknown tradition(s) {unknown}; "
+                         "the API accepts 'slavic' and 'greek'.")
+    return OrthocalConfig(
+        enabled=bool(node.get("enabled", False)),
+        year=year,
+        traditions=traditions,
+        weight=int(node.get("weight", d.weight)),
         rate_limit=rate_limit,
     )
 
@@ -588,6 +659,6 @@ def load_config(path: str) -> Config:
     )
 
     return Config(scraper=scraper, database=database, icons=_load_icons(conf),
-                  saints=_load_saints(conf),
+                  saints=_load_saints(conf), orthocal=_load_orthocal(conf),
                   license_policies=_load_license_policies(conf),
                   corrections=_load_corrections(conf))

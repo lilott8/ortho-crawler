@@ -449,8 +449,60 @@ class PostgresStorage(Storage):
 
     async def all_saint_names(self):
         rows = await self._pool.fetch(
-            "SELECT id, canonical_name, alt_names, qid FROM saints")
+            "SELECT id, canonical_name, alt_names, qid, feast_day FROM saints")
         return [dict(r) for r in rows]
+
+    async def feast_day_claims(self):
+        rows = await self._pool.fetch(
+            """SELECT c.saint_id, s.canonical_name, src.name AS source, c.value
+               FROM saint_claims c
+               JOIN saints s   ON s.id = c.saint_id
+               JOIN sources src ON src.id = c.source_id
+               WHERE c.field = 'feast_day'""")
+        return [dict(r) for r in rows]
+
+    async def merge_saint_by_name(self, canonical_name, winner_id) -> bool:
+        async with self._pool.acquire() as conn:
+            async with conn.transaction():
+                loser = await conn.fetchval(
+                    "SELECT id FROM saints WHERE canonical_name = $1", canonical_name)
+                if loser is None or loser == winner_id:
+                    return False
+                # Repoint the rows the winner doesn't already have, then drop the
+                # leftovers — an UPDATE alone would collide with the winner's own
+                # rows on each table's primary key.
+                await conn.execute(
+                    """UPDATE follows SET target_id = $1
+                       WHERE target_type = 'saint' AND target_id = $2
+                         AND NOT EXISTS (
+                             SELECT 1 FROM follows f WHERE f.user_id = follows.user_id
+                               AND f.target_type = 'saint' AND f.target_id = $1)""",
+                    winner_id, loser)
+                await conn.execute(
+                    "DELETE FROM follows WHERE target_type = 'saint' AND target_id = $1",
+                    loser)
+                await conn.execute(
+                    """UPDATE icon_saints SET saint_id = $1 WHERE saint_id = $2
+                         AND NOT EXISTS (
+                             SELECT 1 FROM icon_saints x
+                              WHERE x.icon_id = icon_saints.icon_id AND x.saint_id = $1)""",
+                    winner_id, loser)
+                await conn.execute("DELETE FROM icon_saints WHERE saint_id = $1", loser)
+                await conn.execute(
+                    """UPDATE saint_tags SET saint_id = $1 WHERE saint_id = $2
+                         AND NOT EXISTS (
+                             SELECT 1 FROM saint_tags x
+                              WHERE x.tag_id = saint_tags.tag_id AND x.saint_id = $1)""",
+                    winner_id, loser)
+                await conn.execute("DELETE FROM saint_tags WHERE saint_id = $1", loser)
+                # The loser's claims are the calendar ingest's own, about to be
+                # rewritten against the winner — dropping beats migrating into a
+                # UNIQUE(saint_id, field, source_id, value) collision.
+                await conn.execute("DELETE FROM saint_claims WHERE saint_id = $1", loser)
+                await conn.execute("DELETE FROM events "
+                                   "WHERE target_type = 'saint' AND target_id = $1", loser)
+                await conn.execute("DELETE FROM saints WHERE id = $1", loser)
+                return True
 
     async def fetch_saint_candidate_pages(self):
         rows = await self._pool.fetch(
