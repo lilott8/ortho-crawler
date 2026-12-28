@@ -27,6 +27,7 @@ from scraper import Scraper
 from icon_pipeline import IconPipeline
 from notifications import run_daily_notifications
 from icon_sources import _HttpJson
+from curate import load_items, serve
 from export import run_export
 from saint_sources import (ORTHODOXWIKI_LICENSE, WIKIPEDIA_LICENSE,
                            build_name_index, clean_wikitext_lead, fetch_saint_records,
@@ -665,11 +666,11 @@ async def run_readonly(config, func) -> None:
         await db.close()
 
 
-async def run_export_once(config, output_path: str) -> None:
+async def run_export_once(config, args) -> None:
     db = await create_storage(config.database)
     try:
         await db.apply_schema()
-        await run_export(db, output_path)
+        await run_export(db, args.output, args.curation, args.images)
     finally:
         await db.close()
 
@@ -705,7 +706,20 @@ async def main_readonly_async(args, func) -> int:
 
 async def main_export_async(args) -> int:
     config = load_config(args.config)
-    await run_export_once(config, args.output)
+    await run_export_once(config, args)
+    return 0
+
+
+def main_curate(args) -> int:
+    """Not async: the page is served from the main thread once items are read."""
+    async def load():
+        db = await create_storage(load_config(args.config).database)
+        try:
+            await db.apply_schema()
+            return await load_items(db)
+        finally:
+            await db.close()
+    serve(asyncio.run(load()), args.curation, args.port)
     return 0
 
 
@@ -770,12 +784,24 @@ def _build_parser() -> argparse.ArgumentParser:
                             "discovered record this run (conditional GET still "
                             "skips unchanged bytes).")
 
+    # Shared by the two commands that read your decisions.
+    curated = argparse.ArgumentParser(add_help=False, parents=[common])
+    curated.add_argument("--curation", default="curation.json", metavar="PATH",
+                         help="Your approve/reject decisions (default: curation.json).")
+
+    curate = sub.add_parser(
+        "curate", parents=[curated],
+        help="Open a local page to approve saints and icons for the app.")
+    curate.add_argument("--port", type=int, default=8765)
+
     export = sub.add_parser(
-        "export", parents=[common],
-        help="Publish a flattened, licensing-filtered SQLite file "
-             "(approved icons + servable saints) for the Android app.")
+        "export", parents=[curated],
+        help="Publish the approved catalog for the Android app: a SQLite file "
+             "of text and links, plus resized images.")
+    export.add_argument("--images", default="published/icons", metavar="DIR",
+                        help="Where to write the images (default: published/icons).")
     export.add_argument("--output", required=True, metavar="PATH",
-                        help="Where to write the flattened SQLite file. Rebuilt "
+                        help="Where to write the SQLite file. Rebuilt "
                              "from scratch every run.")
 
     return parser
@@ -793,7 +819,9 @@ def main() -> int:
     for noisy in ("aiosqlite", "asyncio", "aiohttp", "asyncpg"):
         logging.getLogger(noisy).setLevel(logging.WARNING)
 
-    if args.command == "export":
+    if args.command == "curate":
+        coro = None
+    elif args.command == "export":
         coro = main_export_async(args)
     elif args.command == "stats":
         coro = main_readonly_async(args, run_stats)
@@ -805,7 +833,7 @@ def main() -> int:
         coro = main_ingest_async(args, [args.command])
 
     try:
-        return asyncio.run(coro)
+        return main_curate(args) if args.command == "curate" else asyncio.run(coro)
     except KeyboardInterrupt:
         log.info("Interrupted; exiting.")
         return 130

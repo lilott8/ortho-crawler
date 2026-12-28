@@ -1,5 +1,8 @@
 # CLI subcommands + Android export — PRD
 
+> **The `export` design here is replaced** (2026-12-28): it now exports only what
+> `curate` approved, with images as separate files. See the README.
+
 Status: **implemented, then superseded.** The `crawl`/`export` split described
 below shipped as designed, but a later grilling session replaced `crawl
 --mode X` with one top-level subcommand per mode (`wiki`, `icons`, `saints`,

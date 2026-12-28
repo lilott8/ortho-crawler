@@ -79,13 +79,12 @@ Flat module layout; the crawl pipeline lives in `scraper.py`.
   (aiosqlite) implement it.
 - `scraper.py` — `Scraper.run()`: discover → mark_seen → crawl stale → reconcile
   deletions.
-- `export.py` — Android export (`export` subcommand): Pass 1 `consolidate()`
-  reads the licensing-filtered subset (`Storage.export_*` methods) and inlines
-  image bytes off disk; Pass 2 `_flatten()` writes a fresh, self-contained
-  SQLite file (full rebuild every run, `saints.id`/`icons.id` preserved
-  verbatim — no new ids assigned on export, since `follows`/`favorites`
-  already key on the source DB's `saints.id`). See
-  `docs/cli-export-prd.md`.
+- `curate.py` + `curate.html` + `curation.py` — the `curate` subcommand: a page on
+  127.0.0.1 for approving saints and icons, saving to the committed `curation.json`.
+  Ids (`saint:<QID>`, `icon:<sha1 of uri>`) are saved in people's apps; never change them.
+- `export.py` — `export` subcommand: approved items only, on top of the license gate
+  (`Storage.export_*`), into a small SQLite file plus WebP images in `published/icons`.
+  Every entry carries a credit. Self-check: `test_curation.py`.
 
 ### Icon & Saints data layer (subcommands: `saints` / `icons` / `enrich` / `calendar` / `notify` / `stats` / `review`)
 
@@ -160,7 +159,8 @@ only add, since `feast_day` is a union field.
 Invariants here: **only `crawl_status='approved'` is servable** (icons); the gate
 fails closed; **the saint export threshold is `qid IS NOT NULL OR feast_day IS
 NOT NULL`** — deliberately not `qid` alone, or the ~1600 QID-less calendar saints
-would be complete server-side and absent on-device; **different saint fields
+would drop out of the servable set (the app is stricter: `curate` offers only saints
+with a QID and a bio); **different saint fields
 carry different licensing contracts** —
 prose (`bio`) is withheld while its `*_license` IS NULL, while facts (`feast_day`,
 `alt_names`, CC0 `description`) are core data served without a license; corrections
