@@ -82,6 +82,10 @@ Flat module layout; the crawl pipeline lives in `scraper.py`.
 - `curate.py` + `curate.html` + `curation.py` — the `curate` subcommand: a page on
   127.0.0.1 for approving saints and icons, saving to the committed `curation.json`.
   Ids (`saint:<QID>`, `icon:<sha1 of uri>`) are saved in people's apps; never change them.
+- `saint_rule.py` — `run_saints` approves/rejects clear cases into `curation.json` with
+  `"auto": true`, only for keys with no entry (hand decisions always win, nothing flips).
+  A failed Wikidata lookup (`facts is None`) must never count as "not a saint".
+  Self-check: `test_saint_rule.py` replays 475 hand decisions.
 - `export.py` — `export` subcommand: approved items only, on top of the license gate
   (`Storage.export_*`), into a small SQLite file plus WebP images in `published/icons`.
   Every entry carries a credit. Self-check: `test_curation.py`.
@@ -207,7 +211,9 @@ SQLite rebuilds the derived ledger). Keep both backends in lockstep.
   - **5xx / network / timeout** (`aiohttp.ClientError`, `asyncio.TimeoutError`):
     *transient* — retry with jittered exponential backoff, log retries at DEBUG,
     warn only on exhaustion (`_HttpJson` and `MediaWikiClient._get` already do this).
-  - **4xx** (404 deleted/missing, 403, ...): *permanent* — do **not** retry.
+  - **429** in `_HttpJson`: *transient* — wait for `Retry-After`, then retry. Wikipedia
+    sends it on long saint runs, and skipping would lose saints.
+  - **Other 4xx** (404 deleted/missing, 403, ...): *permanent* — do **not** retry.
     Skip the one bad item, log at DEBUG/WARNING, and keep the batch/loop going.
     One bad object must never derail the whole run.
   - **MediaWiki "soft" errors**: `action=parse`/`action=query` on a missing page

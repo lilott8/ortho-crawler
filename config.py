@@ -348,6 +348,9 @@ class SaintsConfig:
     # Weight of OrthodoxWiki bio claims (enrichment) — below Wikipedia, so it only
     # wins a saint's bio when Wikipedia has none. 0 disables the enrichment pass.
     orthodoxwiki_weight: int = 50
+    # Runtime value set from --curation; not read from the config file. Automatic
+    # saint decisions are saved here; None saves none.
+    curation_path: Optional[str] = None
     # Politeness for Wikipedia/Wikidata HTTP calls (article fetch + QID resolve).
     # Conservative default; bumpable since these are light, non-bulk lookups.
     rate_limit: "RateLimitConfig" = field(default_factory=lambda: RateLimitConfig(

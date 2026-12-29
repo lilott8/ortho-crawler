@@ -34,6 +34,7 @@
   <img id="image" alt="">
   <label for="name">Name shown in the app</label>
   <input id="name">
+  <p id="auto" hidden>Decided automatically. Approve or Reject to make it your own decision.</p>
   <p id="feasts"></p>
   <div id="links">
     <label for="pick">Saints shown (optional; approve saints first)</label>
@@ -62,6 +63,8 @@ const approvedSaints = () => items.filter(i => i.kind === "saint" && decisions[i
 function refill() {
   queue = items.filter(i => i.kind === $("kind").value &&
     (decisions[i.key]?.status ?? "todo") === $("show").value);
+  // Automatic decisions first: those are the ones nobody has looked at.
+  queue.sort((a, b) => !!decisions[b.key]?.auto - !!decisions[a.key]?.auto);
   at = 0;
   render();
 }
@@ -76,6 +79,7 @@ function render() {
   $("count").textContent = item ? `${at + 1} of ${queue.length}` : "";
   if (!item) return;
   const saved = decisions[item.key], icon = item.kind === "icon";
+  $("auto").hidden = !saved?.auto;
   $("name").value = saved?.name ?? item.name;
   $("text").textContent = item.text;
   $("credit").textContent = item.credit;

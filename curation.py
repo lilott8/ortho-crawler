@@ -1,4 +1,6 @@
-"""Your approve/reject decisions for the app's catalog, kept in ``curation.json``.
+"""The approve/reject decisions for the app's catalog, kept in ``curation.json``.
+
+The ones ``saints`` makes by itself (``saint_rule``) carry ``"auto": true``.
 
 The file is committed and lives outside the database on purpose: the database can
 be rebuilt from its sources, the decisions can't. Items are keyed by something
@@ -34,6 +36,17 @@ def load(path: str) -> Dict[str, dict]:
     if not isinstance(decisions, dict):
         raise ValueError(f"{path} is not a JSON object")
     return decisions
+
+
+def add_auto(path: str, new: Dict[str, dict]) -> int:
+    """Save automatic decisions for keys that have none yet; return how many. An
+    existing entry is never changed: hand decisions win, and an automatic one can't
+    flip by itself while its id is in use in people's apps."""
+    current = load(path)
+    added = {k: {**v, "auto": True} for k, v in new.items() if k not in current}
+    if added:
+        save(path, {**current, **added})
+    return len(added)
 
 
 def save(path: str, decisions: Dict[str, dict]) -> None:
