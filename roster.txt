@@ -1,0 +1,130 @@
+# Saints for the app's first catalog: one English Wikipedia title per line.
+# Draft for editing. Delete a line to drop a saint; add a line to include one.
+
+# The Theotokos, the Forerunner and the angels
+Mary, mother of Jesus
+John the Baptist
+Michael (archangel)
+Gabriel
+
+# Family of the Lord and Old Testament
+Saint Joseph
+Joachim
+Saint Anne
+Simeon the God-receiver
+Abraham
+Moses
+David
+Elijah
+Isaiah
+Daniel (biblical figure)
+
+# Apostles, evangelists and early disciples
+Saint Peter
+Paul the Apostle
+Andrew the Apostle
+James the Great
+John the Apostle
+Philip the Apostle
+Bartholomew the Apostle
+Matthew the Apostle
+Thomas the Apostle
+Mark the Evangelist
+Luke the Evangelist
+Saint Stephen
+Barnabas
+Saint Timothy
+Mary Magdalene
+Photini
+Thecla
+Lazarus of Bethany
+
+# Martyrs
+Ignatius of Antioch
+Polycarp
+Justin Martyr
+Saint George
+Demetrius of Thessaloniki
+Theodore Stratelates
+Theodore Tiron
+Saint Menas
+Saint Mercurius
+Saint Panteleimon
+Saints Cosmas and Damian
+Saint Blaise
+Saint Christopher
+Forty Martyrs of Sebaste
+Catherine of Alexandria
+Saint Barbara
+Margaret the Virgin
+Paraskevi of Rome
+Anastasia of Sirmium
+Euphemia
+Kyriaki the Great Martyr
+Agatha of Sicily
+Agnes of Rome
+Perpetua and Felicity
+
+# Hierarchs and teachers
+Saint Nicholas
+Basil of Caesarea
+Gregory of Nazianzus
+John Chrysostom
+Athanasius of Alexandria
+Cyril of Alexandria
+Cyril of Jerusalem
+Gregory of Nyssa
+Saint Spyridon
+Irenaeus
+Ambrose
+Augustine of Hippo
+Pope Leo I
+Maximus the Confessor
+John of Damascus
+Photios I of Constantinople
+Gregory Palamas
+Mark of Ephesus
+Nectarios of Aegina
+
+# Monastics and ascetics
+Anthony the Great
+Pachomius the Great
+Macarius of Egypt
+Mary of Egypt
+Ephrem the Syrian
+Simeon Stylites
+Sabbas the Sanctified
+John Climacus
+Isaac of Nineveh
+Moses the Black
+Benedict of Nursia
+Athanasius the Athonite
+Symeon the New Theologian
+Sergius of Radonezh
+Seraphim of Sarov
+Paisios of Mount Athos
+Porphyrios of Kafsokalyvia
+Silouan the Athonite
+Xenia of Saint Petersburg
+
+# Rulers, missionaries and enlighteners
+Constantine the Great
+Helena, mother of Constantine I
+Saints Cyril and Methodius
+Vladimir the Great
+Olga of Kiev
+Saint Nino
+Saint Sava
+Saint Patrick
+Brigid of Kildare
+Alexander Nevsky
+
+# Recent saints and saints of America
+Herman of Alaska
+Innocent of Alaska
+Tikhon of Moscow
+Raphael of Brooklyn
+John of Shanghai and San Francisco
+Princess Elisabeth of Hesse and by Rhine
+Maria Skobtsova
+Olga Michael
