@@ -1,0 +1,146 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>Approve saints and icons</title>
+<style>
+  :root { color-scheme: light dark; }
+  body { font: 16px/1.5 system-ui; max-width: 760px; margin: 0 auto; padding: 16px 16px 96px; }
+  header { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+  header span { margin-left: auto; }
+  img { display: block; max-width: 100%; max-height: 55vh; margin: 12px auto; }
+  label { display: block; margin-top: 12px; font-weight: 600; }
+  input, select { font: inherit; padding: 6px; }
+  #name, #pick { width: 100%; box-sizing: border-box; }
+  #text { white-space: pre-wrap; }
+  #credit { font-size: 13px; opacity: .75; overflow-wrap: anywhere; }
+  #saints button { margin: 6px 6px 0 0; }
+  footer { position: fixed; inset: auto 0 0; padding: 12px; background: Canvas; border-top: 1px solid GrayText;
+           display: flex; gap: 8px; justify-content: center; }
+  button { font: inherit; padding: 8px 16px; }
+  [hidden] { display: none !important; }
+</style>
+<header>
+  <select id="kind" aria-label="What to review">
+    <option value="saint">Saints</option><option value="icon">Icons</option>
+  </select>
+  <select id="show" aria-label="Which ones">
+    <option value="todo">To decide</option><option value="approved">Approved</option>
+    <option value="rejected">Rejected</option>
+  </select>
+  <span id="count" role="status"></span>
+</header>
+<main id="item">
+  <img id="image" alt="">
+  <label for="name">Name shown in the app</label>
+  <input id="name">
+  <p id="feasts"></p>
+  <div id="links">
+    <label for="pick">Saints shown (optional; approve saints first)</label>
+    <input id="pick" list="approved" placeholder="Type a name, then Enter">
+    <datalist id="approved"></datalist>
+    <div id="saints"></div>
+  </div>
+  <p id="text"></p>
+  <p id="credit"></p>
+</main>
+<p id="done" hidden>Nothing left here.</p>
+<p id="error" role="alert"></p>
+<footer>
+  <button id="back">← Back</button>
+  <button id="reject">Reject (R)</button>
+  <button id="skip">Skip (S)</button>
+  <button id="approve">Approve (A)</button>
+</footer>
+<script>
+const $ = id => document.getElementById(id);
+let items = [], decisions = {}, queue = [], at = 0, linked = [], busy = false;
+
+const nameOf = key => decisions[key]?.name ?? items.find(i => i.key === key)?.name ?? key;
+const approvedSaints = () => items.filter(i => i.kind === "saint" && decisions[i.key]?.status === "approved");
+
+function refill() {
+  queue = items.filter(i => i.kind === $("kind").value &&
+    (decisions[i.key]?.status ?? "todo") === $("show").value);
+  at = 0;
+  render();
+}
+
+function render() {
+  const item = queue[at];
+  $("error").textContent = "";
+  $("item").hidden = !item;
+  $("done").hidden = !!item;
+  for (const id of ["approve", "reject", "skip"]) $(id).disabled = !item;
+  $("back").disabled = at === 0;
+  $("count").textContent = item ? `${at + 1} of ${queue.length}` : "";
+  if (!item) return;
+  const saved = decisions[item.key], icon = item.kind === "icon";
+  $("name").value = saved?.name ?? item.name;
+  $("text").textContent = item.text;
+  $("credit").textContent = item.credit;
+  $("feasts").textContent = item.feast_days?.length ? "Feast days: " + item.feast_days.join(", ") : "";
+  $("image").hidden = $("links").hidden = !icon;
+  $("image").src = icon ? "/image/" + item.key : "";
+  if (icon) {
+    linked = [...(saved?.saints ?? item.suggested)];
+    $("pick").value = "";
+    $("approved").replaceChildren(...approvedSaints().map(s => new Option("", nameOf(s.key))));
+    renderLinked();
+  }
+  scrollTo(0, 0);
+}
+
+function renderLinked() {
+  $("saints").replaceChildren(...linked.map(key => {
+    const b = document.createElement("button");
+    b.textContent = nameOf(key) + " ✕";
+    b.setAttribute("aria-label", "Remove " + nameOf(key));
+    b.onclick = () => { linked = linked.filter(k => k !== key); renderLinked(); };
+    return b;
+  }));
+}
+
+function addPicked() {
+  const typed = $("pick").value.trim();
+  if (!typed) return true;
+  const saint = approvedSaints().find(s => nameOf(s.key).toLowerCase() === typed.toLowerCase());
+  if (!saint) { $("error").textContent = `"${typed}" isn't an approved saint.`; return false; }
+  if (!linked.includes(saint.key)) linked.push(saint.key);
+  $("pick").value = "";
+  $("error").textContent = "";
+  renderLinked();
+  return true;
+}
+
+async function decide(status) {
+  const item = queue[at];
+  if (!item || busy) return;
+  if (item.kind === "icon" && status === "approved" && !addPicked()) return;
+  busy = true;
+  const entry = { status, name: $("name").value };
+  if (item.kind === "icon") entry.saints = linked;
+  try {
+    const r = await fetch("/decide", { method: "POST", body: JSON.stringify({ key: item.key, ...entry }) });
+    if (!r.ok) throw new Error((await r.json()).error || r.status);
+    decisions[item.key] = entry;
+    at++;
+    render();
+  } catch (e) {
+    $("error").textContent = "Not saved: " + e.message;
+  } finally { busy = false; }
+}
+
+$("approve").onclick = () => decide("approved");
+$("reject").onclick = () => decide("rejected");
+$("skip").onclick = () => { if (queue[at] && !busy) { at++; render(); } };
+$("back").onclick = () => { if (at > 0 && !busy) { at--; render(); } };
+$("kind").onchange = $("show").onchange = refill;
+$("pick").onkeydown = e => { if (e.key === "Enter") { e.preventDefault(); addPicked(); } };
+addEventListener("keydown", e => {
+  if (e.target.matches("input, select") || e.metaKey || e.ctrlKey || e.altKey || e.repeat) return;
+  ({ a: $("approve"), r: $("reject"), s: $("skip") })[e.key.toLowerCase()]?.click();
+});
+fetch("/data").then(r => r.json()).then(d => { items = d.items; decisions = d.decisions; refill(); });
+</script>
+</html>

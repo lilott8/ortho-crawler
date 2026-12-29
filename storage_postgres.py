@@ -522,18 +522,18 @@ class PostgresStorage(Storage):
         rows = await self._pool.fetch(
             f"""SELECT id, canonical_name, qid, description, alt_names, feast_day,
                        CASE WHEN bio_license IS NOT NULL THEN bio_text END AS bio_text,
-                       bio_license
+                       bio_license,
+                       (SELECT c.attribution FROM saint_claims c
+                        WHERE c.saint_id = saints.id AND c.field = 'bio'
+                          AND c.source_id = saints.bio_source_id
+                          AND c.value = saints.bio_text LIMIT 1) AS bio_attribution
                 FROM saints WHERE {SAINT_EXPORT_THRESHOLD_SQL}""")
         return [dict(r) for r in rows]
 
     async def export_icons(self):
         rows = await self._pool.fetch(
-            f"""SELECT id, title, description, license, attribution, local_path
+            f"""SELECT id, uri, title, description, license, attribution, local_path
                 FROM icons WHERE {ICON_EXPORT_THRESHOLD_SQL}""")
-        return [dict(r) for r in rows]
-
-    async def export_tags(self):
-        rows = await self._pool.fetch("SELECT id, name FROM tags")
         return [dict(r) for r in rows]
 
     async def export_icon_saints(self):
@@ -542,21 +542,5 @@ class PostgresStorage(Storage):
                 FROM icon_saints
                 JOIN icons ON icons.id = icon_saints.icon_id AND {ICON_EXPORT_THRESHOLD_SQL}
                 JOIN saints ON saints.id = icon_saints.saint_id AND {SAINT_EXPORT_THRESHOLD_SQL}
-                """)
-        return [dict(r) for r in rows]
-
-    async def export_icon_tags(self):
-        rows = await self._pool.fetch(
-            f"""SELECT icon_tags.icon_id, icon_tags.tag_id
-                FROM icon_tags
-                JOIN icons ON icons.id = icon_tags.icon_id AND {ICON_EXPORT_THRESHOLD_SQL}
-                """)
-        return [dict(r) for r in rows]
-
-    async def export_saint_tags(self):
-        rows = await self._pool.fetch(
-            f"""SELECT saint_tags.saint_id, saint_tags.tag_id
-                FROM saint_tags
-                JOIN saints ON saints.id = saint_tags.saint_id AND {SAINT_EXPORT_THRESHOLD_SQL}
                 """)
         return [dict(r) for r in rows]

@@ -69,7 +69,7 @@ Set `database.backend` to `"postgres"` or `"sqlite"`.
 ## Usage
 
 Each thing the scraper can do is its own subcommand — `wiki`, `icons`,
-`saints`, `enrich`, `notify`, `stats`, `review`, `all`, `export`. All of them
+`saints`, `enrich`, `notify`, `stats`, `review`, `all`, `curate`, `export`. All of them
 share `-c/--config` and `-v/--verbose`; the ingest subcommands (`wiki`,
 `icons`, `saints`, `enrich`, `notify`, `all`) also share `--loop` for a
 continuously-running process, and `icons`/`all` additionally take
@@ -120,34 +120,34 @@ Each subcommand's own `--help` lists exactly the flags it accepts (e.g.
 since a read-only report has no recrawl to force). See
 [Icon & Saints data layer](#icon--saints-data-layer).
 
-## Android export
+## Choosing and exporting the app's catalog
 
-`export` publishes a self-contained, licensing-filtered SQLite file for the
-Android app to bundle or download — a full rebuild every run, never
-incremental:
+Nothing reaches the app until you approve it. The license gate checks rights, not
+subject, so it happily passes things that aren't saints or icons.
 
 ```sh
-./.venv/bin/python main.py export --config scraper.conf --output flattened.db
+# 1. Approve saints, then icons, at http://127.0.0.1:8765
+./.venv/bin/python main.py curate
+
+# 2. Write the app's database and the resized images
+./.venv/bin/python main.py export --output app.db
 ```
 
-It runs two passes against the same database the ingest subcommands write to
-(Postgres or SQLite per `database.backend`):
+- **`curation.json`** holds your decisions. Commit it: the database can be rebuilt from
+  its sources, your decisions can't. Items are keyed by Wikidata id or a hash of the
+  icon's address, never by row id.
+- **`app.db`** holds approved text, icon-saint links and credits. In the app's repo, run
+  `python3 tools/import_catalog.py path/to/app.db`.
+- **`published/icons/`** holds the images (WebP, 1200 px). Commit it; the "Icon images"
+  workflow publishes it to GitHub Pages. In the repo's settings, Pages must be on with
+  "GitHub Actions" as the source.
+- **To take an image down**, reject it in `curate`, export, and push. Images that are
+  merely no longer used stay, because installed app versions still ask for them.
 
-1. **Consolidate** — reads only the servable subset: icons with
-   `crawl_status = 'approved'`, and saints with a resolved Wikidata QID plus
-   at least one servable field (a licensed bio, or the license-free facts
-   `feast_day`/`alt_names`/`description`). Each exported icon's image bytes
-   are read off disk from its content-addressed path. `icon_saints`/
-   `icon_tags`/`saint_tags` links are kept only when both sides made the cut.
-2. **Flatten** — writes those rows into a fresh SQLite file: `saints`,
-   `icons` (image bytes inlined as `image_data BLOB` — no separate asset
-   folder to ship), `tags`, and the three join tables. `saints.id`/`icons.id`
-   are carried over **verbatim** from the source DB (plain `INTEGER PRIMARY
-   KEY`, not autoincrement-reassigned) — the app's `follows`/`favorites` key on
-   these ids server-side, so a full rebuild must never renumber them.
+Only saints with a Wikidata id and a licensed bio can be approved for now, so calendar
+saints that have just a name and date are left out.
 
-No `--loop` — this is an on-demand publish step, not a long-running process.
-See [docs/cli-export-prd.md](docs/cli-export-prd.md) for the full design.
+Check it with `./.venv/bin/python test_curation.py`.
 
 ## Configuration
 
@@ -448,9 +448,9 @@ Two design points worth knowing, because they're unusual for this codebase:
   license. The API's `stories` field (HTML lives of saints, unclear provenance)
   is never fetched.
 
-Because so many of these saints have no QID, the Android export threshold is
-`qid IS NOT NULL **OR** feast_day IS NOT NULL`: we ship a saint if we know who
-they are *or* when they're commemorated. Notifications need no special wiring —
+Because so many of these saints have no QID, the servable threshold is
+`qid IS NOT NULL **OR** feast_day IS NOT NULL`. The Android app is stricter for now:
+`curate` offers only saints with a QID and a bio. Notifications need no special wiring —
 `sync_recurring_events` already expands `saints.feast_day` into events.
 
 Configure it in the `orthocal { … }` block: `enabled`, `year` (**must be a leap
@@ -508,7 +508,9 @@ the quick answer to "what do we actually have, and where are the gaps."
 | --- | --- |
 | [`main.py`](main.py) | CLI entry point: one subcommand per operation (`wiki`, `icons`, `saints`, `enrich`, `calendar`, `notify`, `stats`, `review`, `all`, `export`). |
 | [`orthocal.py`](orthocal.py) | orthocal.info calendar source: month fetch, rubric denylist, commemoration-string cleaning/normalization. |
-| [`export.py`](export.py) | Android export: consolidate (licensing-filtered query + image read) then flatten (write the SQLite file). |
+| [`curate.py`](curate.py), [`curate.html`](curate.html) | The local approval page. |
+| [`curation.py`](curation.py) | Reads and writes `curation.json`; makes the permanent ids. |
+| [`export.py`](export.py) | Writes the approved catalog and its images for the Android app. |
 | [`config.py`](config.py) | HOCON loading + duration parsing into typed dataclasses. |
 | [`mediawiki.py`](mediawiki.py) | Async MediaWiki API client (category enumeration, content fetch). |
 | [`ratelimit.py`](ratelimit.py) | Token-bucket + concurrency limiter. |

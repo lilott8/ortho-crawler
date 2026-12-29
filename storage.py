@@ -337,7 +337,8 @@ class Storage(abc.ABC):
     @abc.abstractmethod
     async def export_saints(self) -> List[dict]:
         """Saints passing the export threshold: {id, canonical_name, qid,
-        description, alt_names, feast_day, bio_text, bio_license}.
+        description, alt_names, feast_day, bio_text, bio_license,
+        bio_attribution}.
 
         Threshold: ``qid`` resolved and at least one servable field. Per-row,
         ``bio_text`` is already nulled out when ``bio_license IS NULL`` — never
@@ -346,25 +347,13 @@ class Storage(abc.ABC):
 
     @abc.abstractmethod
     async def export_icons(self) -> List[dict]:
-        """Approved icons: {id, title, description, license, attribution,
-        local_path}. Threshold: ``crawl_status = 'approved'``."""
-
-    @abc.abstractmethod
-    async def export_tags(self) -> List[dict]:
-        """The full tag vocabulary: {id, name}."""
+        """Approved icons: {id, uri, title, description, license,
+        attribution, local_path}. Threshold: ``crawl_status = 'approved'``."""
 
     @abc.abstractmethod
     async def export_icon_saints(self) -> List[dict]:
         """{icon_id, saint_id} links where both sides pass their export
         threshold (no dangling references in the flattened output)."""
-
-    @abc.abstractmethod
-    async def export_icon_tags(self) -> List[dict]:
-        """{icon_id, tag_id} links for exported icons only."""
-
-    @abc.abstractmethod
-    async def export_saint_tags(self) -> List[dict]:
-        """{saint_id, tag_id} links for exported saints only."""
 
 
 # Fact fields are core data with no licensing contract: a feast date, a short
