@@ -78,6 +78,9 @@ def test_page():
         saved = curation.load(path)
         assert saved[i] == {"status": "approved", "name": "Nicholas", "saints": ["saint:Q1"]}
         assert "saint:Q99" in saved
+        curation.save(path, {**saved, "saint:Q98": {"status": "approved", "name": "Outside"}})
+        assert call("POST", "/decide", ok)[0] == 200
+        assert "saint:Q98" in curation.load(path), "edits made outside the page survive"
         server.shutdown()
         server.server_close()
 
@@ -104,7 +107,7 @@ def test_export():
         # Q3 and the second icon are undecided; the SVG can't be read.
         assert [e["id"] for e in entries] == ["saint:Q1", k[0]]
         assert entries[0]["name"] == "Corrected" and entries[0]["feast_days"] == "12-06"
-        assert "by-sa/4.0" in entries[0]["credit"] 
+        assert "by-sa/4.0" in entries[0]["credit"]
         assert entries[1]["body"] == "" and "Source: https://page" in entries[1]["credit"]
         assert links == [(k[0], "saint:Q1")]
         with Image.open(os.path.join(images, "aaa.webp")) as im:

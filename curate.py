@@ -111,8 +111,11 @@ def make_server(items: List[dict], decisions_path: str, port: int) -> ThreadingH
             except (ValueError, KeyError, TypeError) as exc:
                 return self._reply(400, json.dumps({"error": str(exc)}).encode("utf-8"))
             with lock:
-                curation.save(decisions_path, {**decisions, item["key"]: entry})
-                decisions[item["key"]] = entry
+                # Start from the file, so edits made outside this page aren't undone.
+                current = {**curation.load(decisions_path), item["key"]: entry}
+                curation.save(decisions_path, current)
+                decisions.clear()
+                decisions.update(current)
             self._reply(200, b"{}")
 
         def log_message(self, fmt, *args):
