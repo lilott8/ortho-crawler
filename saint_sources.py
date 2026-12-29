@@ -49,6 +49,8 @@ async def resolve_qid(label: str, http) -> Optional[str]:
 
 
 _WD_P841_FEAST = "P841"   # Wikidata "feast day" -> a calendar-day item
+_WD_P31_TYPE = "P31"      # "instance of"
+_WD_P411_STATUS = "P411"  # "canonization status"
 
 _MONTHS = {m: i for i, m in enumerate(
     ["january", "february", "march", "april", "may", "june", "july", "august",
@@ -82,32 +84,44 @@ async def _wbget(qid: str, props: str, http: _HttpJson):
     return (data.get("entities") or {}).get(qid)
 
 
-async def fetch_wikidata_facts(qid: str, http: _HttpJson):
-    """(aliases, feast_day_qids, description) for a saint QID — one wbgetentities call.
+@dataclass
+class WikidataFacts:
+    aliases: List[str]
+    feast_qids: List[str]
+    description: Optional[str]
+    types: List[str]              # "instance of" values, for saint_rule
+    marked: bool                  # has a feast day or canonization status
+
+
+def _claim_ids(entity: dict, prop: str) -> List[str]:
+    """Distinct item QIDs claimed for ``prop``, in order."""
+    values = (((c.get("mainsnak") or {}).get("datavalue") or {}).get("value") or {}
+              for c in (entity.get("claims") or {}).get(prop) or [])
+    return list(dict.fromkeys(v["id"] for v in values if v.get("id")))
+
+
+async def fetch_wikidata_facts(qid: str, http: _HttpJson) -> Optional[WikidataFacts]:
+    """Everything we use about a saint QID — one wbgetentities call.
 
     Aliases feed the multi-valued ``alt_names`` field; every P841 value (a saint
     may have several feast traditions) is collected and resolved to MM-DD
     separately (and cached); the CC0 description is a core-data one-liner. All are
-    uncopyrightable. Returns ([], [], None) on any failure.
+    uncopyrightable. Returns None on any failure, which must not be mistaken for
+    an entity that has no facts.
     """
     ent = await _wbget(qid, "aliases|claims|descriptions", http)
     if ent is None:
-        return [], [], None
+        return None
     aliases, seen = [], set()
     for a in (ent.get("aliases") or {}).get("en") or []:
         v = (a.get("value") or "").strip()
         if v and v not in seen:
             seen.add(v)
             aliases.append(v)
-    feast_qids, fseen = [], set()
-    for claim in (ent.get("claims") or {}).get(_WD_P841_FEAST) or []:
-        value = (((claim.get("mainsnak") or {}).get("datavalue") or {}).get("value") or {})
-        fid = value.get("id")
-        if fid and fid not in fseen:
-            fseen.add(fid)
-            feast_qids.append(fid)
+    feast_qids = _claim_ids(ent, _WD_P841_FEAST)
     description = ((ent.get("descriptions") or {}).get("en") or {}).get("value") or None
-    return aliases, feast_qids, description
+    return WikidataFacts(aliases, feast_qids, description, _claim_ids(ent, _WD_P31_TYPE),
+                         bool(feast_qids or _claim_ids(ent, _WD_P411_STATUS)))
 
 
 async def resolve_feast_md(day_qid: str, http: _HttpJson, cache: dict):
@@ -134,6 +148,7 @@ class SaintRecord:
     feast_days: List[str] = field(default_factory=list)  # MM-DD list, from Wikidata P841 (facts)
     description: Optional[str] = None                     # CC0 Wikidata one-liner (core data)
     qid_from_correction: bool = False                    # QID came from a saint_qid override
+    facts: Optional[WikidataFacts] = None                 # None = no QID, or the lookup failed
 
 # ponytail: only mainspace article links are saints; everything else
 # (Category:, File:, Template:, Help:, Portal:, Wikipedia:, List of ...) is
@@ -231,10 +246,9 @@ async def fetch_saint_records(cfg: SaintsConfig, session: aiohttp.ClientSession,
                 qid, from_correction = override, True
             else:
                 log.debug("[saints] %r has no Wikidata QID -> needs-review.", title)
-        alt_names, feast_qids, description = (
-            await fetch_wikidata_facts(qid, http) if qid else ([], [], None))
+        facts = await fetch_wikidata_facts(qid, http) if qid else None
         feast_days = []
-        for fq in feast_qids:
+        for fq in facts.feast_qids if facts else []:
             md = await resolve_feast_md(fq, http, feast_cache)
             if md and md not in feast_days:
                 feast_days.append(md)
@@ -243,9 +257,10 @@ async def fetch_saint_records(cfg: SaintsConfig, session: aiohttp.ClientSession,
             display_name=title,
             bio_text=bio,
             attribution=_wikipedia_attribution(title),
-            alt_names=alt_names,
+            alt_names=facts.aliases if facts else [],
             feast_days=feast_days,
-            description=description,
+            description=facts.description if facts else None,
+            facts=facts,
             qid_from_correction=from_correction,
         )
 

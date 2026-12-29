@@ -19,6 +19,7 @@ from dataclasses import dataclass, field
 
 import aiohttp
 
+import curation
 from config import load_config, parse_duration, select_policy
 from storage import CURATED_WEIGHT, create_storage
 from mediawiki import MediaWikiClient
@@ -29,6 +30,7 @@ from notifications import run_daily_notifications
 from icon_sources import _HttpJson
 from curate import load_items, serve
 from export import run_export
+from saint_rule import classify
 from saint_sources import (ORTHODOXWIKI_LICENSE, WIKIPEDIA_LICENSE,
                            build_name_index, clean_wikitext_lead, fetch_saint_records,
                            normalize_name, resolve_qid)
@@ -57,6 +59,8 @@ class SaintRunStats:
     descriptions: int = 0
     feast_corrections: int = 0
     owiki_bio: int = 0
+    auto_decided: int = 0       # new automatic approve/reject decisions saved
+    undecided: int = 0          # the rule left these to `curate`
 
     def elapsed(self) -> float:
         return time.monotonic() - self.started
@@ -131,6 +135,9 @@ async def run_saints(config, db) -> None:
         log.warning("saints.enabled is false in the config; nothing to ingest.")
         return
     corr = config.corrections
+    if sc.curation_path:
+        curation.load(sc.curation_path)      # a damaged file stops us now, not after the crawl
+    verdicts, unclear = {}, set()            # automatic decisions; keys left to `curate`
     headers = {"User-Agent": config.scraper.user_agent}
     rl = sc.rate_limit
     limiter = RateLimiter(requests_per_second=rl.requests_per_second, burst=rl.burst,
@@ -180,7 +187,17 @@ async def run_saints(config, db) -> None:
                     await db.add_claim(saint_id, "bio", rec.bio_text, src.source_id,
                                        sc.wikipedia_weight, lic, attr)
                     stats.bio += 1
-                if rec.qid:
+                    # Only what `curate` would offer: an identity and a servable bio.
+                    if lic and rec.facts:
+                        verdict = classify(rec.facts.types, rec.facts.marked,
+                                           f"{rec.bio_text} {rec.description or ''}")
+                        key = curation.saint_key(rec.qid)
+                        if verdict:
+                            verdicts[key] = {"status": verdict, "name": rec.display_name}
+                        else:
+                            unclear.add(key)
+                if rec.facts:
+                    # Skipped when the lookup failed, so an outage can't erase facts.
                     # Replace this source's sets (empty list clears stale values).
                     # alt_names/feast_days/description are core-data facts -> no license
                     # (description carries CC0 for provenance).
@@ -207,6 +224,10 @@ async def run_saints(config, db) -> None:
              "%d desc | %d needs-review (%d rescued by correction).",
              stats.seen, stats.bio, stats.aliases, stats.feasts, stats.descriptions,
              stats.needs_review, stats.rescued)
+
+    if sc.curation_path:
+        stats.auto_decided = curation.add_auto(sc.curation_path, verdicts)
+        stats.undecided = len(unclear - curation.load(sc.curation_path).keys())
 
     await _apply_feast_corrections(db, corr, curated.source_id, stats)
 
@@ -254,6 +275,8 @@ async def _log_saint_summary(db, stats: SaintRunStats) -> None:
     log.info("  Corrections: %d rescued QIDs, %d feast", stats.rescued,
              stats.feast_corrections)
     log.info("  Coverage  : %d/%d saints have a servable bio", with_bio, total)
+    log.info("  Decisions : %d saved automatically, %d left for `curate`",
+             stats.auto_decided, stats.undecided)
     log.info("=" * 64)
 
 
@@ -678,6 +701,7 @@ async def run_export_once(config, args) -> None:
 async def main_ingest_async(args, modes: list) -> int:
     config = load_config(args.config)
     config.icons.force_recrawl = bool(getattr(args, "force_recrawl", False))
+    config.saints.curation_path = getattr(args, "curation", None)
     label = "+".join(modes)
 
     if args.loop:
@@ -741,6 +765,11 @@ def _build_parser() -> argparse.ArgumentParser:
                           help="Run continuously, sleeping this long between passes "
                                "(e.g. '6h', '30 minutes'). Default: run once and exit.")
 
+    # Shared by the commands that read or add to the approve/reject decisions.
+    decisions = argparse.ArgumentParser(add_help=False)
+    decisions.add_argument("--curation", default="curation.json", metavar="PATH",
+                           help="Approve/reject decisions (default: curation.json).")
+
     sub.add_parser("wiki", parents=[loopable],
                    help="OrthodoxWiki category scraper (default crawl).")
 
@@ -752,9 +781,10 @@ def _build_parser() -> argparse.ArgumentParser:
                             "record this run (conditional GET still skips unchanged "
                             "bytes).")
 
-    sub.add_parser("saints", parents=[loopable],
+    sub.add_parser("saints", parents=[loopable, decisions],
                    help="Wikipedia saint-name roster (QID + licensed bio/aliases/"
-                        "feast/description) + OrthodoxWiki enrichment.")
+                        "feast/description) + OrthodoxWiki enrichment. Approves or "
+                        "rejects clear cases in the --curation file.")
 
     sub.add_parser("enrich", parents=[loopable],
                    help="OrthodoxWiki enrichment only, skipping the Wikipedia ingest "
@@ -776,7 +806,7 @@ def _build_parser() -> argparse.ArgumentParser:
                    help="Read-only worklist: HOCON correction stubs for the "
                         "needs-review pile.")
 
-    all_p = sub.add_parser("all", parents=[loopable],
+    all_p = sub.add_parser("all", parents=[loopable, decisions],
                            help="Run wiki, icons, saints, calendar, then notify in "
                                 "sequence (enrich is already covered by saints).")
     all_p.add_argument("--force-recrawl", action="store_true",
@@ -784,18 +814,13 @@ def _build_parser() -> argparse.ArgumentParser:
                             "discovered record this run (conditional GET still "
                             "skips unchanged bytes).")
 
-    # Shared by the two commands that read your decisions.
-    curated = argparse.ArgumentParser(add_help=False, parents=[common])
-    curated.add_argument("--curation", default="curation.json", metavar="PATH",
-                         help="Your approve/reject decisions (default: curation.json).")
-
     curate = sub.add_parser(
-        "curate", parents=[curated],
+        "curate", parents=[common, decisions],
         help="Open a local page to approve saints and icons for the app.")
     curate.add_argument("--port", type=int, default=8765)
 
     export = sub.add_parser(
-        "export", parents=[curated],
+        "export", parents=[common, decisions],
         help="Publish the approved catalog for the Android app: a SQLite file "
              "of text and links, plus resized images.")
     export.add_argument("--images", default="published/icons", metavar="DIR",

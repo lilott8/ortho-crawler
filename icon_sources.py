@@ -95,6 +95,10 @@ class RawRecord:
     raw: dict = field(default_factory=dict)
 
 
+# Longest we'll sit out a 429, in seconds; Wikipedia asks for up to a minute.
+MAX_RETRY_AFTER = 120
+
+
 class _HttpJson:
     """Minimal rate-limited, retried JSON GET helper shared by adapters."""
 
@@ -122,13 +126,18 @@ class _HttpJson:
                         return await resp.json(content_type=None)
             except aiohttp.ClientResponseError as exc:
                 # 4xx is permanent (404 deleted object, 403, ...) — retrying is
-                # pointless; let the caller skip it. Only 5xx falls through to retry.
-                if exc.status < 500:
+                # pointless; let the caller skip it. Only 5xx and 429 (slow down,
+                # which says nothing about the object) fall through to retry.
+                if exc.status < 500 and exc.status != 429:
                     raise
                 if attempt > self._max_retries:
                     log.warning("GET %s failed after %d attempts: %s", url, attempt, exc)
                     raise
-                delay = self._retry_backoff * (2 ** (attempt - 1)) + random.uniform(0, 1)
+                delay = self._retry_backoff * (2 ** (attempt - 1))
+                wait = (exc.headers or {}).get("Retry-After", "")
+                if exc.status == 429 and wait.isdigit():
+                    delay = max(delay, min(int(wait), MAX_RETRY_AFTER))
+                delay += random.uniform(0, 1)
                 log.debug("Transient error on %s (%s); retry %d/%d in %.1fs",
                           url, exc, attempt, self._max_retries, delay)
                 await asyncio.sleep(delay)

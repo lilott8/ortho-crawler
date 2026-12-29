@@ -122,19 +122,28 @@ since a read-only report has no recrawl to force). See
 
 ## Choosing and exporting the app's catalog
 
-Nothing reaches the app until you approve it. The license gate checks rights, not
-subject, so it happily passes things that aren't saints or icons.
+Only approved items reach the app. The license gate checks rights, not subject, so it
+happily passes things that aren't saints or icons.
+
+`saints` decides the clear cases itself ([`saint_rule.py`](saint_rule.py)): a person or
+group with a feast day, a canonization status, or saintly wording in the bio is approved;
+anything else that isn't a person is rejected; the rest waits for you. **Approved saints
+ship with the next export even if nobody has looked at them.** The rule finds saints, not
+specifically Orthodox ones. Icons are always decided by hand.
 
 ```sh
-# 1. Approve saints, then icons, at http://127.0.0.1:8765
+# 1. Decide the remaining saints, then icons, at http://127.0.0.1:8765
 ./.venv/bin/python main.py curate
 
 # 2. Write the app's database and the resized images
 ./.venv/bin/python main.py export --output app.db
 ```
 
-- **`curation.json`** holds your decisions. Commit it: the database can be rebuilt from
-  its sources, your decisions can't. Items are keyed by Wikidata id or a hash of the
+- **To check automatic decisions**, show "Approved" or "Rejected" in `curate`; they come
+  first and are labelled. A decision, yours or automatic, is never changed by a later run;
+  to have the rule decide again, delete its entry.
+- **`curation.json`** holds the decisions. Commit it: the database can be rebuilt from
+  its sources, the decisions can't. Items are keyed by Wikidata id or a hash of the
   icon's address, never by row id.
 - **`app.db`** holds approved text, icon-saint links and credits. In the app's repo, run
   `python3 tools/import_catalog.py path/to/app.db`.
@@ -147,7 +156,8 @@ subject, so it happily passes things that aren't saints or icons.
 Only saints with a Wikidata id and a licensed bio can be approved for now, so calendar
 saints that have just a name and date are left out.
 
-Check it with `./.venv/bin/python test_curation.py`.
+Check it with `./.venv/bin/python test_curation.py` and `test_saint_rule.py`, which
+replays 475 decisions made by hand.
 
 ## Configuration
 
@@ -509,6 +519,7 @@ the quick answer to "what do we actually have, and where are the gaps."
 | [`main.py`](main.py) | CLI entry point: one subcommand per operation (`wiki`, `icons`, `saints`, `enrich`, `calendar`, `notify`, `stats`, `review`, `all`, `export`). |
 | [`orthocal.py`](orthocal.py) | orthocal.info calendar source: month fetch, rubric denylist, commemoration-string cleaning/normalization. |
 | [`curate.py`](curate.py), [`curate.html`](curate.html) | The local approval page. |
+| [`saint_rule.py`](saint_rule.py) | Decides clear-cut saints automatically. |
 | [`curation.py`](curation.py) | Reads and writes `curation.json`; makes the permanent ids. |
 | [`export.py`](export.py) | Writes the approved catalog and its images for the Android app. |
 | [`config.py`](config.py) | HOCON loading + duration parsing into typed dataclasses. |
