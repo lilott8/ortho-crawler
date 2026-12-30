@@ -1,7 +1,7 @@
 # A curated data set of Orthodox saints
 
 Status: **approved 2026-12-30.** Nothing here is built, apart from draft tables and 20 test cases in
-[`saint-dataset-test`](saint-dataset-test/), kept only to test the model.
+[`test_dataset.jsonl`](../../../test_dataset.jsonl), checked by `test_dataset.py`.
 
 **Why:** today's `saints` table feeds one app. The goal is a data set others can use and
 trust: every fact says where it came from, and new kinds of facts fit without a redesign.
@@ -166,7 +166,7 @@ autocephaly.
 ## Test saints
 
 Filled in on 2026-12-30: 43 saints (with the members of groups), 233 facts, 260 citations.
-Run `python3 check.py "Alexander of Svir"` in [`saint-dataset-test`](saint-dataset-test/) to see one
+`dataset.flat` gives one
 assembled. The changes they forced are already in the records above. Facts are `imported` or
 `disputed`; none is `accepted`, because that is for a person to say.
 
