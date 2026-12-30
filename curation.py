@@ -150,6 +150,21 @@ def corrections(decisions: Dict[str, dict]) -> Corrections:
     return found
 
 
+def append_lines(path: str, lines: List[dict]) -> None:
+    """Add JSON lines to a file in one write that has reached the disk when we return."""
+    if not lines:
+        return
+    text = "".join(json.dumps(line, ensure_ascii=False) + "\n" for line in lines)
+    with open(path, "ab+") as fh:
+        if fh.tell():
+            fh.seek(-1, os.SEEK_END)
+            if fh.read(1) != b"\n":          # edited by hand
+                text = "\n" + text
+        fh.write(text.encode("utf-8"))
+        fh.flush()
+        os.fsync(fh.fileno())
+
+
 def append(path: str, entries: Dict[str, dict]) -> int:
     """Add a line for each decision that is new or changed; return how many. Lines
     already there are never touched, so a crash can't cost an earlier decision."""
@@ -157,17 +172,7 @@ def append(path: str, entries: Dict[str, dict]) -> int:
     new = {k: v for k, v in entries.items() if current.get(k) != v}
     for key, decision in new.items():
         _check(key, decision)
-    if new:
-        text = "".join(json.dumps({"key": k, **v}, ensure_ascii=False) + "\n"
-                       for k, v in new.items())
-        with open(path, "ab+") as fh:
-            if fh.tell():
-                fh.seek(-1, os.SEEK_END)
-                if fh.read(1) != b"\n":          # edited by hand
-                    text = "\n" + text
-            fh.write(text.encode("utf-8"))
-            fh.flush()
-            os.fsync(fh.fileno())
+    append_lines(path, [{"key": k, **v} for k, v in new.items()])
     return len(new)
 
 
