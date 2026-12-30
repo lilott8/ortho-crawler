@@ -61,6 +61,10 @@ def test_file_without_final_newline():
         assert set(curation.load(path)) == {"feast:Q1", "feast:Q2"}, "comments decide nothing"
 
 
+NAME = ('{"record": "name", "saint": "s000001", "text": "Amos", "kind": "baptismal", "evidence": '
+        '[{"source": "oca.org", "locator": "https://x", "retrieved": "2026-12-30"}]}')
+
+
 def test_damaged_line_is_named():
     good = '{"key": "owiki:Mary", "qid": "none", "note": "about the name"}\n'
     with tempfile.TemporaryDirectory() as d:
@@ -74,7 +78,18 @@ def test_damaged_line_is_named():
                     '{"key": "feast:Q1", "days": "02-20"}', '{"key": "feast:Nicholas", "days": []}',
                     '{"key": "qid:Foo", "qid": "none"}', '{"key": "orthocal:Foo", "qid": ""}',
                     '{"key": "pair:000000000000", "status": "same", "pair": ["a", "b"]}',
-                    '{"key": "pair:000000000000", "status": "same", "pair": ["a"]}'):
+                    '{"key": "pair:000000000000", "status": "same", "pair": ["a"]}',
+                    '{"key": "entry:Peter and Paul"}', '{"key": "entry:Peter and Paul", "saints": ["Q1"]}',
+                    '{"key": "entry:Peter and Paul", "saints": [], "occasion": "party"}',
+                    '{"key": "scope:s000001", "scope": "confirmed", "note": "x"}',
+                    '{"key": "scope:s000001", "scope": "candidate"}',
+                    '{"key": "scope:Q1", "scope": "candidate", "note": "x"}',
+                    '{"key": "fact:name:s000001:Amos", "status": "rejected"}',
+                    '{"key": "fact:name:s000001:Amos", "status": "good", "note": "x"}',
+                    '{"key": "fact:name:s000001:Amos", "record": ' + NAME.replace("Amos", "Hosea") + "}",
+                    '{"key": "fact:name:s000001:Amos", "record": '
+                    '{"record": "name", "saint": "s000001", "text": "Amos", "kind": "variant"}}',
+                    '{"key": "fact:saint:s000001", "record": {"record": "saint", "id": "s000001"}}'):
             with open(path, "w", encoding="utf-8") as fh:
                 fh.write(good + bad)
             for use in (curation.load, lambda p: curation.append(p, {"feast:Q2": {"days": ["01-01"]}})):
@@ -86,6 +101,13 @@ def test_damaged_line_is_named():
                     raise AssertionError(f"must be refused: {bad}")
             with open(path, encoding="utf-8") as fh:
                 assert fh.read() == good + bad, "a damaged file is left as it is"
+        good_ones = ('{"key": "fact:name:s000001:Amos", "record": ' + NAME + "}",
+                     '{"key": "fact:name:s000001:Amos", "status": "rejected", "note": "x"}',
+                     '{"key": "scope:s000001", "scope": "out_of_scope", "note": "x"}',
+                     '{"key": "entry:Repose of St X", "saints": ["s000001"], "occasion": "repose"}')
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write("\n".join(good_ones))
+        assert len(curation.load(path)) == 3
         # A bad new decision must not reach the file either.
         os.remove(path)
         try:

@@ -18,6 +18,7 @@ from datetime import date
 from typing import Dict, List, Tuple
 
 from config import Corrections
+from dataset import FACTS, LISTS, fact_key
 
 APPROVED = "approved"
 REJECTED = "rejected"
@@ -99,10 +100,42 @@ def _check_qid(*also):
     return check
 
 
+def _check_entry(ident: str, d: dict) -> None:
+    saints = d.get("saints")
+    if not (isinstance(saints, list) and all(_is_saint_id(s) for s in saints)):
+        raise ValueError("an entry needs its list of saint ids, like s000001; it may be empty")
+    if "occasion" in d and d["occasion"] not in LISTS["occasion"]:
+        raise ValueError(f"unknown occasion: {d['occasion']!r}")
+
+
+def _check_scope(ident: str, d: dict) -> None:
+    if not _is_saint_id(ident):
+        raise ValueError("a scope needs a saint id, like s000001")
+    if d.get("scope") not in ("candidate", "out_of_scope") or not d.get("note"):
+        raise ValueError("scope must be candidate or out_of_scope, with a note; to confirm a "
+                         "saint, add the fact that a church venerates them")
+
+
+def _check_fact(ident: str, d: dict) -> None:
+    if "record" in d:
+        r = d["record"]
+        if not (isinstance(r, dict) and r.get("record") in FACTS and r.get("evidence")):
+            raise ValueError("a new fact needs its kind of record and its evidence")
+        if fact_key(r) != ident:
+            raise ValueError(f"the key of this fact is fact:{fact_key(r)}")
+    elif d.get("status") not in ("accepted", "disputed", "rejected") or not d.get("note"):
+        raise ValueError("status must be accepted, disputed or rejected, with a note")
+
+
+def _is_saint_id(value) -> bool:
+    return isinstance(value, str) and bool(re.fullmatch(r"s\d{6}", value))
+
+
 _QID = re.compile(r"Q[1-9]\d*")
 # What each kind of decision must say. The key is "<kind>:<what it is about>".
 _KINDS = {"saint": _check_item, "icon": _check_icon, "pair": _check_pair, "feast": _check_feast,
-          "qid": _check_qid(), "owiki": _check_qid("none"), "orthocal": _check_qid()}
+          "qid": _check_qid(), "owiki": _check_qid("none"), "orthocal": _check_qid(),
+          "entry": _check_entry, "scope": _check_scope, "fact": _check_fact}
 
 
 def _check(key, decision) -> None:

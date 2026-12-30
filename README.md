@@ -547,6 +547,10 @@ decision per line, is read at the start of every run, and Git keeps its history:
 | `qid:<display name>` | `qid` | Gives a needs-review saint a QID; its Wikidata facts load on the same run. |
 | `owiki:<page title>` | `qid`, or `"none"` | Maps an OrthodoxWiki page to a saint, or to nobody. |
 | `orthocal:<commemoration>` | `qid` | Says a calendar entry *is* a saint you already have. It becomes another name of that saint. |
+| `entry:<commemoration>` | `saints`: ids like `s000001`, may be empty; `occasion` | Data set only: whom a calendar entry is about, when it names several people or an event. |
+| `scope:<saint id>` | `scope`: `candidate` or `out_of_scope`, `note` | Data set only: keeps a saint out, whatever the calendars say. |
+| `fact:<id of the fact>` | `status`: `accepted`, `disputed` or `rejected`, `note` | Data set only: rules on one fact, such as `fact:name:s000001:Amos`. |
+| `fact:<id of the fact>` | `record`: the whole fact, with its `evidence` | Data set only: adds a fact no source gives us. `test_dataset.jsonl` has examples of every kind. |
 
 Any decision can have a `note`. To change one, edit its line or add another below:
 the last line for a key wins. A line that can't be right (an unknown key, February 30)

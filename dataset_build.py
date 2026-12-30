@@ -15,7 +15,7 @@ from typing import Dict, Iterable, List, NamedTuple, Optional
 
 import curation
 import saint_ids
-from dataset import fact_key
+from dataset import LISTS, fact_key
 from dedupe import is_group, read_name
 from orthocal import API_BASE, SOURCE_PREFIX, clean_commemoration, is_orthocal_source, is_rubric
 
@@ -98,6 +98,12 @@ def _article(attribution: str) -> tuple:
     return ("orthodoxwiki" if "orthodoxwiki.org" in url else "wikipedia_en"), url
 
 
+def _is_orthodox(church: Optional[str]) -> bool:
+    while church and church != "eastern_orthodox":
+        church = LISTS["church"][church]
+    return bool(church)
+
+
 def _kind(name: str) -> str:
     return "angel" if "archangel" in name.lower() else "group" if is_group(name) else "person"
 
@@ -113,7 +119,16 @@ def build(saints: List[dict], claims: List[dict], bios: List[dict],
         by_saint[c["saint_id"]].append(c)
     bio = {b["id"]: b for b in bios if b["bio_text"] and b["bio_license"] and b["bio_attribution"]}
     first_names = {read_name(s["canonical_name"]).first for s in saints} - {""}
-    report = {"unlinked": [], "no_church": []}
+    # A decision has no date of its own; the newest claim's keeps the build repeatable.
+    newest = max(claims, key=lambda c: str(c["observed_at"]), default=None)
+    report = {"unlinked": [], "no_church": [], "unused": []}
+    used = set()
+
+    def decision(kind: str, about: str) -> dict:
+        key = f"{kind}:{about}"
+        if key in decisions:
+            used.add(key)
+        return decisions.get(key, {})
 
     # Which saints there are, and what the calendars say of each.
     entries, chosen = {}, []                    # row id -> its calendar claims; row ids
@@ -123,10 +138,10 @@ def build(saints: List[dict], claims: List[dict], bios: List[dict],
         entries[id_] = [c for c in by_saint[id_]
                         if c["field"] == "feast_day" and is_orthocal_source(c["source"])
                         and not is_rubric(c["claimed_as"])]
-        titles = {c["claimed_as"] for c in entries[id_]}
+        # An entry that somebody linked by hand says nothing about this row any more.
+        titles = {c["claimed_as"] for c in entries[id_] if f"entry:{c['claimed_as']}" not in decisions}
         if s["qid"]:
-            ruled = decisions.get(curation.saint_key(s["qid"]), {})
-            is_saint = ruled.get("status") != curation.REJECTED
+            is_saint = decisions.get(curation.saint_key(s["qid"]), {}).get("status") != curation.REJECTED
         else:
             is_saint = any(names_one_person(t, first_names) for t in titles)
         if is_saint:
@@ -138,14 +153,18 @@ def build(saints: List[dict], claims: List[dict], bios: List[dict],
                                row[i]["canonical_name"]))
     ids, new_ids = saint_ids.assign(known_ids, [
         [row[i]["qid"]] * bool(row[i]["qid"]) + sorted(names[i]) for i in chosen])
+    known = saint_ids.current(known_ids + new_ids)
 
     people, plain, facts, listed = [], [], {}, set()
 
-    def fact(record: str, evidence: dict, status: str = "imported", **fields) -> None:
-        r = {"record": record, **fields, "status": status, "evidence": [evidence]}
-        old = facts.setdefault(fact_key(r), r)
-        if old is not r and evidence["locator"] not in {e["locator"] for e in old["evidence"]}:
-            old["evidence"].append(evidence)
+    def fact(record: str, evidence: dict, status: str = "imported", note: str = None, **fields) -> None:
+        r = {"record": record, **fields, "status": status, "note": note, "evidence": [evidence]}
+        key = fact_key(r)
+        if key in facts:
+            if evidence["locator"] not in {e["locator"] for e in facts[key]["evidence"]}:
+                facts[key]["evidence"].append(evidence)
+            return
+        facts[key] = {**r, **decision("fact", key)}
 
     def entry(id_: str, title: str) -> str:
         if id_ not in listed:
@@ -153,31 +172,58 @@ def build(saints: List[dict], claims: List[dict], bios: List[dict],
             plain.append({"record": "commemoration", "id": id_, "title": title})
         return id_
 
+    def link(sid: str, entry_id: str, evidence: dict, status: str = "imported") -> None:
+        note = decision("scope", sid).get("note")       # ruled out: so is what the calendar says
+        fact("commemoration_saint", evidence, "rejected" if note else status, note,
+             commemoration=entry_id, saint=sid)
+
     # Every calendar entry, with a saint or without.
+    pages = {}                                  # title -> [(page, day)]
     for c in sorted((c for them in entries.values() for c in them),
                     key=lambda c: (c["claimed_as"], c["source"], c["value"])):
-        tradition = c["source"][len(SOURCE_PREFIX):]
-        fact("observance", _seen("orthocal.info", _calendar_page(tradition, c["value"]), c),
-             commemoration=entry(_entry_id(c["claimed_as"]), c["claimed_as"]),
-             church=f"{tradition}_tradition", day=c["value"], occasion=occasion_of(c["claimed_as"]))
+        tradition, title = c["source"][len(SOURCE_PREFIX):], c["claimed_as"]
+        page = _seen("orthocal.info", _calendar_page(tradition, c["value"]), c)
+        pages.setdefault(title, []).append((page, c["value"]))
+        fact("observance", page, commemoration=entry(_entry_id(title), title),
+             church=f"{tradition}_tradition", day=c["value"],
+             occasion=decision("entry", title).get("occasion") or occasion_of(title))
+
+    # What somebody added by hand, and the entries they linked.
+    days_of = defaultdict(set)                  # saint -> the days a calendar gives
+    for key, d in sorted(decisions.items()):
+        kind, _, about = key.partition(":")
+        if kind == "fact" and "record" in d:
+            r = d["record"]
+            if all(r[f] in ids for f in ("saint", "other_saint") if f in r) and \
+                    r.get("commemoration") in listed | {None}:
+                used.add(key)
+                facts[about] = {"status": "accepted", **r, "evidence": list(r["evidence"])}
+        elif kind == "entry" and about in pages:
+            for sid in d["saints"]:
+                sid = known.get(sid, {}).get("merged_into", sid)
+                if sid in ids:
+                    link(sid, _entry_id(about), _seen("decisions", key, newest), "accepted")
+                    days_of[sid] |= {day for _, day in pages[about]}
+                else:
+                    used.discard(key)
 
     for sid, id_ in zip(ids, chosen):
         qid, own = row[id_]["qid"], row[id_]["canonical_name"]
-        ruled = decisions.get(curation.saint_key(qid), {}) if qid else {}
-        name = ruled.get("name") or (own if qid else clean_commemoration(own) or own)
-        confirmed = bool(entries[id_])
-        people.append({"record": "saint", "id": sid, "kind": _kind(name), "name": name,
-                       "scope": "confirmed" if confirmed else "candidate"})
+        name = (decisions.get(curation.saint_key(qid), {}).get("name") or own if qid
+                else clean_commemoration(own) or own)
+        people.append({"record": "saint", "id": sid, "kind": _kind(name), "name": name})
         if qid:
             plain += [{"record": "external_id", "saint": sid, "scheme": scheme, "value": value}
                       for scheme, value in (("app", curation.saint_key(qid)), ("wikidata", qid))]
-        for c in entries[id_]:
-            tradition = c["source"][len(SOURCE_PREFIX):]
-            page = _seen("orthocal.info", _calendar_page(tradition, c["value"]), c)
-            fact("commemoration_saint", page, commemoration=_entry_id(c["claimed_as"]), saint=sid)
-            called = clean_commemoration(c["claimed_as"]) or c["claimed_as"]
-            if called != name:
-                fact("name", page, saint=sid, text=called, kind="variant", language="en")
+        for title in dict.fromkeys(c["claimed_as"] for c in entries[id_]):
+            if f"entry:{title}" in decisions:
+                continue
+            called = clean_commemoration(title) or title
+            for page, day in pages[title]:
+                link(sid, _entry_id(title), page)
+                days_of[sid].add(day)
+                if called != name:
+                    fact("name", page, saint=sid, text=called, kind="variant", language="en")
         for c in by_saint[id_]:
             if c["field"] == "alt_names" and qid and not is_orthocal_source(c["source"]) \
                     and c["value"] != name:
@@ -187,33 +233,52 @@ def build(saints: List[dict], claims: List[dict], bios: List[dict],
             b = bio[id_]
             source, url = _article(b["bio_attribution"])
             seen = next((c for c in by_saint[id_]
-                         if c["field"] == "bio" and c["value"] == b["bio_text"]), None)
+                         if c["field"] == "bio" and c["value"] == b["bio_text"]), newest)
             fact("text", _seen(source, url, seen), saint=sid, kind="life", language="en",
                  body=b["bio_text"], license=b["bio_license"], attribution=b["bio_attribution"])
 
+    # A saint is confirmed by what an Eastern Orthodox church keeps, after every decision.
+    def live(kind: str) -> List[dict]:
+        return [f for f in facts.values()
+                if f["record"] == kind and f["status"] in ("imported", "accepted")]
+    kept = {o["commemoration"] for o in live("observance") if _is_orthodox(o["church"])}
+    confirmed = {x["saint"] for x in live("commemoration_saint") if x["commemoration"] in kept} | {
+        v["saint"] for v in live("veneration")
+        if _is_orthodox(v["church"]) and v["veneration"] != "not_venerated"}
+    for person in people:
+        ruled = decision("scope", person["id"])
+        person["scope"] = ruled.get("scope") or (
+            "confirmed" if person["id"] in confirmed else "candidate")
+        person["scope_note"] = ruled.get("note")
+
+    for person, id_ in zip(people, chosen):
+        sid, qid = person["id"], row[id_]["qid"]
         # Days that somebody corrected by hand: right, but no source says which church.
-        covered = {c["value"] for c in entries[id_]}
         days = corrections.feast.get(qid, [])
-        for day in days if confirmed else ():
-            if day not in covered:
+        for day in days if person["scope"] == "confirmed" else ():
+            if day not in days_of[sid]:
                 seen = next((c for c in by_saint[id_]
-                             if c["source"] == "curated" and c["value"] == day), None)
+                             if c["source"] == "curated" and c["value"] == day), newest)
                 page = _seen("decisions", f"feast:{qid}", seen)
-                own_entry = entry(_entry_id(f"feast:{qid}:{day}"), name)
+                own_entry = entry(_entry_id(f"feast:{qid}:{day}"), person["name"])
                 fact("commemoration_saint", page, "accepted", commemoration=own_entry, saint=sid)
                 fact("observance", page, "accepted", commemoration=own_entry,
                      church="eastern_orthodox", day=day, occasion="unspecified")
-        known = covered | set(days) | set(corrections.feast_remove.get(qid, []))
-        report["no_church"] += {f"{name}: {c['value']}" for c in by_saint[id_]
-                                if c["field"] == "feast_day" and c["value"] not in known}
+        explained = days_of[sid] | set(days) | set(corrections.feast_remove.get(qid, []))
+        report["no_church"] += {
+            f"{person['name']}: {c['value']}" for c in by_saint[id_]
+            if c["field"] == "feast_day" and not is_orthocal_source(c["source"])
+            and c["value"] not in explained}
 
     # Ids that turned out to be the same saint as another stay, and point to it.
     scope = {p["id"]: p["scope"] for p in people}
-    for id_, line in sorted(saint_ids.current(known_ids + new_ids).items()):
+    for id_, line in sorted(known.items()):
         if line.get("merged_into") in scope and id_ not in scope:
             last = line["keys"][-1]
             people.append({"record": "saint", "id": id_, "kind": _kind(last),
                            "name": clean_commemoration(last) or last,
                            "scope": scope[line["merged_into"]], "merged_into": line["merged_into"]})
+    report["unused"] = [k for k in decisions
+                        if k.partition(":")[0] in ("entry", "scope", "fact") and k not in used]
     return Built(people + plain + [facts[k] for k in sorted(facts)], new_ids,
                  {k: sorted(set(v)) for k, v in report.items()})

@@ -5,6 +5,7 @@ Run: ./.venv/bin/python test_dataset_build.py
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import os
 import tempfile
 
@@ -176,6 +177,71 @@ def test_build_again():
     conn = load(third.records)
     assert conn.execute("SELECT merged_into FROM saint WHERE id = 's000005'").fetchall() == [("s000001",)]
     assert len(dataset.flat(conn, "s000001")["feasts"]) == 3
+
+
+def test_decisions():
+    saints, claims, bios, decisions = example()
+    known = build(saints, claims, bios, decisions, []).new_ids
+    nicholas, boris, undecided, pionius = "s000001", "s000002", "s000004", "s000005"
+    pionius_entry = "c-" + hashlib.sha1(b"Holy Martyr Pionius (250)").hexdigest()[:12]
+    seen = [{"source": "oca.org", "locator": "https://x", "retrieved": "2026-12-30"}]
+
+    def ruled(**more):
+        built = build(saints, claims, bios, {**decisions, **more}, known)
+        assert not built.new_ids
+        return built, load(built.records)
+
+    def scope(conn, sid):
+        return conn.execute("SELECT scope, scope_note FROM saint WHERE id = ?", (sid,)).fetchone()
+
+    def link(conn, sid):
+        return conn.execute("SELECT c.title, f.status, f.note FROM commemoration_saint cs JOIN fact f ON "
+                            "f.id = cs.fact JOIN commemoration c ON c.id = cs.commemoration "
+                            "WHERE saint = ? ORDER BY 1", (sid,)).fetchall()
+
+    # An entry of several people, or of an event, is linked to whom it is about.
+    several = "Paul of Thebes and John Calabytes"
+    built, conn = ruled(**{f"entry:{several}": {"saints": [undecided, pionius], "occasion": "synaxis"},
+                           "entry:Nativity of Christ": {"saints": []}})
+    assert (several, "accepted", None) in link(conn, undecided) and (several, "accepted", None) in link(conn, pionius)
+    assert scope(conn, undecided)[0] == "confirmed", "a calendar entry confirms"
+    assert conn.execute("SELECT occasion FROM observance JOIN commemoration c ON c.id = commemoration "
+                        "WHERE title = ?", (several,)).fetchone() == ("synaxis",)
+    assert built.report["unlinked"] == ["A Town"], "a decided entry needs no more attention"
+    # It replaces the automatic link, and an entry given away makes no saint of its own.
+    built, conn = ruled(**{"entry:Boris and Gleb": {"saints": [nicholas]}})
+    assert not link(conn, boris) and scope(conn, boris)[0] == "candidate"
+
+    built, conn = ruled(**{f"scope:{pionius}": {"scope": "out_of_scope", "note": "A heretic."}})
+    assert scope(conn, pionius) == ("out_of_scope", "A heretic.")
+    assert link(conn, pionius) == [("Holy Martyr Pionius (250)", "rejected", "A heretic.")]
+
+    veneration = {"record": "veneration", "saint": undecided, "church": "serbia",
+                  "veneration": "venerated", "evidence": seen}
+    built, conn = ruled(**{f"fact:veneration:{undecided}:serbia": {"record": veneration}})
+    assert scope(conn, undecided)[0] == "confirmed"
+    built, conn = ruled(**{f"fact:veneration:{undecided}:coptic": {"record": {**veneration, "church": "coptic"}}})
+    assert scope(conn, undecided)[0] == "candidate", "not an Eastern Orthodox church"
+
+    repose = {"record": "life_event", "saint": nicholas, "kind": "repose", "date": "0343-12-06", "evidence": seen}
+    built, conn = ruled(**{
+        "fact:name:s000001:Nikolaos": {"status": "rejected", "note": "Greek, not English."},
+        "fact:life_event:s000001:repose:0343-12-06": {"record": repose},
+        f"fact:commemoration_saint:{pionius_entry}:{pionius}": {"status": "disputed", "note": "Which one?"}})
+    assert conn.execute("SELECT status, note FROM fact WHERE id = 'name:s000001:Nikolaos'").fetchone() == (
+        "rejected", "Greek, not English.")
+    assert conn.execute("SELECT status, locator FROM fact JOIN evidence e ON e.fact = fact.id "
+                        "WHERE id LIKE 'life_event:%'").fetchall() == [("accepted", "https://x")]
+    assert scope(conn, pionius)[0] == "candidate", "a disputed link confirms nobody"
+    assert not built.report["unused"]
+
+    stale = {"entry:Gone": {"saints": [nicholas]}, "entry:Nativity of Christ": {"saints": ["s000099"]},
+             "scope:s000098": {"scope": "candidate", "note": "x"},
+             "fact:name:s000001:Gone": {"status": "rejected", "note": "x"},
+             "fact:name:s000097:New": {"record": {"record": "name", "saint": "s000097", "text": "New",
+                                                  "kind": "variant", "evidence": seen}}}
+    built, conn = ruled(**stale)
+    assert built.report["unused"] == sorted(stale), built.report["unused"]
 
 
 def test_claims_query():

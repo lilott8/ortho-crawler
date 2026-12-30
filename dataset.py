@@ -20,7 +20,7 @@ _LISTED = {("name", "kind"): "name_kind", ("life_event", "kind"): "life_event",
            ("observance", "church"): "church", ("observance", "occasion"): "occasion",
            ("classification", "type"): "type"}
 # What makes each kind of fact itself. Two that agree on these are one fact.
-_IDENTITY = {"name": ("saint", "text"), "life_event": ("saint", "kind", "date"),
+FACTS = {"name": ("saint", "text"), "life_event": ("saint", "kind", "date"),
              "veneration": ("saint", "church"), "commemoration_saint": ("commemoration", "saint"),
              "observance": ("commemoration", "church", "day"), "classification": ("saint", "type"),
              "relationship": ("saint", "kind", "other_saint"), "text": ("saint", "kind", "language")}
@@ -44,7 +44,7 @@ def _valid_day(day: str, calendar) -> bool:
 def fact_key(record: dict) -> str:
     """A fact's id: readable, and the same in every release."""
     kind = record["record"]
-    parts = [record.get(f) for f in _IDENTITY[kind]]
+    parts = [record.get(f) for f in FACTS[kind]]
     if kind == "life_event" and not parts[-1]:
         parts[-1] = record.get("place") or record.get("as_written") or "unknown"
     if kind == "text":
@@ -68,10 +68,10 @@ def add(conn: sqlite3.Connection, record: dict) -> None:
     """Add one record; ValueError if it can't be right."""
     r = dict(record)
     table = r.pop("record", None)
-    if table not in _IDENTITY and table not in _PLAIN:
+    if table not in FACTS and table not in _PLAIN:
         raise ValueError(f"unknown kind of record: {table!r}")
     try:
-        if table in _IDENTITY:
+        if table in FACTS:
             evidence, status, note = r.pop("evidence", None), r.pop("status", None), r.pop("note", None)
             if not evidence:
                 raise ValueError("a fact needs evidence")
