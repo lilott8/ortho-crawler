@@ -12,14 +12,14 @@ Design, and the live-API measurements behind every decision here, are in
   ``stories``, so a year costs 12 requests per tradition, not 366.
 * Entries are bare strings with **no identifier**. Automated QID resolution was
   measured and rejected (see the PRD): the commemoration string itself is the
-  identity, verbatim.
+  identity, verbatim. ``dedupe`` later joins it to the saint it names.
 """
 
 from __future__ import annotations
 
 import logging
 import re
-from typing import Dict, Iterable, List, Set
+from typing import Dict, Set
 
 log = logging.getLogger("ortho_scraper.orthocal")
 
@@ -63,7 +63,7 @@ _RUBRIC_RE = re.compile(
 
 # Honorifics, ranks and epithet prefixes stacked in front of orthocal names:
 # "Our Holy Father Innocent, Bishop of Irkutsk (1731)". Stripped repeatedly
-# (they nest) to produce a short display form and a match key.
+# (they nest) to produce a short display form.
 _HONORIFIC_RE = re.compile(
     r"^(?:st\.?|saint|holy|the\s+venerable|venerable|ven\.?"
     r"|our\s+(?:most\s+)?(?:holy|righteous|venerable|blessed)\s+(?:father|mother)"
@@ -104,51 +104,6 @@ def clean_commemoration(name: str) -> str:
     if not cleaned or cleaned == (name or "").strip():
         return ""
     return cleaned
-
-
-def normalize_commemoration(name: str) -> str:
-    """Fold a name to a match key for *review candidates only*.
-
-    Deliberately aggressive — it drops the dating parenthetical, which is often
-    the only disambiguator (``Holy Martyr Anthony (2nd c.)`` and ``Anthony the
-    Great`` are different people whose keys can collide). That is tolerable
-    precisely because this key never drives an automatic merge: it only proposes
-    candidates for a human to confirm via ``corrections.orthocal_qid``.
-    """
-    text = _strip_honorifics(_PAREN_RE.sub("", (name or "")).lower().strip())
-    text = re.sub(r"[^a-z0-9 ]+", " ", text)
-    return re.sub(r"\s+", " ", text).strip()
-
-
-def build_commemoration_index(saints: Iterable[dict]) -> Dict[str, int]:
-    """Map normalized name -> saint_id over {id, canonical_name, alt_names} rows.
-
-    A key claimed by two different saints is dropped rather than assigned to
-    whichever came first — same rule, and same reasoning, as
-    ``saint_sources.build_name_index``: a wrong match is worse than a miss.
-    """
-    import json
-
-    index: Dict[str, int] = {}
-    ambiguous: Set[str] = set()
-    for s in saints:
-        names: List[str] = [s.get("canonical_name")]
-        raw = s.get("alt_names")
-        if raw:
-            try:
-                names += list(json.loads(raw))
-            except (ValueError, TypeError):
-                pass
-        for name in names:
-            key = normalize_commemoration(name) if name else ""
-            if not key or key in ambiguous:
-                continue
-            if key in index and index[key] != s["id"]:
-                del index[key]
-                ambiguous.add(key)
-                continue
-            index[key] = s["id"]
-    return index
 
 
 # --- Fetching ----------------------------------------------------------------
@@ -223,20 +178,6 @@ def _demo() -> None:
         "The Twenty Thousand Martyrs burned to death in their church in "
         "Nicomedia (ca. 304).")
         == "The Twenty Thousand Martyrs burned to death in their church in Nicomedia")
-
-    # Normalization folds honorifics + dating so review candidates surface.
-    assert (normalize_commemoration("Holy Martyr Agnes of Rome (ca. 304)")
-            == normalize_commemoration("Agnes of Rome"))
-    assert (normalize_commemoration("Hieromartyr Blaise of Sebaste")
-            == normalize_commemoration("Blaise of Sebaste"))
-
-    # Ambiguous keys are dropped, not first-wins.
-    idx = build_commemoration_index([
-        {"id": 1, "canonical_name": "John of Damascus", "alt_names": '["John"]'},
-        {"id": 2, "canonical_name": "John Chrysostom", "alt_names": '["John"]'},
-    ])
-    assert "john" not in idx
-    assert idx[normalize_commemoration("John of Damascus")] == 1
 
     assert is_leap_year(2024) and not is_leap_year(2025)
     assert is_leap_year(2000) and not is_leap_year(1900)

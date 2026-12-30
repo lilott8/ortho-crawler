@@ -89,23 +89,22 @@ class SaintLedger:
         return applied, len(qids)
 
     async def merge(self, canonical_name: str, winner_id: int) -> bool:
-        """Merge the saint stored under ``canonical_name`` into ``winner_id``.
+        """Make the saint stored under ``canonical_name`` another name for ``winner_id``.
 
-        Repoints ``follows``/``icon_saints``/``saint_tags`` at the winner (deduped
-        — the loser and winner may share rows), drops the loser's claims and
-        events, then deletes the loser. Returns False when there is nothing to
-        merge.
-
-        ``follows.target_id`` is a bare integer with no foreign key (it's
-        polymorphic over saints and icons), so deleting a followed saint would
-        otherwise leave an orphan that ``notifications.py`` silently stops
-        matching — no error, just a user who quietly stops being notified.
+        Its row and claims stay, pointing at the winner, so the next import finds it
+        again instead of creating it, and :meth:`split` can undo it. Followers, icons
+        and tags move to the winner (``follows.target_id`` has no foreign key, so one
+        left behind would silently stop notifying). Returns False when there is
+        nothing to merge.
         """
+        curated = await self._curated_source()
         async with self._db.driver.transaction() as q:
-            loser = await q.fetchval(
-                "SELECT id FROM saints WHERE canonical_name = $1", canonical_name)
-            if loser is None or loser == winner_id:
+            loser = await q.fetchrow(
+                "SELECT id, merged_into FROM saints WHERE canonical_name = $1", canonical_name)
+            winner = await _root(q, winner_id)
+            if loser is None or winner in (loser["id"], loser["merged_into"]):
                 return False
+            loser_id, former = loser["id"], loser["merged_into"]
             # Repoint the rows the winner doesn't already have, then drop the
             # leftovers — an UPDATE alone would collide with the winner's own
             # rows on each table's primary key.
@@ -115,30 +114,47 @@ class SaintLedger:
                      AND NOT EXISTS (
                          SELECT 1 FROM follows f WHERE f.user_id = follows.user_id
                            AND f.target_type = 'saint' AND f.target_id = $1)""",
-                winner_id, loser)
+                winner, loser_id)
             await q.execute(
-                "DELETE FROM follows WHERE target_type = 'saint' AND target_id = $1", loser)
+                "DELETE FROM follows WHERE target_type = 'saint' AND target_id = $1", loser_id)
             for table, other in (("icon_saints", "icon_id"), ("saint_tags", "tag_id")):
                 await q.execute(
                     f"""UPDATE {table} SET saint_id = $1 WHERE saint_id = $2
                           AND NOT EXISTS (
                               SELECT 1 FROM {table} x
                                WHERE x.{other} = {table}.{other} AND x.saint_id = $1)""",
-                    winner_id, loser)
-                await q.execute(f"DELETE FROM {table} WHERE saint_id = $1", loser)
-            # The loser's claims are the calendar ingest's own, about to be
-            # rewritten against the winner — dropping beats migrating into a
-            # UNIQUE(saint_id, field, source_id, value) collision.
-            await q.execute("DELETE FROM saint_claims WHERE saint_id = $1", loser)
+                    winner, loser_id)
+                await q.execute(f"DELETE FROM {table} WHERE saint_id = $1", loser_id)
             # The sent log refers to events, so it goes first. It only guards
             # against notifying twice on one day.
             await q.execute(
                 """DELETE FROM notifications_sent WHERE event_id IN (
                        SELECT id FROM events WHERE target_type = 'saint' AND target_id = $1)""",
-                loser)
+                loser_id)
             await q.execute(
-                "DELETE FROM events WHERE target_type = 'saint' AND target_id = $1", loser)
-            await q.execute("DELETE FROM saints WHERE id = $1", loser)
+                "DELETE FROM events WHERE target_type = 'saint' AND target_id = $1", loser_id)
+            await q.execute(
+                "UPDATE saints SET merged_into = $1 WHERE id = $2 OR merged_into = $2",
+                winner, loser_id)
+            # Nothing is served from a merged row, so every reader skips it.
+            blank = ", ".join(f"{c} = NULL" for c in managed_saint_columns())
+            await q.execute(f"UPDATE saints SET {blank} WHERE id = $1", loser_id)
+            for saint_id in filter(None, (winner, former)):
+                await self._settle(q, saint_id, curated)
+            return True
+
+    async def split(self, canonical_name: str) -> bool:
+        """Undo a merge: the saint is its own entry again, with its own claims.
+        Followers and icons stay where they are; whose they were isn't recorded."""
+        curated = await self._curated_source()
+        async with self._db.driver.transaction() as q:
+            row = await q.fetchrow(
+                "SELECT id, merged_into FROM saints WHERE canonical_name = $1", canonical_name)
+            if row is None or row["merged_into"] is None:
+                return False
+            await q.execute("UPDATE saints SET merged_into = NULL WHERE id = $1", row["id"])
+            for saint_id in (row["id"], row["merged_into"]):
+                await self._settle(q, saint_id, curated)
             return True
 
     async def _curated_source(self) -> int:
@@ -150,24 +166,40 @@ class SaintLedger:
         return self._curated_id
 
     async def _settle(self, q: Queries, saint_id: int, curated: int) -> None:
-        """Re-apply corrections, then rebuild the served columns from the claims."""
+        """Re-apply corrections, then rebuild the served columns from the claims of
+        the saint and of everyone merged into it."""
+        saint_id = await _root(q, saint_id)
         qid = await q.fetchval("SELECT qid FROM saints WHERE id = $1", saint_id)
         await _replace(q, saint_id, "feast_day", curated, CURATED_WEIGHT,
                        Claim(self._corrections.feast.get(qid, ())))
         # feast_day is a union, so a wrong date from another source has to go.
         for day in self._corrections.feast_remove.get(qid, ()):
             await q.execute(
-                """DELETE FROM saint_claims WHERE saint_id = $1 AND field = 'feast_day'
+                f"""DELETE FROM saint_claims WHERE saint_id {_FAMILY} AND field = 'feast_day'
                      AND value = $2 AND source_id <> $3""", saint_id, day, curated)
         claims = await q.fetch(
-            """SELECT field, value, source_id, weight, license, attribution
-               FROM saint_claims WHERE saint_id = $1 ORDER BY id""", saint_id)
+            f"""SELECT field, value, source_id, weight, license, attribution
+                FROM saint_claims WHERE saint_id {_FAMILY}
+                ORDER BY CASE WHEN saint_id = $1 THEN 0 ELSE 1 END, id""", saint_id)
+        names = await q.fetch(
+            "SELECT canonical_name FROM saints WHERE merged_into = $1 ORDER BY id", saint_id)
+        claims += [{"field": "alt_names", "value": n["canonical_name"], "source_id": curated,
+                    "weight": -1, "license": None, "attribution": None} for n in names]
         # Reset every managed column, then apply winners: a claim that lost its
         # license (or vanished) must clear its slot — fail closed.
         cols = {c: None for c in managed_saint_columns()}
         cols.update(materialized_saint_columns(reduce_claims(claims)))
         sets = ", ".join(f"{c} = ${i}" for i, c in enumerate(cols, 2))
         await q.execute(f"UPDATE saints SET {sets} WHERE id = $1", saint_id, *cols.values())
+
+
+# A saint and everyone merged into it; $1 is the main saint's id.
+_FAMILY = "IN (SELECT id FROM saints WHERE id = $1 OR merged_into = $1)"
+
+
+async def _root(q: Queries, saint_id: int) -> int:
+    """The main saint this one is merged into, or itself."""
+    return await q.fetchval("SELECT COALESCE(merged_into, id) FROM saints WHERE id = $1", saint_id)
 
 
 async def _replace(q: Queries, saint_id: int, field: str, source_id: int, weight: int,

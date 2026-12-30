@@ -129,6 +129,9 @@ class SqliteDriver(_SqliteQueries, Driver):
                 await self._conn.execute("ALTER TABLE saints ADD COLUMN qid TEXT")
             if saint_cols and "description" not in saint_cols:
                 await self._conn.execute("ALTER TABLE saints ADD COLUMN description TEXT")
+            if saint_cols and "merged_into" not in saint_cols:
+                await self._conn.execute(
+                    "ALTER TABLE saints ADD COLUMN merged_into INTEGER REFERENCES saints(id)")
             # saint_claims gained `value` in its UNIQUE key. A pre-existing ledger
             # with the old 3-column key must be rebuilt — it's a derived ledger,
             # so re-ingest repopulates it.

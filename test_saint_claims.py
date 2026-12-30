@@ -19,7 +19,7 @@ from config import (Corrections, DatabaseConfig, HttpConfig, LicensePolicy, Sain
 from icon_pipeline import IconPipeline, IconRunStats
 from icon_sources import RawRecord
 from saint_sources import (_parse_month_day, build_name_index,
-                           clean_wikitext_lead, normalize_name)
+                           match_biblical_title, normalize_name)
 from saint_ledger import (Claim, SaintLedger, materialized_saint_columns,
                           reduce_claims)
 from storage import create_storage
@@ -227,18 +227,6 @@ async def test_multi_feast_storage():
     await db.close()
 
 
-def test_wikitext_cleaner():
-    raw = ("'''John Chrysostom''' was an [[Archbishop]] of "
-           "{{lang|Constantinople}}.<ref>cite</ref>\n"
-           "[[Category:Saints]]\n==Life==\nlots more text")
-    lead = clean_wikitext_lead(raw)
-    assert "Archbishop" in lead, lead
-    assert "Constantinople" not in lead          # template dropped
-    assert "==" not in lead and "[[" not in lead and "'''" not in lead
-    assert "more text" not in lead               # stopped at the heading
-    assert clean_wikitext_lead("{{stub}}") is None  # nothing servable
-
-
 async def test_orthodoxwiki_enrichment():
     """OrthodoxWiki bio is a lower-weight enrichment claim: it sits in the ledger
     behind Wikipedia, and only wins the bio slot if Wikipedia's is withdrawn."""
@@ -258,7 +246,7 @@ async def test_orthodoxwiki_enrichment():
     assert index.get(normalize_name("St. John Chrysostom")) == sid   # canonical + honorific
     assert index.get(normalize_name("Chrysostom")) == sid            # alias match
 
-    lead = clean_wikitext_lead("'''John''' was an [[Archbishop]].\n==Life==\nx")
+    lead = "John was an Archbishop."
     await SaintLedger(db).contribute(
         sid, owiki.source_id, 50, bio=Claim([lead], "CC-BY-SA-2.5", "ow"))
     row = await _saint(db, sid)
@@ -286,6 +274,81 @@ def test_build_name_index_ambiguous_alias():
     assert "john" not in index, index                  # ambiguous -> dropped
     assert index[normalize_name("John Chrysostom")] == 1
     assert index[normalize_name("John Climacus")] == 2  # own canonical name still matches
+
+
+def test_own_name_beats_alias():
+    index = build_name_index([
+        {"id": 1, "canonical_name": "John Climacus", "alt_names": json.dumps(["John Scholasticus"])},
+        {"id": 2, "canonical_name": "John Scholasticus", "alt_names": None}])
+    assert index["john scholasticus"] == 2, index
+
+
+def test_biblical_title():
+    index = {"jason": 1, "fortunatus": 2}
+    about = {1: "Anatolian saint (Acts of the Apostles)", 2: "Latin poet and bishop"}
+    assert match_biblical_title("Apostle Jason", index, about) == 1
+    assert match_biblical_title("Apostle Fortunatus", index, about) is None  # another man
+    assert match_biblical_title("Apostle Nobody", index, about) is None
+    assert match_biblical_title("Jason", index, about) is None               # no title
+
+
+def test_thin_saints():
+    from main import _thin_saints
+    saints = [{"qid": q, "canonical_name": q, "bio_text": t} for q, t in
+              [("Q1", "short"), ("Q2", "x" * 5000), ("Q3", None), ("Q4", "short"), (None, "")]]
+    decisions = {f"saint:Q{n}": {"status": "approved"} for n in (1, 2, 3)}
+    assert _thin_saints(saints, decisions) == [(0, "Q3"), (5, "Q1")]
+
+
+async def test_orthodoxwiki_story_choice():
+    """A full OrthodoxWiki story beats Wikipedia, a stub doesn't; the exact title beats
+    a looser one; text left by an earlier wrong match goes, but not after an outage."""
+    import main
+    story = "He was a [[bishop]] who healed the sick. " * 40
+    lookups = {"fail": False}
+    async def fake_resolve(title, http):
+        if lookups["fail"]:
+            raise RuntimeError("down")
+    orig, main.resolve_qid = main.resolve_qid, fake_resolve
+    try:
+        tmp = os.path.join(tempfile.mkdtemp(), "s.db")
+        db = await create_storage(DatabaseConfig(backend="sqlite", path=tmp))
+        await db.apply_schema()
+        wiki = await db.upsert_source("wikipedia", "CC-BY-SA-4.0", None, False)
+        owiki = await db.upsert_source("orthodoxwiki", "CC-BY-SA-2.5", None, False)
+        ledger, ids = SaintLedger(db), {}
+        for n, name in enumerate(["Jason", "Zeno", "Boniface I"], 1):
+            ids[name] = await db.upsert_saint_by_qid(f"Q{n}", name)
+            await ledger.contribute(ids[name], wiki.source_id, 100, bio=Claim(
+                [f"Wikipedia on {name}, a disciple."], "CC-BY-SA-4.0", "wp"))
+        await ledger.contribute(ids["Boniface I"], owiki.source_id, 150, bio=Claim(
+            ["Another Boniface."], "CC-BY-SA-2.5", "ow"))
+        for n, (title, text) in enumerate([("Jason", "Exact. " + story), ("Apostle Jason", story),
+                                           ("Zeno", "Zeno was a bishop."), ("Boniface", story)], 1):
+            await db.driver._conn.execute(
+                "INSERT INTO pages (pageid, title, url, namespace, content, attribution, "
+                "first_seen, last_seen) VALUES (?, ?, 'http://x', 0, ?, 'ow', 't', 't')",
+                (n, title, text))
+        await db.driver._conn.commit()
+        cfg = SimpleNamespace(
+            scraper=SimpleNamespace(user_agent="t/0.1 (a@b.c)", http=HttpConfig()),
+            saints=SaintsConfig(), corrections=Corrections(owiki_qid={"Boniface": "Q99"}))
+
+        async def bio(name):
+            return (await _saint(db, ids[name]))["bio_text"]
+        await db.driver.execute("UPDATE pages SET title = 'Unknown' WHERE pageid = 3")
+        lookups["fail"] = True
+        await main._enrich_from_orthodoxwiki(cfg, db)
+        assert await bio("Boniface I") == "Another Boniface."        # outage: nothing removed
+        lookups["fail"] = False
+        await db.driver.execute("UPDATE pages SET title = 'Zeno' WHERE pageid = 3")
+        await main._enrich_from_orthodoxwiki(cfg, db)
+        assert (await bio("Jason")).startswith("Exact. He was a bishop"), await bio("Jason")
+        assert (await bio("Zeno")).startswith("Wikipedia"), await bio("Zeno")
+        assert (await bio("Boniface I")).startswith("Wikipedia"), await bio("Boniface I")
+        await db.close()
+    finally:
+        main.resolve_qid = orig
 
 
 async def test_orthodoxwiki_qid_match():
@@ -402,11 +465,10 @@ async def test_merge_saint_by_name_carries_follows():
         targets = [r["target_id"] for r in await cur.fetchall()]
     assert targets == sorted([winner, other]), targets   # deduped, none orphaned
     async with db.driver._conn.execute(
-            "SELECT COUNT(*) AS n FROM saints WHERE id = ?", (loser,)) as cur:
-        assert (await cur.fetchone())["n"] == 0
-    async with db.driver._conn.execute(
-            "SELECT COUNT(*) AS n FROM saint_claims WHERE saint_id = ?", (loser,)) as cur:
-        assert (await cur.fetchone())["n"] == 0
+            "SELECT merged_into, feast_day FROM saints WHERE id = ?", (loser,)) as cur:
+        row = await cur.fetchone()
+        assert (row["merged_into"], row["feast_day"]) == (winner, None)
+    assert loser not in {s["id"] for s in await db.all_saint_names()}
     await db.close()
 
 
@@ -485,7 +547,6 @@ if __name__ == "__main__":
     test_policy_specificity()
     test_feast_day_parse()
     test_guess_saint_name()
-    test_wikitext_cleaner()
     test_corrections_config()
     asyncio.run(test_storage())
     asyncio.run(test_coverage())
@@ -499,5 +560,9 @@ if __name__ == "__main__":
     test_build_name_index_ambiguous_alias()
     asyncio.run(test_orthodoxwiki_enrichment())
     asyncio.run(test_orthodoxwiki_qid_match())
+    test_own_name_beats_alias()
+    test_biblical_title()
+    test_thin_saints()
+    asyncio.run(test_orthodoxwiki_story_choice())
     asyncio.run(test_icon_saint_linkage())
     print("OK")

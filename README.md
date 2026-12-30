@@ -69,9 +69,9 @@ Set `database.backend` to `"postgres"` or `"sqlite"`.
 ## Usage
 
 Each thing the scraper can do is its own subcommand — `wiki`, `icons`,
-`saints`, `enrich`, `notify`, `stats`, `review`, `all`, `curate`, `export`. All of them
+`saints`, `enrich`, `calendar`, `dedupe`, `notify`, `stats`, `review`, `all`, `curate`, `export`. All of them
 share `-c/--config` and `-v/--verbose`; the ingest subcommands (`wiki`,
-`icons`, `saints`, `enrich`, `notify`, `all`) also share `--loop` for a
+`icons`, `saints`, `enrich`, `calendar`, `dedupe`, `notify`, `all`) also share `--loop` for a
 continuously-running process, and `icons`/`all` additionally take
 `--force-recrawl`.
 
@@ -101,6 +101,10 @@ continuously-running process, and `icons`/`all` additionally take
 # also the source of ~1600 commemorations the Wikipedia roster doesn't have:
 ./.venv/bin/python main.py calendar --config scraper.conf
 
+# Join different names of one saint. Also runs after `saints` and `calendar`.
+# --dry-run only lists what it would join:
+./.venv/bin/python main.py dedupe --config scraper.conf --dry-run
+
 # Daily follower-notification job (feast/nameday/veneration/new-icon):
 ./.venv/bin/python main.py notify --config scraper.conf
 
@@ -110,8 +114,8 @@ continuously-running process, and `icons`/`all` additionally take
 # Read-only worklist: HOCON correction stubs for the needs-review pile:
 ./.venv/bin/python main.py review --config scraper.conf
 
-# Everything in one supervised process (wiki, saints, calendar, icons, then
-# notify — 'enrich' is skipped, 'saints' already covers it):
+# Everything in one supervised process (wiki, saints, calendar, dedupe, icons,
+# then notify — 'enrich' is skipped, 'saints' already covers it):
 ./.venv/bin/python main.py all --config scraper.conf --loop 6h
 ```
 
@@ -145,6 +149,10 @@ specifically Orthodox ones. Icons are always decided by hand.
 - **`curation.json`** holds the decisions. Commit it: the database can be rebuilt from
   its sources, the decisions can't. Items are keyed by Wikidata id or a hash of the
   icon's address, never by row id.
+- **To check possible duplicates**, choose "Possible duplicates" in `curate`. "To decide"
+  has the pairs `dedupe` wasn't sure about; "Joined automatically" has the ones it joins by
+  itself, weakest evidence first. Answer "Same person" or "Different people", then run
+  `dedupe` to apply it. Your answer always wins, and can undo a join.
 - **`app.db`** holds approved text, icon-saint links and credits. In the app's repo, run
   `python3 tools/import_catalog.py path/to/app.db`.
 - **`published/icons/`** holds the images (WebP, 1200 px). Commit it; the "Icon images"
@@ -410,20 +418,27 @@ commemoration string and supplies most of the roster by count.
 What a `saints` run does:
 
 1. **Wikipedia (the content spine).** For each saint in the configured list
-   articles, fetch its Wikidata QID, lead-extract **bio** (CC BY-SA, attributed),
+   articles, fetch its Wikidata QID, **bio** (CC BY-SA, attributed),
    Wikidata **aliases** (`alt_names`, multi-valued), **feast days** (`P841` →
    MM-DD, multi-valued — a saint may have several feast traditions), and a CC0
    Wikidata **description** (a core-data one-liner for list views). A name with no
    QID is kept as **needs-review** (`qid IS NULL`), never wrongly merged.
 2. **OrthodoxWiki enrichment** (if `orthodoxwiki_weight > 0`). Reuses pages
    already crawled by `wiki` — no extra crawl. Matches each page to an
-   existing saint by name/alias, then by QID for misses, and contributes a
-   lower-weight CC BY-SA 2.5 bio. It **only wins** a saint's bio slot when
-   Wikipedia has none. A name/alias shared by two *different* saints (common
+   existing saint by name/alias, then as a biblical figure ("Apostle Jason"),
+   then by QID, and contributes a CC BY-SA 2.5 bio. It **wins** when it tells a
+   full story (1,000 characters or more); a shorter one only fills in where
+   Wikipedia has nothing. A name/alias shared by two *different* saints (common
    with bare Wikidata aliases) is ambiguous and matches neither — a missed
    match is safer than silently attaching the wrong saint's bio. Run
    **`enrich`** to redo just this phase (e.g. after a fresh `wiki` crawl)
    without re-fetching the Wikipedia roster.
+
+The bio is the saint's **life**, not the article's opening
+([`saint_story.py`](saint_story.py)): whole paragraphs in the source's own words, up
+to about 4,000 characters. Feast dates, shrines, name origins, hymns and references
+are left out. A longer life keeps its beginning, its ending and the paragraphs where
+the most happens. `review` lists approved saints that still have little to read.
 
 The run is logged per saint — `[saints N] <name> | qid=… bio=… feast=… alias=…
 desc=…` — with phase summaries and an end-of-run banner, so a long crawl is
@@ -467,9 +482,9 @@ Two design points worth knowing, because they're unusual for this codebase:
   rejected — `wbsearchentities` finds nothing for ~90% of them, and Wikipedia
   full-text search silently returns a *wrong* QID about half the time
   (`Helikonis the Martyr` → Ferenc Kazinczy, a Hungarian poet). So orthocal
-  saints are stored under their exact string with `qid` left NULL, and the ~25
-  rows that look like a saint you already have are proposed to you by `review`
-  rather than merged by machine. Details and the full measurements:
+  saints are stored under their exact string with `qid` left NULL, and
+  [`dedupe`](#one-entry-per-saint-dedupe) then joins those that name a saint you
+  already have. Details and the full measurements:
   [`docs/orthocal-calendar-prd.md`](docs/orthocal-calendar-prd.md).
 - **Facts only, never prose.** It writes exactly two claims — `feast_day` and a
   cleaned-up `alt_names` — both of which are `FACT_FIELDS`, servable with no
@@ -487,6 +502,21 @@ value rather than losing it silently), `traditions` (`slavic` and/or `greek`;
 neither is a superset of the other), `weight` (150 — above Wikipedia, so the
 liturgical date sorts first), and `rate_limit`.
 
+### One entry per saint (`dedupe`)
+
+Sources name the same person differently: "Saint Jason", "Jason of the Seventy", "Jason
+of Thessolonica". `dedupe` joins such names into one saint, who keeps every name and
+feast day; followers and icons move along. It joins two names when exactly one saint fits:
+
+- Wikipedia redirects the one name to the other's article;
+- same first name (in any spelling) and feast day, plus a shared epithet, place or death year;
+- the bare name fits only one saint, as "Saint Jason" does.
+
+It never joins two saints with different Wikidata ids, or a group with one person. Pairs
+it isn't sure about are decided in `curate`, under "Possible duplicates", where you can
+also undo a join; nothing is deleted. Wikipedia's answers are kept for a month, so only
+the first run (of `dedupe`, `review` or `curate`) takes a few minutes.
+
 ### Corrections & review (`review`)
 
 Automation can't resolve everything: some saints get no Wikidata QID from
@@ -502,25 +532,19 @@ the audit trail), applied on every run:
   others). `remove` suppresses specific wrong date(s) contributed by *other*
   sources (e.g. a bad Wikidata feast claim) — `feast_day` is a union field, so
   nothing else can make a bad date disappear.
-- **`owiki_qid`** (`{ title, qid }`) — map an OrthodoxWiki page straight to a QID.
+- **`owiki_qid`** (`{ title, qid }`) — map an OrthodoxWiki page straight to a QID. Use
+  `qid = "none"` for a page that belongs to no saint.
 - **`orthocal_qid`** (`{ name, qid }`) — declare that an orthocal commemoration
-  string *is* a saint you already have. Its claims attach to that saint, and any
-  row already created under the verbatim string is merged away — its followers
-  moving with it. This is the **only** way two saint rows ever become one.
+  string *is* a saint you already have. The string becomes another name of that saint.
+- **`same_saint`**, **`different_saints`** (`["name or QID", "name or QID"]`) — join two
+  saints, or keep them apart for good. The same as deciding the pair in `curate`.
 
 Run **`review`** to get the worklist: it prints ready-to-edit HOCON
 correction stubs (`{ name = "…", qid = "" }`) for the needs-review pile,
-unmatched OrthodoxWiki pages, calendar merge candidates, and saints whose
+unmatched OrthodoxWiki pages, pairs that may be one saint, and saints whose
 orthocal and Wikidata feast days disagree completely — capped to keep you
 focused on the few that matter. Fill in the QIDs, paste into your `.conf`,
 re-run.
-
-The calendar stubs deliberately leave `qid = ""` and put the suggested saint in
-a trailing comment, even though the tool knows it. The matcher folds away the
-dating parenthetical that is often the only disambiguator, so it will cheerfully
-propose `Holy Martyr Anthony (2nd c.)` → `Anthony the Great` — different people,
-four centuries apart. A merge is irreversible; read the comment before filling
-in the QID.
 
 ### Visibility (`stats`)
 
@@ -534,8 +558,9 @@ the quick answer to "what do we actually have, and where are the gaps."
 
 | File | Purpose |
 | --- | --- |
-| [`main.py`](main.py) | CLI entry point: one subcommand per operation (`wiki`, `icons`, `saints`, `enrich`, `calendar`, `notify`, `stats`, `review`, `all`, `export`). |
-| [`orthocal.py`](orthocal.py) | orthocal.info calendar source: month fetch, rubric denylist, commemoration-string cleaning/normalization. |
+| [`main.py`](main.py) | CLI entry point: one subcommand per operation (`wiki`, `icons`, `saints`, `enrich`, `calendar`, `dedupe`, `notify`, `stats`, `review`, `all`, `export`). |
+| [`orthocal.py`](orthocal.py) | orthocal.info calendar source: month fetch, rubric denylist, commemoration-string cleaning. |
+| [`dedupe.py`](dedupe.py) | Finds different names of one saint. |
 | [`curate.py`](curate.py), [`curate.html`](curate.html) | The local approval page. |
 | [`saint_rule.py`](saint_rule.py) | Decides clear-cut saints automatically. |
 | [`curation.py`](curation.py) | Reads and writes `curation.json`; makes the permanent ids. |
@@ -555,5 +580,6 @@ the quick answer to "what do we actually have, and where are the gaps."
 | [`license_gate.py`](license_gate.py) | Per-record, fail-closed license verification gate. |
 | [`icon_sources.py`](icon_sources.py) | Met / Wikimedia / ICONSAINT source adapters. |
 | [`icon_pipeline.py`](icon_pipeline.py) | Icon ingestion: gate → normalize → store → emit events. |
-| [`saint_sources.py`](saint_sources.py) | Saint producers: Wikipedia bio + Wikidata QID/aliases/feast/description; OrthodoxWiki wikitext lead; QID resolver. |
+| [`saint_sources.py`](saint_sources.py) | Saint producers: Wikipedia bio + Wikidata QID/aliases/feast/description; OrthodoxWiki page matching; QID resolver. |
+| [`saint_story.py`](saint_story.py) | Turns a whole Wikipedia or OrthodoxWiki article into the story of a saint's life. |
 | [`notifications.py`](notifications.py) | Daily follower-notification job. |

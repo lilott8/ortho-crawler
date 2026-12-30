@@ -16,6 +16,7 @@ from typing import AsyncIterator, List, Optional, Tuple
 
 from config import SaintsConfig
 from http_client import Http, HttpError
+from saint_story import intro, tell
 
 log = logging.getLogger("ortho_scraper.saint_sources")
 
@@ -137,13 +138,14 @@ class SaintRecord:
     """A Wikipedia-sourced saint with identity + a (licensed) bio claim."""
     qid: Optional[str]            # Wikidata QID, the identity anchor; None = needs-review
     display_name: str             # resolved article title (redirects followed)
-    bio_text: Optional[str]       # lead extract; None if the article had none
+    bio_text: Optional[str]       # the life (saint_story); None if the article has no prose
     license: str = WIKIPEDIA_LICENSE
     attribution: str = ""
     alt_names: List[str] = field(default_factory=list)   # Wikidata aliases (multi-valued)
     feast_days: List[str] = field(default_factory=list)  # MM-DD list, from Wikidata P841 (facts)
     description: Optional[str] = None                     # CC0 Wikidata one-liner (core data)
     qid_from_correction: bool = False                    # QID came from a saint_qid override
+    intro: str = ""                                       # the opening, for saint_rule
     facts: Optional[WikidataFacts] = None                 # None = no QID, or the lookup failed
 
 # ponytail: only mainspace article links are saints; everything else
@@ -195,7 +197,7 @@ async def fetch_saint_records(cfg: SaintsConfig, http: Http,
     """Yield per-saint records (QID + licensed bio) for the configured roster.
 
     Builds on :func:`fetch_saint_names` for the roster, then one ``prop=
-    extracts|pageprops`` call per name to pull the Wikidata QID and lead extract.
+    extracts|pageprops`` call per name to pull the Wikidata QID and article text.
     A name that won't resolve to a QID yields ``qid=None`` -> needs-review, unless
     a ``qid_overrides`` correction (display title -> QID) supplies one.
     """
@@ -207,7 +209,6 @@ async def fetch_saint_records(cfg: SaintsConfig, http: Http,
                 "action": "query",
                 "prop": "extracts|pageprops",
                 "titles": target,
-                "exintro": "1",
                 "explaintext": "1",
                 "ppprop": "wikibase_item",
                 "redirects": "1",
@@ -230,7 +231,7 @@ async def fetch_saint_records(cfg: SaintsConfig, http: Http,
             continue
         title = page.get("title") or target
         qid = (page.get("pageprops", {}) or {}).get("wikibase_item")
-        bio = (page.get("extract") or "").strip() or None
+        article = page.get("extract") or ""
         # A correction can supply a QID Wikipedia didn't carry (rescues a
         # needs-review saint and unlocks its Wikidata facts on this very run).
         from_correction = False
@@ -249,7 +250,8 @@ async def fetch_saint_records(cfg: SaintsConfig, http: Http,
         yield SaintRecord(
             qid=qid,
             display_name=title,
-            bio_text=bio,
+            bio_text=tell(article),
+            intro=intro(article),
             attribution=_wikipedia_attribution(title),
             alt_names=facts.aliases if facts else [],
             feast_days=feast_days,
@@ -287,59 +289,47 @@ def normalize_name(name: str) -> str:
 def build_name_index(saints) -> dict:
     """Map normalized name -> saint_id from rows of {id, canonical_name, alt_names}.
 
-    Indexes the canonical name and every alias. A key claimed by two *different*
+    Indexes the canonical name and every alias. A saint's own name beats another's
+    alias: "John Scholasticus" is that patriarch, though it's also what John Climacus
+    is sometimes called. Beyond that, a key claimed by two *different*
     saint ids is ambiguous (common with bare Wikidata aliases like "John", shared
     by many distinct Orthodox saints) and is dropped rather than assigned to
     whichever saint was seen first — a silent misattribution (one saint's bio
     attached under another's name) is worse than a missed match; QID resolution
     is the recovery path for the pages this costs."""
     import json
-    index: dict = {}
-    ambiguous: set = set()
+    own: dict = {}
+    aliases: dict = {}
     for s in saints:
-        names = [s.get("canonical_name")]
-        raw = s.get("alt_names")
-        if raw:
-            try:
-                names += list(json.loads(raw))
-            except (ValueError, TypeError):
-                pass
-        for name in names:
-            key = normalize_name(name) if name else ""
-            if not key or key in ambiguous:
-                continue
-            if key in index and index[key] != s["id"]:
-                del index[key]
-                ambiguous.add(key)
-                continue
-            index[key] = s["id"]
+        try:
+            alt_names = list(json.loads(s.get("alt_names") or "[]"))
+        except (ValueError, TypeError):
+            alt_names = []
+        for names, table in (([s.get("canonical_name")], own), (alt_names, aliases)):
+            for key in filter(None, map(normalize_name, names)):
+                table.setdefault(key, set()).add(s["id"])
+    index = {}
+    for key, ids in {**aliases, **own}.items():
+        if len(ids) == 1:
+            index[key] = next(iter(ids))
     return index
 
 
-def clean_wikitext_lead(wikitext: str, max_len: int = 2000):
-    """Best-effort plain-text lead from OrthodoxWiki wikitext for a bio claim.
+# Titles only Scripture gives, so what's left of the name is a biblical figure's.
+_BIBLICAL_TITLE_RE = re.compile(r"^(?:apostle|evangelist|prophet|archangel)\s+", re.IGNORECASE)
+_BIBLICAL_RE = re.compile(
+    r"\b(apostles?|disciples?|new testament|old testament|bible|biblical|seventy|prophets?|"
+    r"archangel|gospels?|acts of|epistles?)\b", re.IGNORECASE)
 
-    Heuristic, not a real parser: take the text before the first section heading
-    and strip templates, refs, links and markup. Good enough for a bio; tighten
-    if specific pages render badly.
+
+def match_biblical_title(title: str, index: dict, about: dict) -> Optional[int]:
+    """The saint an OrthodoxWiki page like "Apostle Jason" is about, or None.
+
+    The bare name alone isn't enough: "Fortunatus" is also a sixth-century poet. So
+    ``about`` (saint id -> what we know of them) has to say it's a biblical figure.
     """
-    if not wikitext:
+    bare = _BIBLICAL_TITLE_RE.sub("", title or "")
+    if bare == title:
         return None
-    text = re.split(r"\n==", wikitext, 1)[0]            # lead section only
-    prev = None
-    while prev != text:                                  # drop {{templates}} (nested)
-        prev = text
-        text = re.sub(r"\{\{[^{}]*\}\}", "", text)
-    text = re.sub(r"<ref[^>]*>.*?</ref>", "", text, flags=re.S)
-    text = re.sub(r"<ref[^>]*/>", "", text)
-    text = re.sub(r"<!--.*?-->", "", text, flags=re.S)
-    text = re.sub(r"\[\[(?:Category|File|Image):[^\]]*\]\]", "", text, flags=re.I)
-    text = re.sub(r"\[\[(?:[^\[\]|]*\|)?([^\[\]|]+)\]\]", r"\1", text)   # [[a|b]]->b
-    text = re.sub(r"\[https?://\S+\s+([^\]]+)\]", r"\1", text)           # [url label]->label
-    text = re.sub(r"\[https?://\S+\]", "", text)
-    text = text.replace("'''", "").replace("''", "")
-    text = re.sub(r"<[^>]+>", "", text)
-    text = re.sub(r"\s+", " ", text).strip()
-    if not text:
-        return None
-    return text[:max_len].rstrip()
+    saint_id = index.get(normalize_name(bare))
+    return saint_id if _BIBLICAL_RE.search(about.get(saint_id) or "") else None

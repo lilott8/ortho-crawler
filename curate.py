@@ -1,7 +1,8 @@
 """Local approval page for the app's catalog (the ``curate`` subcommand).
 
-Shows one saint or icon at a time and writes each decision to ``curation.json``
-straight away. Reads the catalog once at startup; the database is never written.
+Shows one saint, icon or pair of names that may be one saint at a time and writes each decision to ``curation.json``
+straight away. Reads the catalog once at startup and never changes it: ``dedupe``
+applies what was decided about pairs.
 """
 
 from __future__ import annotations
@@ -15,6 +16,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import List
 
 import curation
+import dedupe
 from storage import Storage
 
 log = logging.getLogger("ortho_scraper.curate")
@@ -43,6 +45,54 @@ def build_items(saints: List[dict], icons: List[dict], links: List[dict]) -> Lis
                       "text": i["description"] or "", "credit": i["attribution"],
                       "suggested": suggested.get(i["id"], []), "path": i["local_path"]})
     return items
+
+
+def build_pairs(plan, saints, rows: List[dict], claims: List[dict],
+                decisions: dict) -> List[dict]:
+    """Pairs of names to decide on: the unclear ones, those ``dedupe`` joins or has
+    joined by itself (``auto``), and those already decided."""
+    by_name = {s.name: s for s in saints}
+    row_of = {k: r for r in rows for k in (r["qid"], r["canonical_name"]) if k}
+    by_id = {r["id"]: r for r in rows}
+    # A joined saint shows everybody's days, so compare what was claimed for each name.
+    own_days = {}
+    for c in claims:
+        own_days.setdefault(c["claimed_as"], set()).add(c["value"])
+
+    def side(row, days):
+        return {"name": row["canonical_name"], "qid": row["qid"], "feast_days": sorted(days),
+                "other_names": json.loads(row["alt_names"] or "[]"),
+                "text": row["bio_text"] or row["description"] or ""}
+
+    out = {}
+
+    def add(a, b, auto, joined=False, key=None):
+        key = key or curation.pair_key(a["qid"] or a["canonical_name"],
+                                       b["qid"] or b["canonical_name"])
+        if key in out:
+            return
+        days = [own_days.get(r["canonical_name"], set()) if joined
+                else set(json.loads(r["feast_day"] or "[]")) for r in (a, b)]
+        s, t = by_name.get(a["canonical_name"]), by_name.get(b["canonical_name"])
+        article = s.article if s and t and s.article == t.article else None
+        out[key] = {"key": key, "kind": "pair", "auto": auto, "joined": joined,
+                    "name": f"{a['canonical_name']} = {b['canonical_name']}",
+                    "why": dedupe.why(*days, article), "sides": [side(a, days[0]), side(b, days[1])]}
+
+    for a, b in plan.unsure:
+        add(row_of[a], row_of[b], False)
+    for a, b in plan.merges:
+        add(row_of[a], row_of[b], True)
+    for r in rows:
+        if r["merged_into"]:
+            add(r, by_id[r["merged_into"]], True, joined=True)
+    for status in (curation.SAME, curation.DIFFERENT):
+        for a, b in curation.pairs(decisions, status):
+            if a in row_of and b in row_of:
+                add(row_of[a], row_of[b], False, key=curation.pair_key(a, b))
+    # Automatic ones with the least behind them first: a mistake is likeliest there.
+    return sorted(out.values(), key=lambda p: p["auto"] and
+                  ("Same feast" in p["why"]) + ("Wikipedia" in p["why"]))
 
 
 def make_server(items: List[dict], decisions_path: str, port: int) -> ThreadingHTTPServer:
@@ -98,9 +148,14 @@ def make_server(items: List[dict], decisions_path: str, port: int) -> ThreadingH
                     raise ValueError("bad length")
                 body = json.loads(self.rfile.read(length))
                 item = by_key[body["key"]]
-                if body["status"] not in (curation.APPROVED, curation.REJECTED):
+                pair = item["kind"] == "pair"
+                if body["status"] not in ((curation.SAME, curation.DIFFERENT) if pair
+                                          else (curation.APPROVED, curation.REJECTED)):
                     raise ValueError("bad status")
-                entry = {"status": body["status"], "name": str(body["name"]).strip()}
+                entry = {"status": body["status"],
+                         "name": item["name"] if pair else str(body["name"]).strip()}
+                if pair:
+                    entry["pair"] = [s["qid"] or s["name"] for s in item["sides"]]
                 if not entry["name"]:
                     raise ValueError("a name is needed")
                 if item["kind"] == "icon":

@@ -40,8 +40,8 @@ python3 -m venv .venv
 ```
 
 One subcommand per operation: `wiki`, `icons`, `saints`, `enrich`, `calendar`,
-`notify`, `stats`, `review`, `all` (wiki→saints→calendar→icons→notify in
-sequence), `export`. See the README's "Usage" section for the full list and
+`dedupe`, `notify`, `stats`, `review`, `all` (wiki→saints→calendar→dedupe→icons→notify
+in sequence), `export`. See the README's "Usage" section for the full list and
 which flags each accepts.
 
 The checks are plain scripts, offline, against SQLite. Run them all, then a small
@@ -89,6 +89,8 @@ Flat module layout; the crawl pipeline lives in `scraper.py`.
 - `curate.py` + `curate.html` + `curation.py` — the `curate` subcommand: a page on
   127.0.0.1 for approving saints and icons, saving to the committed `curation.json`.
   Ids (`saint:<QID>`, `icon:<sha1 of uri>`) are saved in people's apps; never change them.
+  It also decides pairs of names (`pair:<hash>`, status `same`/`different`); the page only
+  saves the answer, `main.run_dedupe` applies it together with `corrections`.
 - `saint_rule.py` — `run_saints` approves/rejects clear cases into `curation.json` with
   `"auto": true`, only for keys with no entry (hand decisions always win, nothing flips).
   A failed Wikidata lookup (`facts is None`) must never count as "not a saint".
@@ -110,7 +112,7 @@ per-field reducer materializes the winners into `saints.*`. Modules:
 
 - `saint_sources.py` — producers. `fetch_saint_records` (Wikipedia bio + Wikidata
   QID/aliases/feast(`P841`)/CC0 description, with a `qid_overrides` correction
-  hook); `resolve_qid` (wbsearchentities, shared with icons); `clean_wikitext_lead`
+  hook); `resolve_qid` (wbsearchentities, shared with icons); `match_biblical_title`
   + `build_name_index`/`normalize_name` for OrthodoxWiki enrichment.
   `build_name_index` drops (not first-wins) a normalized name/alias claimed by
   two *different* saint ids — a bare Wikidata alias shared across saints (e.g.
@@ -121,12 +123,24 @@ per-field reducer materializes the winners into `saints.*`. Modules:
   QID). Logged per saint (`[saints N] …`) with phase + end-of-run summaries
   (`SaintRunStats`). `run_review` emits HOCON correction stubs for the
   needs-review pile; `run_stats` prints `coverage()`.
+- `saint_story.py` — whole article → the saint's life (`tell`), used for both sources.
+  `is_story` decides whether OrthodoxWiki outranks Wikipedia. `saint_rule` must keep
+  reading the article's opening (`SaintRecord.intro`), not this text, or decisions shift.
+  Self-check: `test_saint_story.py`.
 - `saint_ledger.py` — `SaintLedger`, the only writer of `saint_claims`.
   `contribute(saint_id, source_id, weight, field=Claim(...))` replaces what a source
   says about the named fields, re-applies feast corrections and rebuilds `saints.*`
   in one transaction. Reducer rules per field: `FACT_FIELDS` servable w/o license,
   `MULTI_VALUED_FIELDS` union→JSON array, scalars take-top by weight, ties by ledger
   order. `CURATED_WEIGHT`: corrections always win.
+  `merge` points the duplicate's `merged_into` at the main saint, whose columns are then
+  built from the claims of all its names; `split` undoes it. The row must stay: imports
+  find it by name and would otherwise create the duplicate again.
+- `dedupe.py` — decides which names are one person (`plan`), from first name, epithet,
+  feast day, death year and where Wikipedia redirects the name. Runs after `saints` and
+  `calendar`. Never joins two QIDs. A wrong join is worse than a missed one: new rules
+  need a case for each side in `test_dedupe.py`, and a read through
+  `dedupe --dry-run` on a copy of the real database.
 
 **Icons = a per-record license gate** (the original pipeline):
 
@@ -152,13 +166,12 @@ finds ~10%; Wikipedia full-text is ~50% *wrong* and fails silently), so the
 verbatim string is `canonical_name` and `qid` stays NULL. It writes exactly two
 claims, `feast_day` + a cleaned `alt_names` — both FACT_FIELDS, **never prose**
 (the API's `stories` is never fetched). ~1600 of its ~1625 commemorations are
-saints the Wikipedia spine doesn't have; the ~25 that collide are surfaced by
-`review` as `orthocal_qid` stubs and merged **only** by an operator, never
-automatically. `_feast_divergences` flags saints whose orthocal and Wikidata
-dates share nothing (a union field can't self-correct); `SaintLedger.merge`
-repoints `follows` before deleting the loser, since `follows.target_id` has no FK.
+saints the Wikipedia spine doesn't have; `dedupe` joins the rest to the saint they
+name. `_feast_divergences` flags saints whose orthocal and Wikidata
+dates share nothing (a union field can't self-correct).
 
-**Corrections** (`corrections { saint_qid, feast, owiki_qid, orthocal_qid }` in config) are the
+**Corrections** (`corrections { saint_qid, feast, owiki_qid, orthocal_qid, same_saint,
+different_saints }` in config) are the
 declarative needs-review workflow — operator-curated, version-controlled, applied
 each run; `review` lists candidates as stubs. Feast corrections enter the
 ledger as a `curated` source at `CURATED_WEIGHT`; a `feast` entry's `remove`

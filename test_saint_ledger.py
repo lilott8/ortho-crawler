@@ -137,6 +137,35 @@ async def test_merge_after_a_notification_was_sent():
     await db.close()
 
 
+async def test_merged_names_share_one_saint_and_can_be_split():
+    db = await fresh()
+    wiki, cal = await source(db, "wikipedia"), await source(db, "orthocal_slavic")
+    ledger = SaintLedger(db, Corrections(feast_remove={"Q1": ["12-25"]}))
+    main = await db.upsert_saint_by_qid("Q1", "Mary of Egypt")
+    one, two = await db.upsert_saint("Ven. Mary"), await db.upsert_saint("St Mary")
+    await ledger.contribute(main, wiki, 100, feast_day=Claim(["04-03"]))
+    await ledger.contribute(one, cal, 150, feast_day=Claim(["04-01", "12-25"]),
+                            bio=Claim(["Her life."], "CC", "credit"))
+    await ledger.merge("St Mary", one)
+    assert await ledger.merge("Ven. Mary", main) is True        # brings "St Mary" along
+    # Re-importing finds the same rows, and two names from one source don't overwrite each other.
+    assert await db.upsert_saint("St Mary") == two
+    await ledger.contribute(two, cal, 150, feast_day=Claim(["04-21"]))
+    assert await feast(db, main) == ["04-01", "04-21", "04-03"]
+    exported = await db.export_saints()
+    assert [s["id"] for s in exported] == [main]
+    assert exported[0]["bio_attribution"] == "credit", "credit follows the text"
+    assert json.loads(exported[0]["alt_names"]) == ["Ven. Mary", "St Mary"]
+    assert (await db.coverage())["saints_total"] == 1
+    assert {(c["saint_id"], c["claimed_as"]) for c in await db.feast_day_claims()} == {
+        (main, "Mary of Egypt"), (main, "Ven. Mary"), (main, "St Mary")}
+    assert await db.sync_recurring_events() == 3
+
+    assert await ledger.split("St Mary") is True and await ledger.split("St Mary") is False
+    assert await feast(db, main) == ["04-01", "04-03"] and await feast(db, two) == ["04-21"]
+    await db.close()
+
+
 async def test_page_round_trip():
     """Arrays and timestamps go through the driver, not the queries."""
     from mediawiki import PageContent

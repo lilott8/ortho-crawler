@@ -15,7 +15,8 @@ from PIL import Image
 
 import curation
 import export
-from curate import build_items, make_server
+from curate import build_items, build_pairs, make_server
+from dedupe import build_saints, plan
 
 
 def saint(id, qid, name="Name", **kw):
@@ -85,6 +86,44 @@ def test_page():
         server.server_close()
 
 
+def test_pairs():
+    def row(id, name, qid=None, days=None, merged_into=None):
+        return {"id": id, "canonical_name": name, "qid": qid, "alt_names": None,
+                "feast_day": json.dumps(days) if days else None, "description": None,
+                "bio_text": None, "merged_into": merged_into}
+    rows = [row(1, "Mark of Ephesus", "Q1", ["01-19"]), row(2, "Mark, Bishop of Ephesus", None, ["06-23"]),
+            row(3, "Kevin of Glendalough", "Q2", ["06-03"]), row(4, "Kevin, Abbot of Glendalough", None, ["06-03"]),
+            row(5, "Marcos of Ephesus", merged_into=1), row(6, "Jonah", "Q3")]
+    saints = build_saints(rows, {})
+    ruled = {curation.pair_key("Q2", "Q3"): {"status": "different", "pair": ["Q2", "Q3"]}}
+    items = build_pairs(plan(saints), saints, rows,
+                        [{"claimed_as": "Marcos of Ephesus", "value": "01-19"}], ruled)
+    got = {i["name"]: i for i in items}
+    unclear = got["Mark, Bishop of Ephesus = Mark of Ephesus"]
+    assert not unclear["auto"] and unclear["why"] == "Feast days differ."
+    planned = got["Kevin, Abbot of Glendalough = Kevin of Glendalough"]
+    assert planned["auto"] and not planned["joined"] and "06-03" in planned["why"]
+    done = got["Marcos of Ephesus = Mark of Ephesus"]
+    assert done["joined"] and done["sides"][0]["feast_days"] == ["01-19"], "its own days"
+    assert {i["key"] for i in items} > set(ruled), "a decided pair can be looked up again"
+    with tempfile.TemporaryDirectory() as d:
+        path = os.path.join(d, "c.json")
+        server = make_server(items, path, 0)
+        port = server.server_address[1]
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+
+        def decide(status):
+            c = http.client.HTTPConnection("127.0.0.1", port)
+            c.request("POST", "/decide", json.dumps({"key": unclear["key"], "status": status}))
+            return c.getresponse().status
+        assert decide("approved") == 400, "a pair is the same or different, not approved"
+        assert decide("same") == 200
+        assert curation.pairs(curation.load(path), curation.SAME) == [
+            ("Mark, Bishop of Ephesus", "Q1")]
+        server.shutdown()
+        server.server_close()
+
+
 def test_export():
     with tempfile.TemporaryDirectory() as d:
         def picture(name, size=(3000, 1500)):
@@ -135,5 +174,6 @@ def test_export():
 if __name__ == "__main__":
     test_file()
     test_page()
+    test_pairs()
     test_export()
     print("curation self-check OK")

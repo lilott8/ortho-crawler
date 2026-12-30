@@ -2,7 +2,7 @@
 <html lang="en">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width">
-<title>Approve saints and icons</title>
+<title>Approve saints, icons and duplicates</title>
 <style>
   :root { color-scheme: light dark; }
   body { font: 16px/1.5 system-ui; max-width: 760px; margin: 0 auto; padding: 16px 16px 96px; }
@@ -18,19 +18,30 @@
   footer { position: fixed; inset: auto 0 0; padding: 12px; background: Canvas; border-top: 1px solid GrayText;
            display: flex; gap: 8px; justify-content: center; }
   button { font: inherit; padding: 8px 16px; }
+  #sides { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 16px; }
+  #sides section { border: 1px solid GrayText; border-radius: 8px; padding: 12px; overflow-wrap: anywhere; }
+  #sides h2 { font-size: 18px; margin: 0; }
+  #sides p { margin: 8px 0; }
+  #sides .text { white-space: pre-wrap; max-height: 40vh; overflow: auto; }
+  body.pair { max-width: 1100px; }
   [hidden] { display: none !important; }
 </style>
 <header>
   <select id="kind" aria-label="What to review">
     <option value="saint">Saints</option><option value="icon">Icons</option>
+    <option value="pair">Possible duplicates</option>
   </select>
   <select id="show" aria-label="Which ones">
-    <option value="todo">To decide</option><option value="approved">Approved</option>
-    <option value="rejected">Rejected</option>
   </select>
   <span id="count" role="status"></span>
 </header>
-<main id="item">
+<main>
+<div id="pair">
+  <p><strong id="why"></strong> <span id="state"></span></p>
+  <div id="sides"></div>
+  <p>Your answers take effect the next time <code>dedupe</code> runs.</p>
+</div>
+<div id="item">
   <img id="image" alt="">
   <label for="name">Name shown in the app</label>
   <input id="name">
@@ -44,14 +55,15 @@
   </div>
   <p id="text"></p>
   <p id="credit"></p>
+</div>
 </main>
 <p id="done" hidden>Nothing left here.</p>
 <p id="error" role="alert"></p>
 <footer>
   <button id="back">← Back</button>
-  <button id="reject">Reject (R)</button>
+  <button id="reject"></button>
   <button id="skip">Skip (S)</button>
-  <button id="approve">Approve (A)</button>
+  <button id="approve"></button>
 </footer>
 <script>
 const $ = id => document.getElementById(id);
@@ -60,9 +72,25 @@ let items = [], decisions = {}, queue = [], at = 0, linked = [], busy = false;
 const nameOf = key => decisions[key]?.name ?? items.find(i => i.key === key)?.name ?? key;
 const approvedSaints = () => items.filter(i => i.kind === "saint" && decisions[i.key]?.status === "approved");
 
+// Per kind: what can be shown, and what the R and A buttons save.
+const APP = { show: { todo: "To decide", approved: "Approved", rejected: "Rejected" },
+  reject: ["rejected", "Reject (R)"], approve: ["approved", "Approve (A)"] };
+const KINDS = { saint: APP, icon: APP, pair: {
+  show: { todo: "To decide", auto: "Joined automatically", same: "Same person", different: "Different people" },
+  reject: ["different", "Different people (R)"], approve: ["same", "Same person (A)"] } };
+const statusOf = i => decisions[i.key]?.status ?? (i.auto ? "auto" : "todo");
+
+function pickKind() {
+  const kind = KINDS[$("kind").value];
+  $("show").replaceChildren(...Object.entries(kind.show).map(([v, text]) => new Option(text, v)));
+  $("reject").textContent = kind.reject[1];
+  $("approve").textContent = kind.approve[1];
+  document.body.classList.toggle("pair", $("kind").value === "pair");
+  refill();
+}
+
 function refill() {
-  queue = items.filter(i => i.kind === $("kind").value &&
-    (decisions[i.key]?.status ?? "todo") === $("show").value);
+  queue = items.filter(i => i.kind === $("kind").value && statusOf(i) === $("show").value);
   // Automatic decisions first: those are the ones nobody has looked at.
   queue.sort((a, b) => !!decisions[b.key]?.auto - !!decisions[a.key]?.auto);
   at = 0;
@@ -72,12 +100,14 @@ function refill() {
 function render() {
   const item = queue[at];
   $("error").textContent = "";
-  $("item").hidden = !item;
+  $("item").hidden = !item || item.kind === "pair";
+  $("pair").hidden = item?.kind !== "pair";
   $("done").hidden = !!item;
   for (const id of ["approve", "reject", "skip"]) $(id).disabled = !item;
   $("back").disabled = at === 0;
   $("count").textContent = item ? `${at + 1} of ${queue.length}` : "";
   if (!item) return;
+  if (item.kind === "pair") { renderPair(item); scrollTo(0, 0); return; }
   const saved = decisions[item.key], icon = item.kind === "icon";
   $("auto").hidden = !saved?.auto;
   $("name").value = saved?.name ?? item.name;
@@ -93,6 +123,29 @@ function render() {
     renderLinked();
   }
   scrollTo(0, 0);
+}
+
+function el(tag, text, className = "") {
+  return Object.assign(document.createElement(tag), { textContent: text, className });
+}
+
+function renderPair(item) {
+  const status = statusOf(item);
+  $("why").textContent = item.why;
+  $("state").textContent = item.joined ? "Already joined."
+    : status === "auto" ? "Will be joined when dedupe runs, unless you say they differ." : "";
+  $("sides").replaceChildren(...item.sides.map(s => {
+    const box = el("section", ""), link = el("a", s.qid ? "Wikipedia" : "Search the web");
+    link.href = s.qid ? "https://www.wikidata.org/wiki/Special:GoToLinkedPage/enwiki/" + s.qid
+      : "https://duckduckgo.com/?q=" + encodeURIComponent(s.name + " orthodox saint");
+    link.target = "_blank";
+    link.rel = "noreferrer";
+    box.append(el("h2", s.name),
+      el("p", s.feast_days.length ? "Feast days: " + s.feast_days.join(", ") : "No feast day"));
+    if (s.other_names.length) box.append(el("p", "Also called: " + s.other_names.join("; ")));
+    box.append(link, el("p", s.text || "No text about this one.", "text"));
+    return box;
+  }));
 }
 
 function renderLinked() {
@@ -117,10 +170,10 @@ function addPicked() {
   return true;
 }
 
-async function decide(status) {
-  const item = queue[at];
+async function decide(button) {
+  const item = queue[at], status = KINDS[$("kind").value][button][0];
   if (!item || busy) return;
-  if (item.kind === "icon" && status === "approved" && !addPicked()) return;
+  if (item.kind === "icon" && button === "approve" && !addPicked()) return;
   busy = true;
   const entry = { status, name: $("name").value };
   if (item.kind === "icon") entry.saints = linked;
@@ -135,16 +188,17 @@ async function decide(status) {
   } finally { busy = false; }
 }
 
-$("approve").onclick = () => decide("approved");
-$("reject").onclick = () => decide("rejected");
+$("approve").onclick = () => decide("approve");
+$("reject").onclick = () => decide("reject");
 $("skip").onclick = () => { if (queue[at] && !busy) { at++; render(); } };
 $("back").onclick = () => { if (at > 0 && !busy) { at--; render(); } };
-$("kind").onchange = $("show").onchange = refill;
+$("kind").onchange = pickKind;
+$("show").onchange = refill;
 $("pick").onkeydown = e => { if (e.key === "Enter") { e.preventDefault(); addPicked(); } };
 addEventListener("keydown", e => {
   if (e.target.matches("input, select") || e.metaKey || e.ctrlKey || e.altKey || e.repeat) return;
   ({ a: $("approve"), r: $("reject"), s: $("skip") })[e.key.toLowerCase()]?.click();
 });
-fetch("/data").then(r => r.json()).then(d => { items = d.items; decisions = d.decisions; refill(); });
+fetch("/data").then(r => r.json()).then(d => { items = d.items; decisions = d.decisions; pickKind(); });
 </script>
 </html>

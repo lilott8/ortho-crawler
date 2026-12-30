@@ -461,7 +461,8 @@ class Storage:
     async def get_saint_id_by_qid(self, qid: str) -> Optional[int]:
         """Existing saint id for this QID, or None — **never creates**. Image
         producers link to already-seeded saints only (enrichment never seeds)."""
-        return await self.driver.fetchval("SELECT id FROM saints WHERE qid = $1", qid)
+        return await self.driver.fetchval(
+            "SELECT COALESCE(merged_into, id) FROM saints WHERE qid = $1", qid)
 
     async def saint_bio_coverage(self) -> Tuple[int, int]:
         """(total saints, saints with a servable bio) — coverage at a glance."""
@@ -469,22 +470,24 @@ class Storage:
             """SELECT COUNT(*) AS total,
                       COUNT(CASE WHEN bio_text IS NOT NULL AND bio_license IS NOT NULL
                                  THEN 1 END) AS with_bio
-               FROM saints""")
+               FROM saints WHERE merged_into IS NULL""")
         return row["total"], row["with_bio"]
 
     async def coverage(self) -> Dict[str, int]:
         """Cross-pipeline visibility counts for the `stats` report.
 
-        Keys: saints_total, saints_with_bio, saints_with_feast,
+        Keys: saints_total, saints_merged, saints_with_bio, saints_with_feast,
         saints_needs_review, icons_total, icons_approved, icons_linked,
         icons_orphan, claims_total.
         """
         return await self.driver.fetchrow(
             """SELECT
-                 (SELECT COUNT(*) FROM saints) AS saints_total,
+                 (SELECT COUNT(*) FROM saints WHERE merged_into IS NULL) AS saints_total,
+                 (SELECT COUNT(*) FROM saints WHERE merged_into IS NOT NULL) AS saints_merged,
                  (SELECT COUNT(*) FROM saints
                     WHERE bio_text IS NOT NULL AND bio_license IS NOT NULL) AS saints_with_bio,
-                 (SELECT COUNT(*) FROM saints WHERE qid IS NULL) AS saints_needs_review,
+                 (SELECT COUNT(*) FROM saints
+                    WHERE qid IS NULL AND merged_into IS NULL) AS saints_needs_review,
                  (SELECT COUNT(*) FROM saints WHERE feast_day IS NOT NULL) AS saints_with_feast,
                  (SELECT COUNT(*) FROM icons) AS icons_total,
                  (SELECT COUNT(*) FROM icons WHERE crawl_status='approved') AS icons_approved,
@@ -494,15 +497,25 @@ class Storage:
                                     WHERE s.icon_id = i.id)) AS icons_orphan,
                  (SELECT COUNT(*) FROM saint_claims) AS claims_total""")
 
-    async def all_saint_names(self) -> List[dict]:
-        """Rows of {id, canonical_name, alt_names, qid, feast_day} for building
+    async def all_saint_names(self, include_merged: bool = False) -> List[dict]:
+        """Rows of {id, canonical_name, alt_names, qid, feast_day, description,
+        bio_text} for building
         name and QID indexes (OrthodoxWiki enrichment matches crawled pages by
-        name, then QID; the calendar ingest matches commemoration strings)."""
+        name, then QID; the calendar ingest matches commemoration strings).
+        ``include_merged`` adds the other names of a saint, marked by ``merged_into``."""
         return await self.driver.fetch(
-            "SELECT id, canonical_name, alt_names, qid, feast_day FROM saints")
+            "SELECT id, canonical_name, alt_names, qid, feast_day, description, bio_text, "
+            "merged_into FROM saints" + ("" if include_merged else " WHERE merged_into IS NULL"))
+
+    async def saints_with_claim(self, field: str, source_id: int) -> List[int]:
+        rows = await self.driver.fetch(
+            "SELECT DISTINCT saint_id FROM saint_claims WHERE field = $1 AND source_id = $2",
+            field, source_id)
+        return [r["saint_id"] for r in rows]
 
     async def feast_day_claims(self) -> List[dict]:
-        """Every feast_day claim as {saint_id, canonical_name, source, value}.
+        """Every feast_day claim as {saint_id, canonical_name, claimed_as, source,
+        value}; ``claimed_as`` is the source's own name if that was merged.
 
         The materialized ``saints.feast_day`` array is a union with the
         contributing source folded away, so this is the only way to see *which*
@@ -510,11 +523,26 @@ class Storage:
         to tell orthocal-created saints from the Wikipedia spine.
         """
         return await self.driver.fetch(
-            """SELECT c.saint_id, s.canonical_name, src.name AS source, c.value
+            """SELECT s.id AS saint_id, s.canonical_name, own.canonical_name AS claimed_as,
+                      src.name AS source, c.value
                FROM saint_claims c
-               JOIN saints s   ON s.id = c.saint_id
+               JOIN saints own ON own.id = c.saint_id
+               JOIN saints s   ON s.id = COALESCE(own.merged_into, own.id)
                JOIN sources src ON src.id = c.source_id
                WHERE c.field = 'feast_day'""")
+
+    async def wikipedia_titles(self, since: datetime) -> Dict[str, Optional[str]]:
+        """{title: the article it leads to, None if none} for lookups made after ``since``."""
+        rows = await self.driver.fetch(
+            "SELECT title, article FROM wikipedia_titles WHERE checked_at >= $1", since)
+        return {r["title"]: r["article"] for r in rows}
+
+    async def save_wikipedia_titles(self, titles: Dict[str, Optional[str]]) -> None:
+        await self.driver.executemany(
+            """INSERT INTO wikipedia_titles (title, article, checked_at) VALUES ($1, $2, $3)
+               ON CONFLICT (title) DO UPDATE
+               SET article = excluded.article, checked_at = excluded.checked_at""",
+            [(t, a, _now()) for t, a in titles.items()])
 
     async def fetch_saint_candidate_pages(self) -> List[dict]:
         """Active main-namespace crawled pages with content, as
@@ -527,7 +555,8 @@ class Storage:
         """Up to ``limit`` canonical names of needs-review saints (qid IS NULL),
         for the `review` worklist."""
         rows = await self.driver.fetch(
-            "SELECT canonical_name FROM saints WHERE qid IS NULL ORDER BY id LIMIT $1", limit)
+            "SELECT canonical_name FROM saints WHERE qid IS NULL AND merged_into IS NULL "
+            "ORDER BY id LIMIT $1", limit)
         return [r["canonical_name"] for r in rows]
 
     # --- Android export (flattened, licensing-filtered) ----------------------
@@ -545,7 +574,9 @@ class Storage:
                        CASE WHEN bio_license IS NOT NULL THEN bio_text END AS bio_text,
                        bio_license,
                        (SELECT c.attribution FROM saint_claims c
-                        WHERE c.saint_id = saints.id AND c.field = 'bio'
+                        WHERE c.saint_id IN (SELECT m.id FROM saints m
+                                             WHERE m.id = saints.id OR m.merged_into = saints.id)
+                          AND c.field = 'bio'
                           AND c.source_id = saints.bio_source_id
                           AND c.value = saints.bio_text LIMIT 1) AS bio_attribution
                 FROM saints WHERE {SAINT_EXPORT_THRESHOLD_SQL}""")

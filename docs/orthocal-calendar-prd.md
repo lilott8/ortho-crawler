@@ -1,5 +1,9 @@
 # Orthocal calendar ingest — PRD
 
+> **Changed 2026-12-29:** calendar saints are now joined automatically by `dedupe`, using
+> Wikipedia redirects and feast days, which weren't tried here. See
+> [the design](superpowers/specs/2026-12-29-saint-dedupe-design.md).
+
 Status: **design agreed** (grilling session), implementing.
 
 ## Problem

@@ -16,8 +16,10 @@ import logging
 import sys
 import time
 from dataclasses import dataclass, field
+from functools import partial
 
 import curation
+import dedupe
 from config import load_config, parse_duration, select_policy
 from storage import create_storage
 from saint_ledger import Claim, SaintLedger
@@ -27,16 +29,17 @@ from scraper import Scraper
 from icon_pipeline import IconPipeline
 from notifications import run_daily_notifications
 from http_client import Http, open_http, open_session
-from curate import load_items, serve
+from curate import build_pairs, load_items, serve
 from export import run_export
 from saint_rule import classify
 from saint_sources import (ORTHODOXWIKI_LICENSE, WIKIPEDIA_LICENSE,
-                           build_name_index, clean_wikitext_lead, fetch_saint_records,
-                           normalize_name, resolve_qid)
+                           build_name_index, fetch_saint_records,
+                           match_biblical_title, normalize_name, resolve_qid)
+from saint_story import is_story, plain_article, tell
 from orthocal import (ORTHOCAL_ATTRIBUTION, ORTHOCAL_LICENSE,
-                      build_commemoration_index, clean_commemoration,
+                      clean_commemoration,
                       fetch_tradition_year, is_orthocal_source,
-                      normalize_commemoration, source_name)
+                      source_name)
 
 log = logging.getLogger("ortho_scraper")
 
@@ -165,7 +168,7 @@ async def run_saints(config, db) -> None:
                     # Only what `curate` would offer: an identity and a servable bio.
                     if lic and rec.facts:
                         verdict = classify(rec.facts.types, rec.facts.marked,
-                                           f"{rec.bio_text} {rec.description or ''}")
+                                           f"{rec.intro} {rec.description or ''}")
                         key = curation.saint_key(rec.qid)
                         if verdict:
                             verdicts[key] = {"status": verdict, "name": rec.display_name}
@@ -207,7 +210,7 @@ async def run_saints(config, db) -> None:
                  stats.feast_corrections, wanted)
 
     # --- OrthodoxWiki enrichment (no HTTP unless a name-miss needs a QID) -----
-    # Match crawled pages to existing saints and emit a lower-weight bio claim.
+    # Match crawled pages to existing saints and emit a bio claim.
     # Enrichment only — it never seeds saints (Wikipedia is the spine).
     if sc.orthodoxwiki_weight > 0:
         await _enrich_from_orthodoxwiki(config, db, stats)
@@ -231,6 +234,10 @@ async def _log_saint_summary(db, stats: SaintRunStats) -> None:
     log.info("=" * 64)
 
 
+# How a page can be tied to a saint, surest first.
+_MATCHES = ("override", "name", "biblical", "qid")
+
+
 async def _enrich_from_orthodoxwiki(config, db, stats=None) -> None:
     sc = config.saints
     corr = config.corrections
@@ -238,9 +245,10 @@ async def _enrich_from_orthodoxwiki(config, db, stats=None) -> None:
     owiki = await db.upsert_source(
         name="orthodoxwiki", base_license=ORTHODOXWIKI_LICENSE,
         attribution_template=None, requires_per_item_check=False,
-        notes="OrthodoxWiki saint pages (bio enrichment, below Wikipedia).")
+        notes="OrthodoxWiki saint pages (bio enrichment).")
     saints = await db.all_saint_names()
     name_index = build_name_index(saints)
+    about = {s["id"]: f"{s['description'] or ''} {(s['bio_text'] or '')[:400]}" for s in saints}
     # QID match is high-precision: a page's resolved QID only links if it equals a
     # saint we already seeded from Wikipedia, so a wrong resolve simply won't match.
     qid_index = {s["qid"]: s["id"] for s in saints if s.get("qid")}
@@ -248,48 +256,68 @@ async def _enrich_from_orthodoxwiki(config, db, stats=None) -> None:
     log.info("[saints] OrthodoxWiki enrichment: matching %d crawled page(s)...",
              len(pages))
 
-    matched = by_override = by_name = by_qid = 0
+    best: dict = {}             # saint id -> (rank in _MATCHES, page): the surest page wins
+    lookup_failed = False
     total = len(pages)
     started = time.monotonic()
     async with _open_http(config, sc.rate_limit) as http:
         for i, p in enumerate(pages, 1):
-            via, saint_id = "override", qid_index.get(corr.owiki_qid.get(p["title"], ""))
-            if saint_id is None:
-                via, saint_id = "name", name_index.get(normalize_name(p["title"]))
-            if saint_id is None and qid_index:
-                # Name miss: resolve the page title to a QID and match by it.
-                try:
-                    qid = await resolve_qid(p["title"], http)
-                except Exception as exc:  # noqa: BLE001 - a resolve hiccup skips one page
-                    log.debug("QID resolve failed for %r: %s", p["title"], exc)
-                    qid = None
-                if qid:
-                    via, saint_id = "qid", qid_index.get(qid)
+            title = p["title"]
+            if title in corr.owiki_qid:
+                # An operator's word is final, also when it names a saint we don't have.
+                via, saint_id = "override", qid_index.get(corr.owiki_qid[title])
+            else:
+                via, saint_id = "name", name_index.get(normalize_name(title))
+                if saint_id is None:
+                    via, saint_id = "biblical", match_biblical_title(title, name_index, about)
+                if saint_id is None and qid_index:
+                    # Name miss: resolve the page title to a QID and match by it.
+                    try:
+                        via, saint_id = "qid", qid_index.get(await resolve_qid(title, http))
+                    except Exception as exc:  # noqa: BLE001 - a resolve hiccup skips one page
+                        log.debug("QID resolve failed for %r: %s", title, exc)
+                        lookup_failed = True
             if saint_id is not None:
-                lead = clean_wikitext_lead(p["content"])
-                if lead:
-                    attribution = p.get("attribution") or f"OrthodoxWiki, {ORTHODOXWIKI_LICENSE}"
-                    await ledger.contribute(
-                        saint_id, owiki.source_id, sc.orthodoxwiki_weight,
-                        bio=Claim([lead], ORTHODOXWIKI_LICENSE, attribution))
-                    matched += 1
-                    by_override += via == "override"
-                    by_name += via == "name"
-                    by_qid += via == "qid"
-                    log.debug("[owiki] %r -> saint %d (%s)", p["title"], saint_id, via)
+                rank = _MATCHES.index(via)
+                if saint_id not in best or rank < best[saint_id][0]:
+                    best[saint_id] = (rank, p)
             # Periodic progress: this loop is network-bound (a rate-limited QID
             # resolve per name-miss) and can run for minutes with most pages
             # matching nothing, so silence here reads as a hang.
             if i % 25 == 0 or i == total:
                 elapsed = time.monotonic() - started
                 pct = 100.0 * i / total if total else 100.0
-                log.info("[owiki %d/%d %4.1f%%] %d matched so far "
-                         "(%d override, %d name, %d QID) in %.0fs.",
-                         i, total, pct, matched, by_override, by_name, by_qid, elapsed)
+                log.info("[owiki %d/%d %4.1f%%] %d matched so far in %.0fs.",
+                         i, total, pct, len(best), elapsed)
+
+    counts = dict.fromkeys(_MATCHES, 0)
+    matched = stories = 0
+    for saint_id, (rank, p) in best.items():
+        text = tell(plain_article(p["content"]))
+        if not text:
+            continue
+        # A real story outranks Wikipedia; a stub only fills a gap.
+        weight = sc.orthodoxwiki_weight
+        if is_story(text):
+            stories += 1
+        else:
+            weight = min(weight, sc.wikipedia_weight - 1)
+        attribution = p.get("attribution") or f"OrthodoxWiki, {ORTHODOXWIKI_LICENSE}"
+        await ledger.contribute(saint_id, owiki.source_id, weight,
+                                bio=Claim([text], ORTHODOXWIKI_LICENSE, attribution))
+        matched += 1
+        counts[_MATCHES[rank]] += 1
+        log.debug("[owiki] %r -> saint %d (%s)", p["title"], saint_id, _MATCHES[rank])
+    # A page now matched to somebody else must not leave its text behind. Skipped after
+    # a failed lookup, so an outage can't erase good text.
+    if pages and not lookup_failed:
+        for saint_id in await db.saints_with_claim("bio", owiki.source_id):
+            if saint_id not in best:
+                await ledger.contribute(saint_id, owiki.source_id, 0, bio=Claim([]))
     if stats is not None:
         stats.owiki_bio = matched
-    log.info("[saints] OrthodoxWiki: %d matched (%d override, %d name, %d QID) of %d.",
-             matched, by_override, by_name, by_qid, len(pages))
+    log.info("[saints] OrthodoxWiki: %d matched (%s) of %d; %d tell a full story.", matched,
+             ", ".join(f"{n} {via}" for via, n in counts.items()), len(pages), stories)
 
 
 async def run_enrich(config, db) -> None:
@@ -349,10 +377,11 @@ async def run_calendar(config, db) -> None:
     # Snapshot before writing: which names already exist (created vs updated),
     # and which saints orthocal already owns (the rename-drift counter).
     roster = await db.all_saint_names()
-    existing_names = {s["canonical_name"] for s in roster}
+    existing_names = {s["canonical_name"]
+                      for s in await db.all_saint_names(include_merged=True)}
     qid_index = {s["qid"]: s["id"] for s in roster if s.get("qid")}
     prior = await db.feast_day_claims()
-    prior_orthocal = {r["canonical_name"] for r in prior if is_orthocal_source(r["source"])}
+    prior_orthocal = {r["claimed_as"] for r in prior if is_orthocal_source(r["source"])}
 
     per_tradition = {}
     async with _open_http(config, oc.rate_limit) as http:
@@ -410,8 +439,8 @@ async def _resolve_calendar_saint(db, ledger, name, corr, qid_index, stats) -> i
     """Saint id for a commemoration string: correction first, else verbatim.
 
     A ``corrections.orthocal_qid`` entry is the operator saying "this string is
-    that saint" — claims go onto the existing saint, and any row already created
-    under the verbatim string is merged away (carrying its follows with it).
+    that saint", so the string becomes another name of the existing saint. It keeps
+    its own claims: two strings for one saint must not overwrite each other's dates.
     """
     qid = corr.orthocal_qid.get(name)
     if qid:
@@ -422,37 +451,13 @@ async def _resolve_calendar_saint(db, ledger, name, corr, qid_index, stats) -> i
             log.warning("[calendar] orthocal_qid correction %r -> %s skipped — no "
                         "seeded saint has that QID.", name, qid)
         else:
+            saint_id = await db.upsert_saint(name)
             if await ledger.merge(name, target):
                 stats.merged += 1
                 log.info("[calendar] merged %r into saint %d (%s).", name, target, qid)
             stats.attached += 1
-            return target
+            return saint_id
     return await db.upsert_saint(name)
-
-
-def _calendar_merge_candidates(roster, claims):
-    """(orthocal name, roster name, roster qid) triples worth a human look.
-
-    Strict normalized equality between an orthocal-created saint and one from the
-    Wikipedia spine. Advisory only — the normalizer drops the dating parenthetical
-    that is often the sole disambiguator (``Holy Martyr Anthony (2nd c.)`` folds
-    onto ``Anthony the Great``, a different person), so these are proposals for
-    ``corrections.orthocal_qid``, never automatic merges.
-    """
-    orthocal_ids = {r["saint_id"] for r in claims if is_orthocal_source(r["source"])}
-    by_id = {s["id"]: s for s in roster}
-    spine_index = build_commemoration_index(
-        [s for s in roster if s["id"] not in orthocal_ids])
-    out = []
-    for sid in orthocal_ids:
-        s = by_id.get(sid)
-        if not s:
-            continue
-        match = spine_index.get(normalize_commemoration(s["canonical_name"]))
-        if match is not None and match != sid:
-            out.append((s["canonical_name"], by_id[match]["canonical_name"],
-                        by_id[match].get("qid")))
-    return sorted(out)
 
 
 def _feast_divergences(claims, qid_by_id=None):
@@ -483,7 +488,6 @@ def _feast_divergences(claims, qid_by_id=None):
 async def _log_calendar_summary(db, stats: CalendarRunStats) -> None:
     roster = await db.all_saint_names()
     claims = await db.feast_day_claims()
-    candidates = _calendar_merge_candidates(roster, claims)
     divergences = _feast_divergences(claims)
     log.info("=" * 64)
     log.info("Calendar ingest complete in %.1fs", stats.elapsed())
@@ -492,13 +496,90 @@ async def _log_calendar_summary(db, stats: CalendarRunStats) -> None:
              "(%d row(s) merged)", stats.created, stats.updated, stats.attached,
              stats.merged)
     log.info("  Claims    : %d feast, %d alias", stats.feast_claims, stats.alias_claims)
-    log.info("  Review    : %d merge candidate(s), %d feast divergence(s) — run "
-             "`review` for stubs", len(candidates), len(divergences))
+    log.info("  Review    : %d feast divergence(s) — run `review` for stubs",
+             len(divergences))
     if stats.missing:
         log.warning("  Drift     : %d orthocal saint(s) did not reappear this run "
                     "(upstream rename?); their rows keep the old feast day.",
                     stats.missing)
     log.info("=" * 64)
+
+
+def _decided_pairs(config, status, configured) -> list:
+    """The pairs from the config plus those decided on the `curate` page."""
+    path = config.saints.curation_path
+    return configured + (curation.pairs(curation.load(path), status) if path else [])
+
+
+async def _plan_dedupe(config, db):
+    """(what to join and what is unclear, the saints it was decided on)"""
+    rows = await db.all_saint_names(include_merged=True)
+    names = [r["canonical_name"] for r in rows if not r["merged_into"] and not r["qid"]]
+    async with _open_http(config, config.saints.rate_limit) as http:
+        articles = await dedupe.fetch_articles(names, http, db)
+    saints = dedupe.build_saints(rows, articles, _decided_pairs(
+        config, curation.DIFFERENT, config.corrections.different_saints))
+    return dedupe.plan(saints), saints
+
+
+async def run_dedupe(config, db, dry_run: bool = False) -> None:
+    """Join the different names of one saint (see dedupe.py). Undoable: a pair in
+    ``corrections.different_saints``, or marked different in `curate`, is split again."""
+    corr = config.corrections
+    ledger = SaintLedger(db, corr)
+    rows = await db.all_saint_names(include_merged=True)
+    by_id = {r["id"]: r for r in rows}
+    find = {k: r for r in rows for k in (r["qid"], r["canonical_name"]) if k}
+    main = {r["id"]: r["merged_into"] or r["id"] for r in rows}
+
+    def main_of(row):
+        while main[row["id"]] != row["id"]:
+            row = by_id[main[row["id"]]]
+        return row
+
+    # A saint that got its own QID since it was merged is somebody in his own right,
+    # until the evidence says otherwise again.
+    split = [r for r in rows if r["merged_into"] and r["qid"]]
+    for a, b in _decided_pairs(config, curation.DIFFERENT, corr.different_saints):
+        if a in find and b in find and main_of(find[a]) is main_of(find[b]):
+            split += [r for r in (find[a], find[b]) if r["merged_into"]]
+    for row in split:
+        main[row["id"]] = row["id"]
+    split = list(dict.fromkeys(r["canonical_name"] for r in split))
+    join = []
+    for a, b in _decided_pairs(config, curation.SAME, corr.same_saint):
+        if a not in find or b not in find:
+            log.warning("[dedupe] %r + %r not joined: no saint called %r.",
+                        a, b, a if a not in find else b)
+            continue
+        loser, winner = sorted((main_of(find[a]), main_of(find[b])),
+                               key=lambda r: (r["qid"] is not None, -r["id"]))
+        if loser is winner:
+            continue
+        if loser["qid"]:
+            log.warning("[dedupe] %r + %r not joined: that would join two Wikidata ids.", a, b)
+            continue
+        main[loser["id"]] = winner["id"]
+        join.append((loser["canonical_name"], winner["canonical_name"]))
+    if not dry_run:
+        for name in split:
+            await ledger.split(name)
+        for name, winner in join:
+            await ledger.merge(name, find[winner]["id"])
+
+    plan, _ = await _plan_dedupe(config, db)
+    if dry_run:
+        for name, winner in join + plan.merges:
+            print(f"{name}  ->  {winner}")
+        for name in split:
+            print(f"{name}  ->  its own entry again")
+    else:
+        for name, winner in plan.merges:
+            await ledger.merge(name, find[winner]["id"])
+            log.info("[dedupe] %s -> %s", name, winner)
+    log.info("[dedupe] %s%d name(s) joined to their saint, %d split, %d pair(s) unclear "
+             "(decide them in `curate`).", "Would have: " if dry_run else "",
+             len(join) + len(plan.merges), len(split), len(plan.unsure))
 
 
 async def run_stats(config, db) -> None:
@@ -509,6 +590,7 @@ async def run_stats(config, db) -> None:
     log.info("  Saints : %d total | %d with servable bio | %d with feast day | %d needs-review (no QID)",
              c["saints_total"], c["saints_with_bio"], c["saints_with_feast"],
              c["saints_needs_review"])
+    log.info("  Merged : %d other name(s) joined to those saints", c["saints_merged"])
     log.info("  Icons  : %d total | %d approved | %d linked to a saint | %d orphan",
              c["icons_total"], c["icons_approved"], c["icons_linked"], c["icons_orphan"])
     log.info("  Claims : %d in the ledger", c["claims_total"])
@@ -540,23 +622,36 @@ async def run_review(config, db) -> None:
     unmatched = [p["title"] for p in pages
                  if normalize_name(p["title"]) not in name_index]
 
-    # Calendar worklist: orthocal rows that look like a saint we already have,
-    # and saints whose orthocal and Wikidata feast days disagree completely.
+    # Names that may be one saint, and saints whose orthocal and Wikidata feast days
+    # disagree completely.
     claims = await db.feast_day_claims()
-    candidates = _calendar_merge_candidates(saints, claims)
+    candidates = (await _plan_dedupe(config, db))[0].unsure
     divergences = _feast_divergences(claims, {s["id"]: s.get("qid") for s in saints})
 
     log.info("Review worklist: %d needs-review saint(s), %d unmatched OrthodoxWiki "
-             "page(s), %d calendar merge candidate(s), %d feast divergence(s); "
+             "page(s), %d possible duplicate(s), %d feast divergence(s); "
              "showing up to %d of each below.",
              c["saints_needs_review"], len(unmatched), len(candidates),
              len(divergences), REVIEW_CAP)
     _print_correction_stubs(names, unmatched[:REVIEW_CAP],
-                            candidates[:REVIEW_CAP], divergences[:REVIEW_CAP])
+                            candidates, divergences[:REVIEW_CAP])
+    if config.saints.curation_path:
+        thin = _thin_saints(saints, curation.load(config.saints.curation_path))
+        print(f"\n# {len(thin)} approved saint(s) with little to read (characters):")
+        for size, name in thin:
+            print(f"#   {size:5} {name}")
+
+
+def _thin_saints(saints, decisions) -> list:
+    """(characters, name) of approved saints whose text doesn't tell a story."""
+    return sorted((len(s["bio_text"] or ""), s["canonical_name"]) for s in saints
+                  if s["qid"] and not is_story(s["bio_text"]) and
+                  decisions.get(curation.saint_key(s["qid"]), {}).get("status")
+                  == curation.APPROVED)
 
 
 def _print_correction_stubs(saint_names, owiki_titles,
-                            calendar_candidates=(), divergences=()) -> None:
+                            possible_duplicates=(), divergences=()) -> None:
     # ponytail: print (not log) on purpose — this block is the command's product,
     # meant to be copy-pasted into a .conf; log timestamps would corrupt it.
     def esc(s):
@@ -573,18 +668,13 @@ def _print_correction_stubs(saint_names, owiki_titles,
         for t in owiki_titles:
             print(f'    {{ title = "{esc(t)}", qid = "" }}')
         print("  ]")
-    if calendar_candidates:
-        # The suggested saint is a trailing comment, never a prefilled qid: these
-        # are normalized-name collisions, and a rubber-stamped wrong QID merges
-        # two different saints irreversibly. Confirm the person, then fill it in.
-        print("  # Calendar rows that may duplicate a saint you already have.")
-        print("  # Verify each (the dating parenthetical is the usual tie-break),")
-        print("  # then fill in the qid of the saint it should merge into.")
-        print("  orthocal_qid = [")
-        for name, match, qid in calendar_candidates:
-            print(f'    {{ name = "{esc(name)}", qid = "" }}'
-                  f'   # looks like: {match}{f" ({qid})" if qid else ""}')
-        print("  ]")
+    if possible_duplicates:
+        # Commented out on purpose: pasting the block must not decide anything.
+        print("  # May be one saint. Decide them in `curate`, or copy each pair into the")
+        print("  # list where it belongs:")
+        print("  #   same_saint = [ ... ]   or   different_saints = [ ... ]")
+        for name, other in possible_duplicates:
+            print(f'  #   ["{esc(name)}", "{esc(other)}"]')
     if divergences:
         # A union field can only gain values, so a wrong P841 date needs an
         # explicit `remove`. Left blank: emitting a prefilled remove list would
@@ -604,12 +694,14 @@ def _print_correction_stubs(saint_names, owiki_titles,
 # reports and the one-shot export). 'all' runs these except 'enrich', which
 # 'saints' already covers internally when orthodoxwiki_weight > 0.
 _INGEST_FUNCS = {"wiki": run_wiki, "icons": run_icons, "saints": run_saints,
-                 "enrich": run_enrich, "calendar": run_calendar, "notify": run_notify}
-# 'calendar' sits after 'saints' so its merge-candidate matching sees the full
-# roster, and before 'notify' so the new feast days reach sync_recurring_events
+                 "enrich": run_enrich, "calendar": run_calendar, "dedupe": run_dedupe,
+                 "notify": run_notify}
+# 'dedupe' needs everything 'saints' and 'calendar' bring; both sit before 'notify' so the new feast days reach sync_recurring_events
 # in the same pass.
 # Icons link only to saints that already exist, so saints come first.
-_ALL_SEQUENCE = ["wiki", "saints", "calendar", "icons", "notify"]
+_ALL_SEQUENCE = ["wiki", "saints", "calendar", "dedupe", "icons", "notify"]
+# New names arrive with these, so their duplicates are joined right away.
+_THEN_DEDUPE = ("saints", "calendar")
 
 
 async def run_once(config, modes: list) -> None:
@@ -666,6 +758,7 @@ async def main_ingest_async(args, modes: list) -> int:
 
 async def main_readonly_async(args, func) -> int:
     config = load_config(args.config)
+    config.saints.curation_path = getattr(args, "curation", None)
     await run_readonly(config, func)
     return 0
 
@@ -679,10 +772,15 @@ async def main_export_async(args) -> int:
 def main_curate(args) -> int:
     """Not async: the page is served from the main thread once items are read."""
     async def load():
-        db = await create_storage(load_config(args.config).database)
+        config = load_config(args.config)
+        config.saints.curation_path = args.curation
+        db = await create_storage(config.database)
         try:
             await db.apply_schema()
-            return await load_items(db)
+            plan, saints = await _plan_dedupe(config, db)
+            return await load_items(db) + build_pairs(
+                plan, saints, await db.all_saint_names(include_merged=True),
+                await db.feast_day_claims(), curation.load(args.curation))
         finally:
             await db.close()
     serve(asyncio.run(load()), args.curation, args.port)
@@ -732,9 +830,15 @@ def _build_parser() -> argparse.ArgumentParser:
                    help="OrthodoxWiki enrichment only, skipping the Wikipedia ingest "
                         "phase — reuses saints/pages already in the DB.")
 
-    sub.add_parser("calendar", parents=[loopable],
+    sub.add_parser("calendar", parents=[loopable, decisions],
                    help="orthocal.info calendar ingest: Orthodox feast days (and the "
                         "commemorations themselves) from the fixed Menaion.")
+
+    dedupe_p = sub.add_parser("dedupe", parents=[loopable, decisions],
+                              help="Join different names of one saint. Also runs after "
+                                   "saints and calendar.")
+    dedupe_p.add_argument("--dry-run", action="store_true",
+                          help="Only list what would be joined.")
 
     sub.add_parser("notify", parents=[loopable],
                    help="Daily follower-notification job (feast/nameday/veneration/"
@@ -744,12 +848,12 @@ def _build_parser() -> argparse.ArgumentParser:
                    help="Read-only coverage report (saints with bios/feast days, "
                         "needs-review, icons linked/orphan, claims).")
 
-    sub.add_parser("review", parents=[common],
+    sub.add_parser("review", parents=[common, decisions],
                    help="Read-only worklist: HOCON correction stubs for the "
-                        "needs-review pile.")
+                        "needs-review pile, and approved saints with little text.")
 
     all_p = sub.add_parser("all", parents=[loopable, decisions],
-                           help="Run wiki, saints, calendar, icons, then notify in "
+                           help="Run wiki, saints, calendar, dedupe, icons, then notify in "
                                 "sequence (enrich is already covered by saints).")
     all_p.add_argument("--force-recrawl", action="store_true",
                        help="Icons: ignore icons.recrawl_after and re-fetch every "
@@ -758,7 +862,8 @@ def _build_parser() -> argparse.ArgumentParser:
 
     curate = sub.add_parser(
         "curate", parents=[common, decisions],
-        help="Open a local page to approve saints and icons for the app.")
+        help="Open a local page to approve saints and icons for the app, and to "
+             "decide which names are one saint.")
     curate.add_argument("--port", type=int, default=8765)
 
     export = sub.add_parser(
@@ -796,8 +901,11 @@ def main() -> int:
         coro = main_readonly_async(args, run_review)
     elif args.command == "all":
         coro = main_ingest_async(args, _ALL_SEQUENCE)
-    else:  # wiki, icons, saints, enrich, calendar, notify
-        coro = main_ingest_async(args, [args.command])
+    elif args.command == "dedupe" and args.dry_run:
+        coro = main_readonly_async(args, partial(run_dedupe, dry_run=True))
+    else:  # wiki, icons, saints, enrich, calendar, dedupe, notify
+        coro = main_ingest_async(
+            args, [args.command] + ["dedupe"] * (args.command in _THEN_DEDUPE))
 
     try:
         return main_curate(args) if args.command == "curate" else asyncio.run(coro)

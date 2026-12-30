@@ -79,8 +79,10 @@ CREATE TABLE IF NOT EXISTS saints (
     bio_text        TEXT,
     bio_source_id   INTEGER  REFERENCES sources(id),
     bio_license     TEXT,                                  -- NULL = do not serve bio_text
-    created_at      TEXT     NOT NULL DEFAULT CURRENT_TIMESTAMP
+    created_at      TEXT     NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    merged_into     INTEGER  REFERENCES saints(id)         -- same person as that saint; NULL = its own entry
 );
+CREATE INDEX IF NOT EXISTS saints_merged_into_idx ON saints (merged_into);
 -- Unique only among non-NULL qids (SQLite treats NULLs as distinct), so any
 -- number of needs-review saints can coexist while resolved ones stay 1:1.
 CREATE UNIQUE INDEX IF NOT EXISTS saints_qid_idx ON saints (qid);
@@ -213,3 +215,10 @@ CREATE TABLE IF NOT EXISTS notifications_sent (
     sent_at     TEXT     NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 CREATE INDEX IF NOT EXISTS notifications_user_event_idx ON notifications_sent (user_id, event_id);
+
+-- Where Wikipedia sends a title, so `dedupe`, `review` and `curate` needn't ask each time.
+CREATE TABLE IF NOT EXISTS wikipedia_titles (
+    title       TEXT PRIMARY KEY,
+    article     TEXT,                                  -- NULL: no such article
+    checked_at  TEXT     NOT NULL
+);

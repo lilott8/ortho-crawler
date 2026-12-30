@@ -12,10 +12,13 @@ from __future__ import annotations
 import hashlib
 import json
 import os
-from typing import Dict
+from typing import Dict, List, Tuple
 
 APPROVED = "approved"
 REJECTED = "rejected"
+# Decisions on two names (``pair_key``), obeyed by ``dedupe``.
+SAME = "same"
+DIFFERENT = "different"
 
 
 def saint_key(qid: str) -> str:
@@ -24,6 +27,16 @@ def saint_key(qid: str) -> str:
 
 def icon_key(uri: str) -> str:
     return "icon:" + hashlib.sha1(uri.encode("utf-8")).hexdigest()[:12]
+
+
+def pair_key(a: str, b: str) -> str:
+    """For two saints, each given by QID, or by name if it has none."""
+    return "pair:" + hashlib.sha1("\n".join(sorted((a, b))).encode("utf-8")).hexdigest()[:12]
+
+
+def pairs(decisions: Dict[str, dict], status: str) -> List[Tuple[str, str]]:
+    return [tuple(d["pair"]) for k, d in decisions.items()
+            if k.startswith("pair:") and d["status"] == status]
 
 
 def load(path: str) -> Dict[str, dict]:

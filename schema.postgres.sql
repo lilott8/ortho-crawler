@@ -96,6 +96,9 @@ CREATE TABLE IF NOT EXISTS saints (
 -- Migration for existing DBs (idempotent); CREATE TABLE above is a no-op there.
 ALTER TABLE saints ADD COLUMN IF NOT EXISTS qid TEXT;
 ALTER TABLE saints ADD COLUMN IF NOT EXISTS description TEXT;
+-- Same person as that saint (`dedupe`); NULL = its own entry. Always points at a main saint.
+ALTER TABLE saints ADD COLUMN IF NOT EXISTS merged_into BIGINT REFERENCES saints(id);
+CREATE INDEX IF NOT EXISTS saints_merged_into_idx ON saints (merged_into);
 -- Unique only among non-NULL qids (NULLs are distinct in a unique index), so
 -- needs-review saints coexist while resolved ones stay 1:1.
 CREATE UNIQUE INDEX IF NOT EXISTS saints_qid_idx ON saints (qid);
@@ -262,3 +265,10 @@ CREATE TABLE IF NOT EXISTS notifications_sent (
     sent_at     TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 CREATE INDEX IF NOT EXISTS notifications_user_event_idx ON notifications_sent (user_id, event_id);
+
+-- Where Wikipedia sends a title, so `dedupe`, `review` and `curate` needn't ask each time.
+CREATE TABLE IF NOT EXISTS wikipedia_titles (
+    title       TEXT PRIMARY KEY,
+    article     TEXT,                                  -- NULL: no such article
+    checked_at  TIMESTAMPTZ NOT NULL
+);

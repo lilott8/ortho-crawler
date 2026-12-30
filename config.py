@@ -11,7 +11,7 @@ import os
 import re
 from dataclasses import dataclass, field
 from datetime import timedelta
-from typing import Dict, List, Optional
+from typing import Dict, List, Optional, Tuple
 
 from pyhocon import ConfigFactory
 
@@ -301,14 +301,16 @@ class Corrections:
     # Orthocal commemoration string -> QID of the *existing* saint it belongs to.
     # The merge instruction: orthocal's claims attach to that saint instead of
     # creating a row, and any row already created under the verbatim string is
-    # merged away. Sourced from the `review` worklist — never automatic, because
-    # matching these strings by machine was measured and rejected (see
-    # docs/orthocal-calendar-prd.md).
+    # merged into it. `dedupe` finds most of these by itself.
     orthocal_qid: Dict[str, str] = field(default_factory=dict)
+    # Pairs of saints, each given by name or QID, that `dedupe` must join or keep apart.
+    same_saint: List[Tuple[str, str]] = field(default_factory=list)
+    different_saints: List[Tuple[str, str]] = field(default_factory=list)
 
     def __bool__(self) -> bool:
         return bool(self.saint_qid or self.feast or self.feast_remove
-                    or self.owiki_qid or self.orthocal_qid)
+                    or self.owiki_qid or self.orthocal_qid
+                    or self.same_saint or self.different_saints)
 
 
 @dataclass
@@ -342,12 +344,11 @@ class SaintsConfig:
     wikipedia_articles: List[str] = field(
         default_factory=lambda: ["List of Eastern Orthodox saints"])
     max_records: int = 500
-    # Weight of Wikipedia bio claims in the per-field reducer. Wikipedia is the
-    # content spine, so it outranks enrichment sources by default.
+    # Weight of Wikipedia bio claims in the per-field reducer.
     wikipedia_weight: int = 100
-    # Weight of OrthodoxWiki bio claims (enrichment) — below Wikipedia, so it only
-    # wins a saint's bio when Wikipedia has none. 0 disables the enrichment pass.
-    orthodoxwiki_weight: int = 50
+    # Weight of OrthodoxWiki bios that tell a full story — above Wikipedia, so they win.
+    # Shorter ones only fill in where Wikipedia has nothing. 0 disables the pass.
+    orthodoxwiki_weight: int = 150
     # Runtime value set from --curation; not read from the config file. Automatic
     # saint decisions are saved here; None saves none.
     curation_path: Optional[str] = None
@@ -561,8 +562,14 @@ def _load_corrections(conf) -> Corrections:
     for item in node.get("orthocal_qid", []) or []:
         if item.get("name") and item.get("qid"):
             orthocal_qid[str(item["name"])] = str(item["qid"])
+    pairs = {}
+    for key in ("same_saint", "different_saints"):
+        pairs[key] = [tuple(map(str, p)) for p in node.get(key, []) or []]
+        for p in pairs[key]:
+            if len(p) != 2:
+                raise ValueError(f"corrections.{key}: expected two saints, got {list(p)}")
     return Corrections(saint_qid=saint_qid, feast=feast, feast_remove=feast_remove,
-                       owiki_qid=owiki_qid, orthocal_qid=orthocal_qid)
+                       owiki_qid=owiki_qid, orthocal_qid=orthocal_qid, **pairs)
 
 
 def _load_saints(conf) -> SaintsConfig:
