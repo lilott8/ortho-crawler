@@ -581,12 +581,14 @@ It writes a release to `build/dataset`, replacing the one there:
 calendar or a `veneration` fact. The rest are listed in `build/review.txt`, with calendar
 entries that belong to nobody yet. Every fact says where it comes from.
 
-Commit the two files that can't be made again: `decisions.jsonl` and
+Commit the files that can't be made again: `decisions.jsonl` and
 **`dataset/saint_ids.jsonl`**, the permanent ids. An id is never changed or reused; when two
 saints turn out to be one, the later id points to the other.
 
-If more than 1% of the last release's saints disappear, nothing is released and they are
-named. Compare, then add `--allow-losses` if it is right.
+If a saint of the last release disappears and nobody joined them to another or decided it,
+nothing is released and they are named. Usually the calendar renamed an entry: join the two
+names. If the loss is right, add `--allow-losses`. The comparison uses
+`dataset/released.txt`, a list the command writes; commit it too.
 
 **Don't pass a release on yet.** The feast days come from orthocal.info, whose author should
 be asked first. Don't write it into `published/` either: pushing that folder makes it public.

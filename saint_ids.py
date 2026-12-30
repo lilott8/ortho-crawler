@@ -25,10 +25,10 @@ def load(path: str) -> List[dict]:
     if not os.path.exists(path):
         return []
     lines = []
-    with open(path, encoding="utf-8") as fh:
+    with open(path, "rb") as fh:            # bytes: a cut letter is then named by its line
         for n, text in enumerate(fh, 1):
             try:
-                line = json.loads(text)
+                line = json.loads(text.decode("utf-8"))
                 if not (_ID.fullmatch(line["id"]) and line["keys"]):
                     raise ValueError("needs an id like s000001 and its keys")
             except (ValueError, KeyError, TypeError) as exc:
@@ -43,6 +43,15 @@ def append(path: str, lines: List[dict]) -> None:
 
 def current(known: List[dict]) -> Dict[str, dict]:
     return {line["id"]: line for line in known}
+
+
+def final(known: List[dict], id_: str) -> str:
+    """The id that stands for this one now, after any joins."""
+    now, seen = current(known), set()
+    while id_ not in seen and "merged_into" in now.get(id_, ()):
+        seen.add(id_)
+        id_ = now[id_]["merged_into"]
+    return id_
 
 
 def assign(known: List[dict], families: List[List[str]]) -> Tuple[List[str], List[dict]]:

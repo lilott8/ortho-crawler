@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import shutil
 import sqlite3
 import tempfile
 
@@ -145,7 +146,22 @@ def test_stops_when_saints_disappear():
         assert place.files() == before, "the old release stays"
         with open(place.ids, "rb") as fh:
             assert fh.read() == ids, "and no id is handed out"
-        assert sorted(os.listdir(d)) == ["d.jsonl", "dataset", "ids.jsonl", "review.txt"]
+        assert sorted(os.listdir(d)) == ["d.jsonl", "dataset", "ids.jsonl", "released.txt", "review.txt"]
+        # The same in a new clone, which has the committed files but no earlier release.
+        shutil.rmtree(place.out)
+        assert "Pionius (s000005)" in refuse(lambda: place.release("0.2.0"))
+        assert not os.path.exists(place.out)
+        place.release("0.1.0", allow_losses=True)
+        with open(os.path.join(d, "released.txt"), encoding="utf-8") as fh:
+            assert "s000005" not in fh.read(), "accepted once, not asked again"
+        place.release("0.1.1")
+
+    with tempfile.TemporaryDirectory() as d:
+        place = Place(d)
+        place.release()
+        with open(os.path.join(d, "released.txt"), encoding="utf-8") as fh:
+            assert "s000005 Pionius\n" in fh.read()
+        place.db.claims = [c for c in place.db.claims if c["value"] != "03-11"]
         after = place.release("0.2.0", allow_losses=True)
         assert "Pionius (s000005)" in after["CHANGES.md"].decode()
 
@@ -161,6 +177,22 @@ def test_stops_when_saints_disappear():
         rows = [json.loads(x) for x in files["records/saint.jsonl"].splitlines()]
         assert [r["merged_into"] for r in rows if r["id"] == "s000005"] == ["s000001"]
         assert "s000005" not in files["saints.jsonl"].decode()
+
+
+def test_one_of_many_is_enough_to_stop():
+    with tempfile.TemporaryDirectory() as d:
+        place = Place(d)
+        row, claim = place.db.saints[0], next(c for c in place.db.claims if c["value"] == "03-11")
+        for n in range(1000, 1300):
+            name = f"Holy Martyr Pionius of Town{n}"
+            place.db.saints.append({**row, "id": n, "canonical_name": name, "qid": None, "merged_into": None})
+            place.db.claims.append({**claim, "saint_id": n, "claimed_as": name})
+        place.release()
+        place.db.claims = [c for c in place.db.claims if c["saint_id"] != 1100]
+        assert "Pionius of Town1100" in refuse(lambda: place.release("0.2.0"))
+        # Somebody gave that entry to another saint: no surprise.
+        curation.append(place.decisions, {"entry:Holy Martyr Pionius of Town1100": {"saints": []}})
+        place.release("0.2.0")
 
 
 def test_refuses():

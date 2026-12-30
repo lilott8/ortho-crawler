@@ -67,14 +67,23 @@ def test_file():
         saint_ids.append(path, [{"id": "s000002", "keys": ["B"], "merged_into": "s000001"}])
         assert saint_ids.load(path) == lines + [
             {"id": "s000002", "keys": ["B"], "merged_into": "s000001"}]
-        with open(path, "a") as fh:
-            fh.write('{"id": "s0000')
-        try:
-            saint_ids.load(path)
-        except ValueError as exc:
-            assert "line 3" in str(exc)
-        else:
-            raise AssertionError("a damaged file must stop the run: it would hand out ids twice")
+        with open(path, "rb") as fh:
+            whole = fh.read()
+        for cut in (b'{"id": "s0000', '{"id": "s000003", "keys": ["Ж'.encode()[:-1]):
+            with open(path, "wb") as fh:
+                fh.write(whole + cut)
+            try:
+                saint_ids.load(path)
+            except ValueError as exc:
+                assert "line 3" in str(exc), exc
+            else:
+                raise AssertionError("a damaged file must stop the run: it would hand out ids twice")
+
+
+def test_follows_merges_to_the_end():
+    known = [{"id": "s000001", "keys": ["A"]}, {"id": "s000002", "keys": ["B"], "merged_into": "s000001"},
+             {"id": "s000003", "keys": ["C"], "merged_into": "s000002"}]
+    assert [saint_ids.final(known, f"s00000{n}") for n in (1, 2, 3, 9)] == ["s000001"] * 3 + ["s000009"]
 
 
 if __name__ == "__main__":

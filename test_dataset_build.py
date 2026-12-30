@@ -10,6 +10,7 @@ import os
 import tempfile
 
 import dataset
+import saint_ids
 from config import DatabaseConfig
 from dataset_build import build, names_one_person, occasion_of
 from saint_ledger import Claim, SaintLedger
@@ -31,6 +32,10 @@ def test_one_person():
             ("853 Martyrs of Thrace who were drowned", False), ("Seven Hieromartyrs of Cherson", False),
             ("The Two Soldiers martyred with Saint Longinus", False),
             ("What Happened to Valentine's Day?", False),
+            ("The Flight into Egypt of the Holy Family", False), ("Renewal of Constantinople", False),
+            ('The Fall of Constantinople; "Blessed Constantine XII, last of the Byzantine emperors"', False),
+            ("The Shepherds who saw the Lord", False), ("Holy Innocents Slain by Herod", False),
+            ("Rep. Ven. Job of Pochaev", False), ("The Ethiopian Eunuch of Queen Candace", True),
             ("Our Father among the Saints Basil the Great (379).", True),
             # He may not be glorified, and a glorified one is already there without "Repose".
             ("Repose of Fr Georges Florovsky (1979) (July 29 OC)", False),
@@ -55,6 +60,7 @@ def test_occasion():
             ("Commemoration of the First Ecumenical Council (325)", "other"),
             ("Beheading of St John the Baptist", "repose"),
             ("Dormition Righteous Anna, Mother of Theotokos", "repose"),
+            ("Rep. Bl. John of Ustiug", "repose"), ("The Flight into Egypt of the Holy Family", "other"),
             ("Repose of Ven. Sergius of Radonezh", "repose"), ("Commemoration of the Vladimir Icon of the Most Holy Mother of God", "icon"),
             ("Holy Martyrs Hypatius and Andrew, Confessors of the Holy Icons (8th c.)", "unspecified"),
             ("Holy Martyr Pionius (250)", "unspecified")):
@@ -242,6 +248,61 @@ def test_decisions():
                                                   "kind": "variant", "evidence": seen}}}
     built, conn = ruled(**stale)
     assert built.report["unused"] == sorted(stale), built.report["unused"]
+
+
+def test_entry_of_its_own_saint():
+    """Saying what an entry is about must not take away the saint who came from it."""
+    saints, claims, bios, decisions = example()
+    known = build(saints, claims, bios, decisions, []).new_ids
+    pionius = "s000005"
+    own = {"entry:Holy Martyr Pionius (250)": {"saints": [pionius], "occasion": "repose"}}
+    built = build(saints, claims, bios, {**decisions, **own}, known)
+    conn = load(built.records)
+    assert conn.execute("SELECT scope, name FROM saint WHERE id = ?", (pionius,)).fetchone() == (
+        "confirmed", "Pionius")
+    assert conn.execute("SELECT occasion FROM observance o JOIN commemoration c ON c.id = o.commemoration "
+                        "WHERE title LIKE '%Pionius%'").fetchone() == ("repose",)
+    assert not built.report["unused"]
+
+
+def test_decisions_follow_a_merge():
+    saints, claims, bios, decisions = example()
+    known = build(saints, claims, bios, decisions, []).new_ids
+    nicholas, pionius = "s000001", "s000005"
+    entry = "c-" + hashlib.sha1(b"Holy Martyr Pionius (250)").hexdigest()[:12]
+    row = {s["canonical_name"]: s for s in saints}
+    target = next(s for s in saints if s["qid"] and s["id"] == 1)
+    source = row["Holy Martyr Pionius (250)"]
+    source["merged_into"] = target["id"]
+    for c in claims:
+        if c["saint_id"] == source["id"]:
+            c["saint_id"] = target["id"]
+    joined = build(saints, claims, bios, decisions, known)
+    assert saint_ids.current(known + joined.new_ids)[pionius]["merged_into"] == nicholas
+
+    def ruled(**more):
+        built = build(saints, claims, bios, {**decisions, **more}, known)
+        return built, load(built.records)
+
+    built, conn = ruled(**{f"scope:{pionius}": {"scope": "out_of_scope", "note": "x"}})
+    assert conn.execute("SELECT scope FROM saint WHERE id = ?", (nicholas,)).fetchone() == ("out_of_scope",)
+
+    seen = [{"source": "oca.org", "locator": "https://x", "retrieved": "2026-12-30"}]
+    built, conn = ruled(**{
+        f"fact:commemoration_saint:{entry}:{pionius}": {"status": "rejected", "note": "x"},
+        f"fact:veneration:{pionius}:serbia": {"record": {
+            "record": "veneration", "saint": pionius, "church": "serbia", "veneration": "venerated",
+            "evidence": seen}}})
+    assert conn.execute("SELECT status FROM fact WHERE id = ?", (
+        f"commemoration_saint:{entry}:{nicholas}",)).fetchone() == ("rejected",)
+    assert conn.execute("SELECT saint FROM veneration").fetchall() == [(nicholas,)]
+    assert not built.report["unused"], built.report["unused"]
+
+    # Two decisions that disagree: the one about the id still in use wins, the other is reported.
+    old, new = f"scope:{pionius}", f"scope:{nicholas}"
+    built, conn = ruled(**{old: {"scope": "out_of_scope", "note": "x"}, new: {"scope": "candidate", "note": "y"}})
+    assert conn.execute("SELECT scope_note FROM saint WHERE id = ?", (nicholas,)).fetchone() == ("y",)
+    assert built.report["unused"] == [old]
 
 
 def test_claims_query():

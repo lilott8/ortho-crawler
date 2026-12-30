@@ -118,14 +118,17 @@ def is_leap_year(year: int) -> bool:
     return year % 4 == 0 and (year % 100 != 0 or year % 400 == 0)
 
 
-async def fetch_tradition_year(http, year: int, tradition: str) -> Dict[str, Set[str]]:
-    """{commemoration string -> {MM-DD, ...}} for one tradition, one year.
+async def fetch_tradition_year(http, year: int, tradition: str) -> Tuple[Dict[str, Set[str]], Set[str]]:
+    """({commemoration string -> {MM-DD, ...}}, months that failed, as "MM"), for one
+    tradition and year.
 
     24 requests: each month of ``year``, and of the next year to tell which feasts
     are fixed. A month that fails after its retries is logged and skipped — one bad
     month must not sink the run, per the project's HTTP error policy — so the caller
-    should treat a short result as partial.
+    must not read a day missing from a failed month as gone.
     """
+    failed: Set[str] = set()
+
     async def fetch(y: int, month: int) -> list:
         """[(MM-DD, day)], empty if the request failed."""
         try:
@@ -133,6 +136,7 @@ async def fetch_tradition_year(http, year: int, tradition: str) -> Dict[str, Set
         except Exception as exc:  # noqa: BLE001 - one bad month must not sink the run
             log.warning("[calendar] %s %d-%02d fetch failed, skipping: %s",
                         tradition, y, month, exc)
+            failed.add(f"{month:02d}")
             return []
         return [(f"{int(d['month']):02d}-{int(d['day']):02d}", d) for d in days or []]
 
@@ -149,7 +153,7 @@ async def fetch_tradition_year(http, year: int, tradition: str) -> Dict[str, Set
             out.setdefault(name, set()).add(md)
         log.debug("[calendar] %s %d-%02d: %d commemoration(s) so far",
                   tradition, year, month, len(out))
-    return out
+    return out, failed
 
 
 def _demo() -> None:

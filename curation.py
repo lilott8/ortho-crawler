@@ -152,12 +152,12 @@ def load(path: str) -> Dict[str, dict]:
     if not os.path.exists(path):
         return {}
     decisions = {}
-    with open(path, encoding="utf-8") as fh:
+    with open(path, "rb") as fh:            # bytes: a cut letter is then named by its line
         for n, line in enumerate(fh, 1):
-            if not line.strip() or line.startswith("#"):
+            if not line.strip() or line.startswith(b"#"):
                 continue
             try:
-                decision = json.loads(line)
+                decision = json.loads(line.decode("utf-8"))
                 if not isinstance(decision, dict):
                     raise ValueError("not a JSON object")
                 key = decision.pop("key", None)

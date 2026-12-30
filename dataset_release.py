@@ -65,6 +65,28 @@ def _read_flat(out_dir: str) -> Dict[str, dict]:
         return {s["id"]: s for s in map(json.loads, fh)}
 
 
+def _read_released(path: str) -> Dict[str, str]:
+    """{id: name} of the last release, from the committed list next to the ids. The
+    release itself isn't in git, so another clone would have nothing to compare with."""
+    if not os.path.exists(path):
+        return {}
+    with open(path, encoding="utf-8") as fh:
+        return dict(line.rstrip("\n").split(" ", 1) for line in fh if line.strip())
+
+
+def _lost(released: Dict[str, str], flat: Dict[str, dict], known: List[dict],
+          decisions: Dict[str, dict]) -> List[str]:
+    """Saints that disappeared although nobody joined them or ruled them out."""
+    now = saint_ids.current(known)
+
+    def explained(id_: str) -> bool:
+        return (saint_ids.final(known, id_) in flat or f"scope:{id_}" in decisions
+                or any(f"entry:{key}" in decisions
+                       or decisions.get(curation.saint_key(key), {}).get("status") == curation.REJECTED
+                       for key in now.get(id_, {"keys": ()})["keys"]))
+    return [f"{name} ({id_})" for id_, name in released.items() if not explained(id_)]
+
+
 def _write(records: List[dict], folder: str, version: str) -> Dict[str, dict]:
     """All files but the list of changes; returns the flat saints."""
     with open(os.path.join(dataset.HERE, "fields.json"), encoding="utf-8") as fh:
@@ -162,11 +184,12 @@ async def run_dataset(db, out_dir: str, decisions_path: str, ids_path: str, vers
             raise ValueError("no saint is confirmed; has `calendar` been run?")
         merged = {line["id"]: line["merged_into"] for line in saint_ids.current(
             known + built.new_ids).values() if "merged_into" in line}
-        lost = [f"{old[i]['name']} ({i})" for i in sorted(old.keys() - flat.keys())
-                if i not in merged and f"scope:{i}" not in decisions]
-        if len(lost) > len(old) / 100 and not allow_losses:
-            raise ValueError(f"{len(lost)} of {len(old)} saints would disappear; nothing was released. "
-                             f"If that is right, use --allow-losses:\n" + "\n".join(lost))
+        released_path = os.path.join(os.path.dirname(os.path.abspath(ids_path)), "released.txt")
+        released = _read_released(released_path)
+        lost = _lost(released, flat, known + built.new_ids, decisions)
+        if lost and not allow_losses:
+            raise ValueError(f"{len(lost)} of {len(released)} saints would disappear; nothing was "
+                             f"released. If that is right, use --allow-losses:\n" + "\n".join(lost))
         with open(os.path.join(tmp, "CHANGES.md"), "w", encoding="utf-8") as fh:
             fh.write(_changes(old, flat, merged, version))
         # The ids first: a release with ids that nobody wrote down would be worse than none.
@@ -179,9 +202,14 @@ async def run_dataset(db, out_dir: str, decisions_path: str, ids_path: str, vers
         shutil.rmtree(old_dir, ignore_errors=True)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
+    with open(released_path, "w", encoding="utf-8") as fh:
+        fh.writelines(f"{id_} {s['name']}\n" for id_, s in flat.items())
+    if built.report["unused"]:
+        log.warning("[dataset] decisions that match nothing any more: %s",
+                    ", ".join(built.report["unused"]))
     review = os.path.join(os.path.dirname(out_dir), "review.txt")
     with open(review, "w", encoding="utf-8") as fh:
         fh.write(_review(built))
     log.info("[dataset] %s: %d saint(s) released in %s; %d new id(s) in %s, commit them; "
              "%d calendar entries without a saint, see %s", version, len(flat), out_dir,
-             len(built.new_ids), ids_path, len(built.report["unlinked"]), review)
+             len(built.new_ids), os.path.dirname(os.path.abspath(ids_path)), len(built.report["unlinked"]), review)

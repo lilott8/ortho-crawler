@@ -106,6 +106,8 @@ Flat module layout; the crawl pipeline lives in `scraper.py`.
   needs it). Ids in `dataset/saint_ids.jsonl` and fact ids (`dataset.fact_key`) are permanent:
   never change how they are made. A saint is `confirmed`, and so released, only when an
   Eastern Orthodox church keeps them; decisions can't set that, only add the fact behind it.
+  `dataset/released.txt` (committed) lists the last
+  release: a saint missing without a join or a decision stops the next one.
   Never write a release into `published/`, which is public. Self-checks: `test_dataset*.py`,
   `test_saint_ids.py`.
 

@@ -560,13 +560,51 @@ async def test_calendar_feasts():
             return [day(29, ["John Cassian"])] if (year, month) == (2024, 2) else []
 
     days = await fetch_tradition_year(Http(), 2024, "slavic")
-    assert days == {nicholas: {"12-06"}, "Theophilus": {"12-06"}, "Nativity of Christ": {"12-25"},
-                    "John Cassian": {"02-29"}}, days
+    assert days == ({nicholas: {"12-06"}, "Theophilus": {"12-06"}, "Nativity of Christ": {"12-25"},
+                     "John Cassian": {"02-29"}}, set()), days
     # Without the second year nobody can tell what moves: no feasts, but still the saints.
     days = await fetch_tradition_year(Http(down=[(2025, 12)]), 2024, "slavic")
-    assert days == {nicholas: {"12-06"}, "Theophilus": {"12-06"}, "John Cassian": {"02-29"}}, days
+    assert days == ({nicholas: {"12-06"}, "Theophilus": {"12-06"}, "John Cassian": {"02-29"}}, {"12"}), days
     days = await fetch_tradition_year(Http(down=[(2024, 12)]), 2024, "slavic")
-    assert days == {"John Cassian": {"02-29"}}, days
+    assert days == ({"John Cassian": {"02-29"}}, {"12"}), days
+
+
+async def test_failed_month_keeps_its_days():
+    import main
+    from unittest.mock import patch
+    from config import load_config
+
+    down = set()
+
+    class Http:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *exc):
+            return None
+
+        async def get_json(self, url):
+            year, month = map(int, url.rstrip("/").split("/")[-2:])
+            if (year, month) in down:
+                raise HttpError("down")
+            day = {7: 23, 9: 22}.get(month)
+            return [{"year": year, "month": month, "day": day, "saints": ["Phocas"]}] if day else []
+
+    with tempfile.TemporaryDirectory() as d:
+        config = load_config("scraper.conf")
+        config.database = DatabaseConfig(backend="sqlite", path=os.path.join(d, "t.db"))
+        config.orthocal.enabled, config.orthocal.traditions = True, ["slavic"]
+        db = await create_storage(config.database)
+        await db.apply_schema()
+        try:
+            with patch.object(main, "_open_http", lambda *a: Http()):
+                for failing in ((), ((2024, 9),), ((2025, 9),)):
+                    down.clear()
+                    down.update(failing)
+                    await main.run_calendar(config, db)
+                    assert {c["value"] for c in await db.feast_day_claims()} == {"07-23", "09-22"}, failing
+        finally:
+            await db.close()        # or its thread keeps a failed run alive
 
 
 async def _saint(db, sid):
@@ -582,6 +620,7 @@ if __name__ == "__main__":
     test_guess_saint_name()
     test_corrections_config()
     asyncio.run(test_calendar_feasts())
+    asyncio.run(test_failed_month_keeps_its_days())
     asyncio.run(test_storage())
     asyncio.run(test_coverage())
     asyncio.run(test_multi_valued_storage())

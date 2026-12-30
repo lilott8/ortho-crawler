@@ -396,7 +396,12 @@ async def run_calendar(config, db) -> None:
                 requires_per_item_check=False,
                 notes=f"orthocal.info {tradition} calendar, {oc.year} "
                       f"(fixed Menaion; names + dates only, no prose).")
-            days = await fetch_tradition_year(http, oc.year, tradition)
+            days, failed = await fetch_tradition_year(http, oc.year, tradition)
+            # contribute() replaces a source's days, so keep those of a month we couldn't read.
+            for c in prior:
+                if c["source"] == source_name(tradition) and c["value"][:2] in failed \
+                        and c["claimed_as"] in days:
+                    days[c["claimed_as"]].add(c["value"])
             per_tradition[tradition] = (src.source_id, days)
             log.info("[calendar] %s: %d commemoration(s) across the year.",
                      tradition, len(days))
@@ -951,7 +956,7 @@ def _build_parser() -> argparse.ArgumentParser:
     data.add_argument("--ids", default="dataset/saint_ids.jsonl", metavar="PATH",
                       help="The permanent ids. Commit it (default: dataset/saint_ids.jsonl).")
     data.add_argument("--allow-losses", action="store_true",
-                      help="Release even if more than 1%% of the saints disappear.")
+                      help="Release even if saints disappear without a decision or a join.")
 
     return parser
 

@@ -101,6 +101,15 @@ def test_damaged_line_is_named():
                     raise AssertionError(f"must be refused: {bad}")
             with open(path, encoding="utf-8") as fh:
                 assert fh.read() == good + bad, "a damaged file is left as it is"
+        # Cut in the middle of a letter, as by a crash.
+        with open(path, "wb") as fh:
+            fh.write(good.encode() + '{"key": "owiki:Ж'.encode()[:-1])
+        try:
+            curation.load(path)
+        except ValueError as exc:
+            assert "line 2" in str(exc), exc
+        else:
+            raise AssertionError("must be refused")
         good_ones = ('{"key": "fact:name:s000001:Amos", "record": ' + NAME + "}",
                      '{"key": "fact:name:s000001:Amos", "status": "rejected", "note": "x"}',
                      '{"key": "scope:s000001", "scope": "out_of_scope", "note": "x"}',

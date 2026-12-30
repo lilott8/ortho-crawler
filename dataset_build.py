@@ -32,12 +32,12 @@ _RELICS = r"(?:rel\b|relics|head\b|honorable|sacred|precious)"
 _OCCASIONS = [(re.compile(rf"(?i)^(?:{pattern})"), occasion) for pattern, occasion in (
     (r"trans(?:l|lation)?\b", "relics_moved"), (rf"(?:placing|removal|return)\b.*{_RELICS}", "relics_moved"),
     (r"unc(?:overing)?\b", "relics_found"), (r"(?:finding|recovery)\b", "relics_found"),
-    (r"relics\b", "other"), (r"repose\b|dormition\b|martyrdom\b|beheading\b", "repose"),
+    (r"relics\b", "other"), (r"rep\b|repose\b|dormition\b|martyrdom\b|beheading\b", "repose"),
     (r"nativity\b", "birth"), (r"conception\b", "conception"), (r"synaxis\b", "synaxis"),
     (r"canonization\b|glorification\b", "glorification"), (r"(?:st\.? \S+ )?miracle\b", "miracle"),
     (r"(?:founding|dedication|consecration|opening)\b", "church_dedication"),
     (r"sash|robe|chains|image\b", "object"),
-    (r"(?:sun|satur)day\b|burning\b|appearance\b|apparition\b|annunciation\b|circumcision\b|entry\b|"
+    (r"(?:sun|satur)day\b|flight\b|fall\b|renewal\b|burning\b|appearance\b|apparition\b|annunciation\b|circumcision\b|entry\b|"
      r"exaltation\b|meeting\b|procession\b|protection\b|theophany\b|transfiguration\b|veneration\b|"
      r"placing\b|great earthquake\b|council\b|\w+ ecumenical council\b", "other"))]
 
@@ -60,7 +60,8 @@ def occasion_of(title: str) -> str:
     return found
 
 
-_NUMBER = re.compile(r"(?i)(?:the |holy )*(?:\d|(?:two|three|four|five|six|seven|eight|nine|ten|"
+# Several people without a name each.
+_NUMBER = re.compile(r"(?i)(?:the |holy )*(?:\d|(?:shepherds|innocents)\b|(?:two|three|four|five|six|seven|eight|nine|ten|"
                      r"(?:twen|thir|for|fif|six|seven|eigh|nine)(?:ty|teen)|\w+ (?:hundred|thousand))\b)")
 
 
@@ -104,6 +105,19 @@ def _is_orthodox(church: Optional[str]) -> bool:
     return bool(church)
 
 
+def _follow_merges(decisions: Dict[str, dict], known: List[dict]) -> Dict[str, str]:
+    """{key now -> key as written} for each ``scope:`` and ``fact:`` decision. A decision
+    about a saint who was joined to another is about that other one; if both have one,
+    the one written for the id still in use counts."""
+    def now(text: str) -> str:
+        return re.sub(r"(?<=:)s\d{6}(?=:|$)", lambda m: saint_ids.final(known, m[0]), text)
+    rules = [k for k in decisions if k.startswith(("scope:", "fact:"))]
+    written = {}
+    for key in sorted(rules, key=lambda k: (now(k) == k, k)):       # own ids last: they win
+        written[now(key)] = key
+    return written
+
+
 def _kind(name: str) -> str:
     return "angel" if "archangel" in name.lower() else "group" if is_group(name) else "person"
 
@@ -124,11 +138,17 @@ def build(saints: List[dict], claims: List[dict], bios: List[dict],
     report = {"unlinked": [], "no_church": [], "unused": []}
     used = set()
 
+    written = {}                                # filled once the ids are settled
+
     def decision(kind: str, about: str) -> dict:
-        key = f"{kind}:{about}"
+        key = written.get(f"{kind}:{about}", f"{kind}:{about}")
         if key in decisions:
             used.add(key)
         return decisions.get(key, {})
+
+    id_of = {key: line["id"] for line in saint_ids.current(known_ids).values() for key in line["keys"]}
+    linked = {sid for k, d in decisions.items() if k.startswith("entry:") for sid in d["saints"]}
+    linked |= {saint_ids.final(known_ids, sid) for sid in linked}
 
     # Which saints there are, and what the calendars say of each.
     entries, chosen = {}, []                    # row id -> its calendar claims; row ids
@@ -143,7 +163,8 @@ def build(saints: List[dict], claims: List[dict], bios: List[dict],
         if s["qid"]:
             is_saint = decisions.get(curation.saint_key(s["qid"]), {}).get("status") != curation.REJECTED
         else:
-            is_saint = any(names_one_person(t, first_names) for t in titles)
+            is_saint = any(names_one_person(t, first_names) for t in titles) or any(
+                id_of.get(n) in linked for n in names[id_])
         if is_saint:
             chosen.append(id_)
         else:
@@ -153,7 +174,9 @@ def build(saints: List[dict], claims: List[dict], bios: List[dict],
                                row[i]["canonical_name"]))
     ids, new_ids = saint_ids.assign(known_ids, [
         [row[i]["qid"]] * bool(row[i]["qid"]) + sorted(names[i]) for i in chosen])
-    known = saint_ids.current(known_ids + new_ids)
+    known_ids = known_ids + new_ids
+    known = saint_ids.current(known_ids)
+    written.update(_follow_merges(decisions, known_ids))
 
     people, plain, facts, listed = [], [], {}, set()
 
@@ -193,14 +216,18 @@ def build(saints: List[dict], claims: List[dict], bios: List[dict],
     for key, d in sorted(decisions.items()):
         kind, _, about = key.partition(":")
         if kind == "fact" and "record" in d:
-            r = d["record"]
+            r = {f: saint_ids.final(known_ids, v) if f in ("saint", "other_saint") else v
+                 for f, v in d["record"].items()}
+            about = fact_key(r)
+            if written[f"fact:{about}"] != key:
+                continue
             if all(r[f] in ids for f in ("saint", "other_saint") if f in r) and \
                     r.get("commemoration") in listed | {None}:
                 used.add(key)
                 facts[about] = {"status": "accepted", **r, "evidence": list(r["evidence"])}
         elif kind == "entry" and about in pages:
             for sid in d["saints"]:
-                sid = known.get(sid, {}).get("merged_into", sid)
+                sid = saint_ids.final(known_ids, sid)
                 if sid in ids:
                     link(sid, _entry_id(about), _seen("decisions", key, newest), "accepted")
                     days_of[sid] |= {day for _, day in pages[about]}
@@ -273,11 +300,12 @@ def build(saints: List[dict], claims: List[dict], bios: List[dict],
     # Ids that turned out to be the same saint as another stay, and point to it.
     scope = {p["id"]: p["scope"] for p in people}
     for id_, line in sorted(known.items()):
-        if line.get("merged_into") in scope and id_ not in scope:
+        into = saint_ids.final(known_ids, id_)
+        if into in scope and id_ not in scope:
             last = line["keys"][-1]
             people.append({"record": "saint", "id": id_, "kind": _kind(last),
                            "name": clean_commemoration(last) or last,
-                           "scope": scope[line["merged_into"]], "merged_into": line["merged_into"]})
+                           "scope": scope[into], "merged_into": into})
     report["unused"] = [k for k in decisions
                         if k.partition(":")[0] in ("entry", "scope", "fact") and k not in used]
     return Built(people + plain + [facts[k] for k in sorted(facts)], new_ids,
