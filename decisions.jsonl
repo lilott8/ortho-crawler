@@ -2472,3 +2472,5 @@
 {"key": "saint:Q99", "auto": true, "name": "California", "status": "rejected"}
 {"key": "saint:Q995736", "name": "Nekresi", "status": "rejected"}
 {"key": "saint:Q99941", "auto": true, "name": "Galeata", "status": "rejected"}
+{"key": "owiki:Isaac the Syrian", "qid": "none", "note": "Isaac of Spoleto (April 12), not Isaac of Nineveh."}
+{"key": "owiki:Isaac of Syria", "qid": "Q462966", "note": "Isaac of Nineveh (January 28)."}
