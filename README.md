@@ -69,7 +69,7 @@ Set `database.backend` to `"postgres"` or `"sqlite"`.
 ## Usage
 
 Each thing the scraper can do is its own subcommand — `wiki`, `icons`,
-`saints`, `enrich`, `calendar`, `dedupe`, `notify`, `stats`, `review`, `all`, `curate`, `export`. All of them
+`saints`, `enrich`, `calendar`, `dedupe`, `notify`, `stats`, `review`, `all`, `curate`, `export`, `dataset`. All of them
 share `-c/--config` and `-v/--verbose`; the ingest subcommands (`wiki`,
 `icons`, `saints`, `enrich`, `calendar`, `dedupe`, `notify`, `all`) also share `--loop` for a
 continuously-running process, and `icons`/`all` additionally take
@@ -561,6 +561,36 @@ pile, unmatched OrthodoxWiki pages, pairs that may be one saint, saints whose
 orthocal and Wikidata feast days disagree completely, and dates that may be Julian
 observance (13 days late) — capped to keep you focused on the few that matter.
 
+### The data set (`dataset`)
+
+A curated data set of the saints of the Eastern Orthodox Church, apart from the app's
+catalog. Run `calendar` first, then:
+
+```sh
+./.venv/bin/python main.py dataset --config lilott8.conf --version 0.1.0
+```
+
+It writes a release to `build/dataset`, replacing the one there:
+
+- `saints.sqlite`, and the same tables as one JSONL file each in `records/`;
+- `saints.jsonl`: one document per saint, with names, dates and feasts joined;
+- `texts.jsonl`: the lives, kept apart because their licenses are stricter than the facts';
+- `datapackage.json`, which describes every file and field, and `CHANGES.md`.
+
+**Only confirmed saints are released**: those whom an Eastern Orthodox church keeps, by its
+calendar or a `veneration` fact. The rest are listed in `build/review.txt`, with calendar
+entries that belong to nobody yet. Every fact says where it comes from.
+
+Commit the two files that can't be made again: `decisions.jsonl` and
+**`dataset/saint_ids.jsonl`**, the permanent ids. An id is never changed or reused; when two
+saints turn out to be one, the later id points to the other.
+
+If more than 1% of the last release's saints disappear, nothing is released and they are
+named. Compare, then add `--allow-losses` if it is right.
+
+**Don't pass a release on yet.** The feast days come from orthocal.info, whose author should
+be asked first. Don't write it into `published/` either: pushing that folder makes it public.
+
 ### Visibility (`stats`)
 
 `stats` prints a read-only coverage report straight from the ledger:
@@ -573,13 +603,17 @@ the quick answer to "what do we actually have, and where are the gaps."
 
 | File | Purpose |
 | --- | --- |
-| [`main.py`](main.py) | CLI entry point: one subcommand per operation (`wiki`, `icons`, `saints`, `enrich`, `calendar`, `dedupe`, `notify`, `stats`, `review`, `all`, `export`). |
+| [`main.py`](main.py) | CLI entry point: one subcommand per operation (`wiki`, `icons`, `saints`, `enrich`, `calendar`, `dedupe`, `notify`, `stats`, `review`, `all`, `curate`, `export`, `dataset`). |
 | [`orthocal.py`](orthocal.py) | orthocal.info calendar source: month fetch, rubric denylist, commemoration-string cleaning. |
 | [`dedupe.py`](dedupe.py) | Finds different names of one saint. |
 | [`curate.py`](curate.py), [`curate.html`](curate.html) | The local approval page. |
 | [`saint_rule.py`](saint_rule.py) | Decides clear-cut saints automatically. |
 | [`curation.py`](curation.py) | Reads, checks and adds to `decisions.jsonl`; makes the permanent ids. |
 | [`export.py`](export.py) | Writes the approved catalog and its images for the Android app. |
+| [`dataset.py`](dataset.py), [`dataset/`](dataset) | The data set's tables, fixed lists, field descriptions and permanent ids. |
+| [`dataset_build.py`](dataset_build.py) | Turns saints, claims and decisions into the data set's records. |
+| [`dataset_release.py`](dataset_release.py) | Checks the data set and writes a release. |
+| [`saint_ids.py`](saint_ids.py) | Hands out permanent saint ids. |
 | [`config.py`](config.py) | HOCON loading + duration parsing into typed dataclasses. |
 | [`mediawiki.py`](mediawiki.py) | Async MediaWiki API client (category enumeration, content fetch). |
 | [`ratelimit.py`](ratelimit.py) | Token-bucket + concurrency limiter. |

@@ -115,6 +115,7 @@ SELECT id FROM direct UNION SELECT member FROM group_member WHERE saint_group IN
 
 
 # A saint, and the groups they belong to: what is kept for the group is kept for each member.
+# CROSS JOIN: start from this saint, or SQLite reads every calendar entry for each of them.
 MINE = """WITH mine(id) AS (SELECT :s UNION SELECT saint_group FROM group_member WHERE member = :s) """
 
 
@@ -125,22 +126,23 @@ def flat(conn, saint_id: str) -> dict:
         return [{c[0]: v for c, v in zip(cur.description, row) if v is not None} for row in cur]
     return {
         **rows("SELECT id, kind, name, scope, scope_note FROM saint WHERE id = :s")[0],
+        "external_ids": rows("SELECT scheme, value FROM external_id WHERE saint = :s ORDER BY scheme"),
         "names": rows("SELECT text, kind, language FROM name WHERE saint = :s"),
         "types": [r["type"] for r in rows("SELECT type FROM classification WHERE saint = :s")],
         "life": rows("SELECT e.kind, date, calendar, p.name place, f.status, f.note FROM life_event e "
                      "JOIN fact f ON f.id = e.fact LEFT JOIN place p ON p.id = e.place WHERE saint = :s"),
         # Keeping a saint's feast is venerating them, so observances count too.
         "venerated_by": rows(f"""{MINE} SELECT church, max(status) status, max(title) title, max(glorified) glorified
-            FROM (SELECT church, v.status, title, glorified FROM veneration v JOIN mine ON saint = mine.id
+            FROM (SELECT church, v.status, title, glorified FROM mine CROSS JOIN veneration v ON saint = mine.id
                       JOIN fact f ON f.id = v.fact WHERE f.status IN ('imported', 'accepted')
-                  UNION ALL SELECT o.church, 'venerated', NULL, NULL FROM observance o
-                      JOIN commemoration_saint cs USING (commemoration) JOIN mine ON cs.saint = mine.id
+                  UNION ALL SELECT o.church, 'venerated', NULL, NULL FROM mine
+                      CROSS JOIN commemoration_saint cs ON cs.saint = mine.id JOIN observance o USING (commemoration)
                       JOIN fact f ON f.id = o.fact JOIN fact g ON g.id = cs.fact
                       WHERE f.status IN ('imported', 'accepted') AND g.status IN ('imported', 'accepted'))
             GROUP BY church"""),
         "feasts": rows(MINE + "SELECT c.title, o.day, o.occasion, o.if_before_pascha, o.calendar, "
                        "group_concat(o.church, ', ') kept_by "
-                       "FROM commemoration_saint cs JOIN mine ON mine.id = cs.saint JOIN commemoration c ON c.id = cs.commemoration "
+                       "FROM mine CROSS JOIN commemoration_saint cs ON mine.id = cs.saint JOIN commemoration c ON c.id = cs.commemoration "
                        "JOIN observance o ON o.commemoration = c.id "
                        "JOIN fact f ON f.id = o.fact JOIN fact g ON g.id = cs.fact "
                        "WHERE f.status IN ('imported', 'accepted') AND g.status IN ('imported', 'accepted') "

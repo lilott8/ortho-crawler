@@ -6,6 +6,7 @@ Usage:
     python3 main.py wiki --config scraper.conf --loop 6h   # run forever, sleeping between passes
     python3 main.py all --config scraper.conf --loop 6h    # wiki, icons, saints, calendar, notify in sequence
     python3 main.py export --config scraper.conf --output flattened.db
+    python3 main.py dataset --config scraper.conf --version 0.1.0
 """
 
 from __future__ import annotations
@@ -31,6 +32,7 @@ from icon_pipeline import IconPipeline
 from notifications import run_daily_notifications
 from http_client import Http, open_http, open_session
 from curate import build_pairs, load_items, serve
+from dataset_release import run_dataset
 from export import run_export
 from saint_rule import classify
 from saint_sources import (ORTHODOXWIKI_LICENSE, WIKIPEDIA_LICENSE,
@@ -777,6 +779,16 @@ async def run_export_once(config, args) -> None:
         await db.close()
 
 
+async def run_dataset_once(config, args) -> None:
+    db = await create_storage(config.database)
+    try:
+        await db.apply_schema()
+        await run_dataset(db, args.output, args.curation, args.ids, args.version,
+                          args.allow_losses)
+    finally:
+        await db.close()
+
+
 async def main_ingest_async(args, modes: list) -> int:
     config = load_config(args.config)
     config.icons.force_recrawl = bool(getattr(args, "force_recrawl", False))
@@ -811,6 +823,11 @@ async def main_readonly_async(args, func) -> int:
 async def main_export_async(args) -> int:
     config = load_config(args.config)
     await run_export_once(config, args)
+    return 0
+
+
+async def main_dataset_async(args) -> int:
+    await run_dataset_once(load_config(args.config), args)
     return 0
 
 
@@ -924,6 +941,18 @@ def _build_parser() -> argparse.ArgumentParser:
                         help="Where to write the SQLite file. Rebuilt "
                              "from scratch every run.")
 
+    data = sub.add_parser(
+        "dataset", parents=[common, decisions],
+        help="Build the curated data set of saints: confirmed saints as typed records with "
+             "their sources, checked and compared with the previous release.")
+    data.add_argument("--version", required=True, help="Version of this release, like 0.1.0.")
+    data.add_argument("--output", default="build/dataset", metavar="DIR",
+                      help="Folder of the release; replaced every run (default: build/dataset).")
+    data.add_argument("--ids", default="dataset/saint_ids.jsonl", metavar="PATH",
+                      help="The permanent ids. Commit it (default: dataset/saint_ids.jsonl).")
+    data.add_argument("--allow-losses", action="store_true",
+                      help="Release even if more than 1%% of the saints disappear.")
+
     return parser
 
 
@@ -943,6 +972,8 @@ def main() -> int:
         coro = None
     elif args.command == "export":
         coro = main_export_async(args)
+    elif args.command == "dataset":
+        coro = main_dataset_async(args)
     elif args.command == "stats":
         coro = main_readonly_async(args, run_stats)
     elif args.command == "review":

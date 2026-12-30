@@ -88,3 +88,9 @@ CREATE TABLE text (
     body TEXT NOT NULL CHECK (body != ''), license TEXT NOT NULL CHECK (license != ''),
     attribution TEXT NOT NULL CHECK (attribution != '')
 );
+
+CREATE INDEX name_saint ON name (saint);
+CREATE INDEX life_event_saint ON life_event (saint);
+CREATE INDEX commemoration_saint_saint ON commemoration_saint (saint);
+CREATE INDEX observance_commemoration ON observance (commemoration);
+CREATE INDEX evidence_fact ON evidence (fact);
