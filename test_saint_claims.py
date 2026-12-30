@@ -165,7 +165,7 @@ async def test_icon_saint_linkage():
 
 
 async def test_multi_valued_storage():
-    """set_claims for a multi-valued field: union materializes; shrinking the set
+    """Claims on a multi-valued field: union materializes; shrinking the set
     removes values; emptying it clears the column (all via re-ingest)."""
     tmp = os.path.join(tempfile.mkdtemp(), "m.db")
     db = await create_storage(DatabaseConfig(backend="sqlite", path=tmp))

@@ -45,7 +45,8 @@ and we stop treating dedup as a catalog problem. What remains:
 steps:
 
 1. **Pre-fetch (cheap):** `(source, uri)` known and within `recrawl_after` →
-   skip download + re-gate entirely. This is what saves WikiArt's request quota.
+   skip the download. (Superseded: this used to skip the gate too; now the gate
+   runs every time and a missing image is fetched.) This is what saves WikiArt's request quota.
 2. **Post-download:** compute `sha1`; if unchanged, bump `last_crawled`; if the
    same URI now serves different bytes, last-write-wins (overwrite in place — no
    per-URL byte history).
@@ -119,7 +120,7 @@ convenience path so the wiki scraper's call sites are untouched.
 API is known (shape mirrors `_check_met`'s `is_public_domain`).
 
 ### `icon_pipeline.py`
-- **Recrawl gate:** before download, look up `(source, uri)`; skip if present and
+- **Recrawl gate:** before download, look up `(source, uri)`; skip the download if present and
   `now < last_crawled + recrawl_after`, unless `--force-recrawl`.
 - **Conditional GET:** send `If-None-Match` from stored `etag`; 304 → bump
   `last_crawled`; 200 → download → sha1 → last-write-wins; no validator →

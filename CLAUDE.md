@@ -40,15 +40,17 @@ python3 -m venv .venv
 ```
 
 One subcommand per operation: `wiki`, `icons`, `saints`, `enrich`, `calendar`,
-`notify`, `stats`, `review`, `all` (wiki→icons→saints→calendar→notify in
+`notify`, `stats`, `review`, `all` (wiki→saints→calendar→icons→notify in
 sequence), `export`. See the README's "Usage" section for the full list and
 which flags each accepts.
 
-There is no test suite. Verify changes by byte-compiling and running a small
-live crawl against SQLite:
+The checks are plain scripts, offline, against SQLite. Run them all, then a small
+live crawl for changes to the crawl. Nothing exercises Postgres, so say so when a
+change touches SQL:
 
 ```sh
 ./.venv/bin/python -m py_compile *.py
+for t in test_*.py orthocal.py; do ./.venv/bin/python "$t" || break; done
 ```
 
 For live checks, point a throwaway `.conf` at `backend = "sqlite"`, a `/tmp`
@@ -74,9 +76,14 @@ Flat module layout; the crawl pipeline lives in `scraper.py`.
 - `orthocal.py` — orthocal.info calendar source (`calendar` subcommand): month
   fetch, rubric denylist, commemoration-string cleaning/normalization. Pure/sync
   except `fetch_tradition_year`; `python3 orthocal.py` runs its self-check.
-- `storage.py` — backend-agnostic `Storage` ABC + `create_storage()` factory +
-  shared `parse_ts`. `storage_postgres.py` (asyncpg) and `storage_sqlite.py`
-  (aiosqlite) implement it.
+- `http_client.py` — every outbound request: limiter, retry policy, `HttpError`
+  (`.transient` = worth another run). No other module imports aiohttp
+  (`test_http_client.py` enforces it).
+- `storage.py` — `Storage`: every query, written once in Postgres SQL (`$1`), plus
+  `create_storage()` and `parse_ts`. `db_driver.py` is the seam;
+  `storage_postgres.py` (asyncpg) and `storage_sqlite.py` (aiosqlite) are drivers.
+- `content_store.py` — `ContentStore`: files named by the sha1 of their actual bytes,
+  written atomically, with a refreshed `.json` sidecar. Used by wiki media and icons.
 - `scraper.py` — `Scraper.run()`: discover → mark_seen → crawl stale → reconcile
   deletions.
 - `curate.py` + `curate.html` + `curation.py` — the `curate` subcommand: a page on
@@ -109,28 +116,27 @@ per-field reducer materializes the winners into `saints.*`. Modules:
   two *different* saint ids — a bare Wikidata alias shared across saints (e.g.
   "John") must never silently misattach a bio; a missed match is safe, a wrong
   one isn't.
-- `main.run_saints` — Wikipedia spine → `_apply_feast_corrections` →
+- `main.run_saints` — Wikipedia spine → `SaintLedger.apply_corrections` →
   `_enrich_from_orthodoxwiki` (reuses crawled `pages`, matches by override→name→
   QID). Logged per saint (`[saints N] …`) with phase + end-of-run summaries
   (`SaintRunStats`). `run_review` emits HOCON correction stubs for the
   needs-review pile; `run_stats` prints `coverage()`.
-- `storage.py` — `reduce_claims`/`materialized_saint_columns` (per-field:
-  `FACT_FIELDS` servable w/o license, `MULTI_VALUED_FIELDS` union→JSON array,
-  scalars take-top by weight, ties broken by ledger insertion order — both
-  backends' `recompute_saint` query is `ORDER BY id` so this is actually
-  deterministic, not scan-order-dependent); `set_claims` (replace a source's
-  whole contribution), `suppress_claim_values` (delete a specific wrong value
-  from every *other* source — the escape hatch a union field otherwise lacks),
-  `recompute_saint`, `CURATED_WEIGHT` (corrections always win).
+- `saint_ledger.py` — `SaintLedger`, the only writer of `saint_claims`.
+  `contribute(saint_id, source_id, weight, field=Claim(...))` replaces what a source
+  says about the named fields, re-applies feast corrections and rebuilds `saints.*`
+  in one transaction. Reducer rules per field: `FACT_FIELDS` servable w/o license,
+  `MULTI_VALUED_FIELDS` union→JSON array, scalars take-top by weight, ties by ledger
+  order. `CURATED_WEIGHT`: corrections always win.
 
 **Icons = a per-record license gate** (the original pipeline):
 
 - `license_gate.py` — per-record, **fail-closed** gate. Pure/sync classifier.
 - `icon_sources.py` — `SourceAdapter`s (`met_api`, `wikimedia`, `iconsaint`);
   surface only the license signal + a best-effort `guess_saint_name` hint.
-- `icon_pipeline.py` — override/gate → resolve saint (link to an **already-seeded**
-  QID only, never create) → materialize image only if approved → `store_icon` →
-  `new_icon_added` event.
+- `icon_pipeline.py` — three separate decisions per icon: license (override/gate,
+  **every** run), image (only if approved and new, missing, due or forced; a failed
+  refresh keeps the old one), saint link (to an **already-seeded** QID only, never
+  create; unlinked ones retried) → `store_icon` → `new_icon_added` event.
 - `notifications.py` — daily job; recurring events match `MM-DD`, one-offs today;
   once-per-day-per-user dedup. Reads `saints.feast_day` (a JSON array) via
   `sync_recurring_events`.
@@ -149,7 +155,7 @@ claims, `feast_day` + a cleaned `alt_names` — both FACT_FIELDS, **never prose*
 saints the Wikipedia spine doesn't have; the ~25 that collide are surfaced by
 `review` as `orthocal_qid` stubs and merged **only** by an operator, never
 automatically. `_feast_divergences` flags saints whose orthocal and Wikidata
-dates share nothing (a union field can't self-correct); `merge_saint_by_name`
+dates share nothing (a union field can't self-correct); `SaintLedger.merge`
 repoints `follows` before deleting the loser, since `follows.target_id` has no FK.
 
 **Corrections** (`corrections { saint_qid, feast, owiki_qid, orthocal_qid }` in config) are the
@@ -157,7 +163,7 @@ declarative needs-review workflow — operator-curated, version-controlled, appl
 each run; `review` lists candidates as stubs. Feast corrections enter the
 ledger as a `curated` source at `CURATED_WEIGHT`; a `feast` entry's `remove`
 list additionally suppresses a specific wrong value from another source (e.g.
-a bad Wikidata `P841` claim) via `suppress_claim_values` — `days` alone can
+a bad Wikidata `P841` claim) — `days` alone can
 only add, since `feast_day` is a union field.
 
 Invariants here: **only `crawl_status='approved'` is servable** (icons); the gate
@@ -210,8 +216,8 @@ SQLite rebuilds the derived ledger). Keep both backends in lockstep.
 - **HTTP error policy (apply this everywhere, don't ask):**
   - **5xx / network / timeout** (`aiohttp.ClientError`, `asyncio.TimeoutError`):
     *transient* — retry with jittered exponential backoff, log retries at DEBUG,
-    warn only on exhaustion (`_HttpJson` and `MediaWikiClient._get` already do this).
-  - **429** in `_HttpJson`: *transient* — wait for `Retry-After`, then retry. Wikipedia
+    warn only on exhaustion (`http_client.Http` does this).
+  - **429**: *transient* — wait for `Retry-After`, then retry. Wikipedia
     sends it on long saint runs, and skipping would lose saints.
   - **Other 4xx** (404 deleted/missing, 403, ...): *permanent* — do **not** retry.
     Skip the one bad item, log at DEBUG/WARNING, and keep the batch/loop going.
@@ -240,10 +246,12 @@ SQLite rebuilds the derived ledger). Keep both backends in lockstep.
   `ADD COLUMN IF NOT EXISTS`; SQLite needs a guarded `PRAGMA table_info` + `ALTER`
   in `storage_sqlite.apply_schema` (run before the schema script, since indexes
   may reference the new column). Update *both* schema files and *both* backends.
-- **Both backends must stay in lockstep** — any `Storage` method or `store_page`
-  signature change must land in `storage_postgres.py` and `storage_sqlite.py`,
-  with SQLite using JSON for array-typed columns (`categories`, `media_paths`,
-  `contributors`) and ISO-8601 UTC strings for timestamps.
+- **One set of SQL** in `storage.py`/`saint_ledger.py` runs on both databases. Use `$n`,
+  pass lists and aware datetimes as they are (SQLite stores them as JSON and ISO-8601
+  UTC), and put anything without a common spelling on the driver. Writes using
+  `RETURNING` go inside `driver.transaction()`, which isn't re-entrant.
+- **`pages.revid` is NULL for a page still missing an image** that failed for now;
+  that is what makes the next run fetch it again.
 - **Be polite**: every outbound request (API, file download, existence probe)
   goes through the shared `RateLimiter`. Don't add un-throttled HTTP calls.
 
@@ -263,7 +271,7 @@ changing the crawl. See the README's "Licensing & attribution" section.
   in `config.py` and document them in `scraper.conf` and the README.
 - Logging via the `ortho_scraper.*` logger hierarchy, not `print`. The run is
   heavily instrumented: `scraper.RunStats` accumulates per-run counters and
-  `MediaWikiClient.stats` (`ClientStats`) tracks HTTP totals; `run()` logs
+  `MediaWikiClient.stats` (`HttpStats`) tracks HTTP totals; `run()` logs
   phase banners, per-page `[n/total pct% ETA]` progress, and an end-of-run
   summary (`_log_summary`). When adding work to the pipeline, update the
   relevant counters so the summary stays accurate.

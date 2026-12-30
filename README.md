@@ -110,7 +110,7 @@ continuously-running process, and `icons`/`all` additionally take
 # Read-only worklist: HOCON correction stubs for the needs-review pile:
 ./.venv/bin/python main.py review --config scraper.conf
 
-# Everything in one supervised process (wiki, icons, saints, calendar, then
+# Everything in one supervised process (wiki, saints, calendar, icons, then
 # notify — 'enrich' is skipped, 'saints' already covers it):
 ./.venv/bin/python main.py all --config scraper.conf --loop 6h
 ```
@@ -159,6 +159,16 @@ saints that have just a name and date are left out.
 Check it with `./.venv/bin/python test_curation.py` and `test_saint_rule.py`, which
 replays 475 decisions made by hand.
 
+### Checks
+
+Every `test_*.py`, and `orthocal.py`, is a script that needs no internet:
+
+```sh
+for t in test_*.py orthocal.py; do ./.venv/bin/python "$t" || break; done
+```
+
+They run against SQLite only; nothing here exercises PostgreSQL.
+
 ## Configuration
 
 All configuration lives in a HOCON `.conf` file. See
@@ -173,7 +183,7 @@ All configuration lives in a HOCON `.conf` file. See
 | `scraper.media.*` | Per-category media downloading — see [Media](#media-downloads). |
 | `scraper.attribution.*` | Licensing/credit metadata — see [Licensing & attribution](#licensing--attribution). |
 | `scraper.rate_limit.*` | Sustained req/s, burst allowance, and max concurrent requests. |
-| `scraper.http.*` | Per-request timeout, retry count, and backoff base. |
+| `scraper.http.*` | Per-request timeout, retry count, and backoff base. Also used by `saints`, `enrich` and `calendar`. |
 | `database.backend` | `"postgres"` or `"sqlite"`. |
 | `database.path` | **DB storage path** — SQLite database file (SQLite backend). |
 | `database.host`/`port`/`name`/`user`/`password`/`pool_*` | PostgreSQL connection and pool sizing. |
@@ -274,6 +284,8 @@ media {
   is new or its revision changed (or on a `recrawl_after` forced refresh). So a
   changed media policy takes effect for a page on its next content crawl; to pull
   in re-uploaded images on otherwise-unchanged pages, rely on `recrawl_after`.
+  A page whose image failed for now (server error, timeout) is crawled again on the
+  next run; its stored `revid` stays empty until then.
 - Files are saved at `<download_dir>/<sha1[:2]>/<sha1><ext>` and **deduplicated**
   by sha1: a file shared across many pages is downloaded only once. Downloads go
   through the same rate limiter as everything else.
@@ -339,10 +351,16 @@ as unlicensed; a per-record human override is available (see below).
    sidecar) — never hotlinked; the local path is stored in `icons.local_path`.
    An icon is one *rendition*, identified by `(source, uri)` (last-write-wins);
    `sha1`/`etag` are stored attributes, not merge keys (no cross-source dedup).
-6. **Recrawl.** None by default. A stored icon is re-fetched only once it's older
-   than `icons.recrawl_after` (0 = never), or when run with `--force-recrawl`. A
-   conditional GET (`If-None-Match` on the stored `etag`) skips re-downloading
-   unchanged bytes (304 Not Modified).
+6. **Later runs** make three separate decisions about an icon we already have:
+   - *Licence*: checked every run, so a changed gate, policy, override or upstream
+     licence applies at once.
+   - *Image*: fetched again once it's older than `icons.recrawl_after` (0 = never),
+     with `--force-recrawl`, or when the file is missing. `If-None-Match` skips
+     unchanged bytes. If fetching fails, the image we have stays. An icon without
+     one is quarantined: `image_unavailable` is tried again next run,
+     `image_unusable` (gone, refused, too large) only when due or forced.
+   - *Saint link*: approved icons without one are looked up again, up to 200 names
+     a run.
 7. When a new icon is approved, the pipeline **fans out** a one-off
    `new_icon_added` event to **every** linked saint that already has followers.
 
@@ -526,9 +544,13 @@ the quick answer to "what do we actually have, and where are the gaps."
 | [`mediawiki.py`](mediawiki.py) | Async MediaWiki API client (category enumeration, content fetch). |
 | [`ratelimit.py`](ratelimit.py) | Token-bucket + concurrency limiter. |
 | [`licenses.py`](licenses.py) | Maps OrthodoxWiki license templates to normalized license info. |
-| [`storage.py`](storage.py) | Backend-agnostic storage interface + factory. |
-| [`storage_postgres.py`](storage_postgres.py) | PostgreSQL backend (asyncpg). |
-| [`storage_sqlite.py`](storage_sqlite.py) | SQLite backend (aiosqlite). |
+| [`http_client.py`](http_client.py) | Every outbound request: rate limit, retries, one error type. |
+| [`storage.py`](storage.py) | All queries, written once for both databases. |
+| [`db_driver.py`](db_driver.py) | What a database driver must provide. |
+| [`storage_postgres.py`](storage_postgres.py) | PostgreSQL driver (asyncpg). |
+| [`storage_sqlite.py`](storage_sqlite.py) | SQLite driver (aiosqlite) and its migrations. |
+| [`saint_ledger.py`](saint_ledger.py) | Saint claims, operator corrections, and the served saint columns. |
+| [`content_store.py`](content_store.py) | Downloaded files on disk, named by their hash, with credit sidecars. |
 | [`scraper.py`](scraper.py) | Discovery + crawl orchestration (wiki). |
 | [`license_gate.py`](license_gate.py) | Per-record, fail-closed license verification gate. |
 | [`icon_sources.py`](icon_sources.py) | Met / Wikimedia / ICONSAINT source adapters. |
