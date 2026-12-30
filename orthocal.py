@@ -3,13 +3,15 @@
 Design, and the live-API measurements behind every decision here, are in
 ``docs/orthocal-calendar-prd.md``. The short version:
 
-* Only the per-day ``saints[]`` array is ingested. It is genuinely cyclical
-  (908 distinct strings in 2024; exactly 2 moved between 2024 and 2025, both
-  liturgical rubrics). ``feasts[]``/``titles[]`` are Paschal-cycle and are not.
+* The per-day ``saints[]`` array is genuinely cyclical (908 distinct strings in
+  2024; exactly 2 moved between 2024 and 2025, both liturgical rubrics).
+* The greatest saints (Nicholas, George, Peter and Paul) are only in ``feasts[]``,
+  mixed with days that move with Pascha. The ones on the same date in two years
+  are taken. ``titles[]`` is Paschal-cycle and is not.
 * Gregorian only — ``/api/julian/`` returns the same commemorations shifted 13
   days onto civil dates, carrying no new MM-DD information.
 * The month endpoint returns a whole month in one response and omits
-  ``stories``, so a year costs 12 requests per tradition, not 366.
+  ``stories``, so a tradition costs 24 requests, not 732.
 * Entries are bare strings with **no identifier**. Automated QID resolution was
   measured and rejected (see the PRD): the commemoration string itself is the
   identity, verbatim. ``dedupe`` later joins it to the saint it names.
@@ -19,7 +21,7 @@ from __future__ import annotations
 
 import logging
 import re
-from typing import Dict, Set
+from typing import Dict, Set, Tuple
 
 log = logging.getLogger("ortho_scraper.orthocal")
 
@@ -58,6 +60,7 @@ _RUBRIC_RE = re.compile(
     # begin/beginning family is rubric; no saint's name starts with it.
     r"|begin(?:ning)?\b"
     r"|(?:fore|after)feast\b"
+    r"|eve\s+of\b|church\s+new\s+year\b"
     r"|leavetaking\b"
     r"|apodosis\b)")
 
@@ -115,26 +118,32 @@ def is_leap_year(year: int) -> bool:
 async def fetch_tradition_year(http, year: int, tradition: str) -> Dict[str, Set[str]]:
     """{commemoration string -> {MM-DD, ...}} for one tradition, one year.
 
-    12 requests (one per month). A month that fails after its retries is logged
-    and skipped — one bad month must not sink the run, per the project's HTTP
-    error policy — so the caller should treat a short result as partial.
+    24 requests: each month of ``year``, and of the next year to tell which feasts
+    are fixed. A month that fails after its retries is logged and skipped — one bad
+    month must not sink the run, per the project's HTTP error policy — so the caller
+    should treat a short result as partial.
     """
-    out: Dict[str, Set[str]] = {}
-    for month in range(1, 13):
-        url = f"{API_BASE}/{tradition}/gregorian/{year}/{month}/"
+    async def fetch(y: int, month: int) -> list:
+        """[(MM-DD, day)], empty if the request failed."""
         try:
-            days = await http.get_json(url)
+            days = await http.get_json(f"{API_BASE}/{tradition}/gregorian/{y}/{month}/")
         except Exception as exc:  # noqa: BLE001 - one bad month must not sink the run
             log.warning("[calendar] %s %d-%02d fetch failed, skipping: %s",
-                        tradition, year, month, exc)
-            continue
-        for day in days or []:
-            md = f"{int(day['month']):02d}-{int(day['day']):02d}"
-            for name in day.get("saints") or []:
-                name = (name or "").strip()
-                if not name or is_rubric(name):
-                    continue
-                out.setdefault(name, set()).add(md)
+                        tradition, y, month, exc)
+            return []
+        return [(f"{int(d['month']):02d}-{int(d['day']):02d}", d) for d in days or []]
+
+    def named(days: list, key: str) -> Set[Tuple[str, str]]:
+        return {(name.strip(), md) for md, day in days for name in day.get(key) or []
+                if name and name.strip() and not is_rubric(name)}
+
+    out: Dict[str, Set[str]] = {}
+    for month in range(1, 13):
+        days = await fetch(year, month)
+        # A feast on the same date in both years doesn't move with Pascha or the weekday.
+        fixed = named(days, "feasts") & named(await fetch(year + 1, month), "feasts")
+        for name, md in named(days, "saints") | fixed:
+            out.setdefault(name, set()).add(md)
         log.debug("[calendar] %s %d-%02d: %d commemoration(s) so far",
                   tradition, year, month, len(out))
     return out
@@ -151,6 +160,8 @@ def _demo() -> None:
     assert is_rubric("Begin Nativity Fast")
     assert is_rubric("Begin Dormition Fast")
     assert is_rubric("Forefeast of Nativity")
+    assert is_rubric("Eve of Nativity") and is_rubric("Church New Year")
+    assert not is_rubric("Eve, the First Woman")
     assert not is_rubric("Synaxis of Archangel Gabriel")
     assert not is_rubric("Trans. Rel. Boris and Gleb")
     # A relic translation is a real (second) commemoration, never a rubric.

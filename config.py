@@ -370,7 +370,7 @@ class OrthocalConfig:
     # Above saints.wikipedia_weight (100) so the liturgical date sorts first in
     # the multi-valued feast_day array; far below CURATED_WEIGHT.
     weight: int = 150
-    # 12 requests per tradition per year — light, but stay polite to a small
+    # 24 requests per tradition — light, but stay polite to a small
     # volunteer service.
     rate_limit: "RateLimitConfig" = field(default_factory=lambda: RateLimitConfig(
         requests_per_second=1.0, burst=2, max_concurrency=1))

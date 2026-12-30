@@ -16,6 +16,7 @@ from types import SimpleNamespace
 
 from config import (Corrections, DatabaseConfig, HttpConfig, LicensePolicy, SaintsConfig,
                     select_policy)
+from http_client import HttpError
 from icon_pipeline import IconPipeline, IconRunStats
 from icon_sources import RawRecord
 from saint_sources import (_parse_month_day, build_name_index,
@@ -535,6 +536,39 @@ def test_corrections_config():
         raise AssertionError("corrections in the config must be refused")
 
 
+async def test_calendar_feasts():
+    """The greatest saints are only under `feasts`, next to days that move with Pascha."""
+    from orthocal import fetch_tradition_year
+    nicholas = "St Nicholas the Wonderworker, Abp. of Myra in Lycia"
+
+    class Http:
+        def __init__(self, down=()):
+            self.down = down
+
+        async def get_json(self, url):
+            year, month = map(int, url.rstrip("/").split("/")[-2:])
+            if (year, month) in self.down:
+                raise HttpError("down")
+
+            def day(d, saints=(), feasts=()):
+                return {"year": year, "month": month, "day": d,
+                        "saints": list(saints), "feasts": list(feasts) or None}
+            if month == 12:
+                return [day(6, [nicholas, "Theophilus"], [nicholas]),
+                        day(21 if year == 2024 else 20, feasts=["Saturday before Nativity"]),
+                        day(24, feasts=["Forefeast of Nativity"]), day(25, feasts=["Nativity of Christ"])]
+            return [day(29, ["John Cassian"])] if (year, month) == (2024, 2) else []
+
+    days = await fetch_tradition_year(Http(), 2024, "slavic")
+    assert days == {nicholas: {"12-06"}, "Theophilus": {"12-06"}, "Nativity of Christ": {"12-25"},
+                    "John Cassian": {"02-29"}}, days
+    # Without the second year nobody can tell what moves: no feasts, but still the saints.
+    days = await fetch_tradition_year(Http(down=[(2025, 12)]), 2024, "slavic")
+    assert days == {nicholas: {"12-06"}, "Theophilus": {"12-06"}, "John Cassian": {"02-29"}}, days
+    days = await fetch_tradition_year(Http(down=[(2024, 12)]), 2024, "slavic")
+    assert days == {"John Cassian": {"02-29"}}, days
+
+
 async def _saint(db, sid):
     async with db.driver._conn.execute("SELECT * FROM saints WHERE id = ?", (sid,)) as cur:
         return await cur.fetchone()
@@ -547,6 +581,7 @@ if __name__ == "__main__":
     test_feast_day_parse()
     test_guess_saint_name()
     test_corrections_config()
+    asyncio.run(test_calendar_feasts())
     asyncio.run(test_storage())
     asyncio.run(test_coverage())
     asyncio.run(test_multi_valued_storage())

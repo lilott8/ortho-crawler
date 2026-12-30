@@ -2474,3 +2474,14 @@
 {"key": "saint:Q99941", "auto": true, "name": "Galeata", "status": "rejected"}
 {"key": "owiki:Isaac the Syrian", "qid": "none", "note": "Isaac of Spoleto (April 12), not Isaac of Nineveh."}
 {"key": "owiki:Isaac of Syria", "qid": "Q462966", "note": "Isaac of Nineveh (January 28)."}
+{"key": "pair:6100c8e7a92f", "status": "same", "pair": ["Holy Apostle John the Theologian", "Q44015"], "note": "Wikipedia sends this name to John of Patmos; the Church means the Apostle."}
+{"key": "pair:9e5bff8ccb21", "status": "same", "pair": ["Great Prince Vladimir, Equal-to-the-Apostles, Enlightener of the Lands of Rus", "Q14974"], "note": "Great feast; the name alone doesn't say which one."}
+{"key": "pair:717ec100d56a", "status": "same", "pair": ["Greatmartyr Demetrius", "Q310633"], "note": "Great feast; the name alone doesn't say which one."}
+{"key": "pair:55b9a5afd10f", "status": "same", "pair": ["Greatmartyr and Healer Panteleimon", "Q378656"], "note": "Great feast; the name alone doesn't say which one."}
+{"key": "pair:318ebaa50faf", "status": "same", "pair": ["Holy Apostle James, Brother of St John", "Q43999"], "note": "Great feast; the name alone doesn't say which one."}
+{"key": "pair:28107164a619", "status": "same", "pair": ["Holy Apostle and Evangelist Luke", "Q128538"], "note": "Great feast; the name alone doesn't say which one."}
+{"key": "pair:2e18c10c7b53", "status": "same", "pair": ["Holy Apostle and Evangelist Mark", "Q31966"], "note": "Great feast; the name alone doesn't say which one."}
+{"key": "pair:1b0df5dd0bd9", "status": "same", "pair": ["Holy Apostle and Evangelist Matthew", "Q43600"], "note": "Great feast; the name alone doesn't say which one."}
+{"key": "pair:a2318008271b", "status": "same", "pair": ["Holy Greatmartyr, Victorybearer and Wonderworker George", "Q48438"], "note": "Great feast; the name alone doesn't say which one."}
+{"key": "pair:d8238635992a", "status": "same", "pair": ["Ven. Godbearing Anthony the Great", "Q170547"], "note": "Great feast; the name alone doesn't say which one."}
+{"key": "pair:e08777eb576b", "status": "same", "pair": ["Ven. Job of Pochaev", "Q1305306"], "note": "Great feast; the name alone doesn't say which one."}

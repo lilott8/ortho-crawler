@@ -479,7 +479,9 @@ have at all**, which is what makes a "who is commemorated today" view possible.
 
 One leap year is the entire calendar: the data is cyclical (of 908 slavic
 commemorations, exactly 2 differed between 2024 and 2025, and both were
-liturgical rubrics). A run is **24 requests** — twelve whole-month calls per
+liturgical rubrics). The greatest saints are listed apart, among feasts that move with
+Pascha, so the next year is read too and only feasts on the same date in both are kept.
+A run is **48 requests** — twenty-four whole-month calls per
 tradition — and takes about 25 seconds.
 
 Two design points worth knowing, because they're unusual for this codebase:

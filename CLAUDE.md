@@ -163,7 +163,9 @@ per-field reducer materializes the winners into `saints.*`. Modules:
 **The calendar is a third saint source, and the odd one out** (`orthocal.py` +
 `main.run_calendar`, `docs/orthocal-calendar-prd.md`). orthocal.info's per-day
 `saints[]` is the fixed Menaion — cyclical, so one **leap** year (Feb 29 has a
-commemoration) is the whole calendar at 24 requests (12 months × 2 traditions,
+commemoration) is the whole calendar. The greatest saints (Nicholas, George) are only in
+`feasts[]`, mixed with days that move with Pascha: the ones on the same date in the next
+year too are taken. 48 requests (12 months × 2 years × 2 traditions,
 `slavic`+`greek`, each its own `sources` row so tradition stays recoverable per
 claim). Unlike every other saint path it is **not QID-anchored**: entries are
 bare strings, automated QID resolution was measured and rejected (wbsearchentities

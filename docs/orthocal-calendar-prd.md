@@ -72,7 +72,7 @@ is safe, a wrong match isn't.
 
 | Concern | Resolution |
 |---|---|
-| **Scope** | `saints[]` only, gregorian only, `year` pinned to a leap year. `feasts[]`, `titles[]`, `readings`, `stories` are not ingested. |
+| **Scope** | `saints[]`, plus the `feasts[]` with the same date in two years (since 2026-12-30: the greatest saints are only there); gregorian only, `year` pinned to a leap year. `titles[]`, `readings`, `stories` are not ingested. |
 | **Traditions** | Union of `slavic` + `greek`, ingested as **two separate sources** (`orthocal_slavic`, `orthocal_greek`). Tradition stays recoverable per-claim via `saint_claims.source_id` — no new column. The materialized `saints.feast_day` array is tradition-blind, which is what name-day *search* wants. |
 | **Identity** | Verbatim: `canonical_name` = the orthocal string, unmodified. No QID resolution, no fuzzy auto-merge. `qid` stays NULL for orthocal-only saints. The verbatim string is the `UNIQUE` identity key, so a later change to the cleaner can never orphan rows. |
 | **Merges** | Strict normalized-equality matching runs **only to generate a worklist** for `review` (~26 items). Never auto-merges. |
@@ -107,7 +107,7 @@ startup error.
 
 1. **Register** the two sources (`upsert_source`).
 2. **Fetch** `/api/{tradition}/gregorian/{year}/{month}/` for 12 months × each
-   configured tradition — 24 requests, ~1 MB, through the shared rate limiter.
+   configured tradition — 48 requests, ~2 MB, through the shared rate limiter.
 3. **Collect** `{commemoration_string: {MM-DD, …}}` per tradition, skipping
    denylisted rubrics.
 4. **Upsert** each string as a saint (verbatim `canonical_name`).
