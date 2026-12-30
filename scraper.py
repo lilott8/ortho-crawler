@@ -3,17 +3,17 @@
 from __future__ import annotations
 
 import asyncio
-import hashlib
 import logging
 import os
 import time
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
-from typing import Dict, List, Optional, Set
+from typing import Dict, List, Optional, Set, Tuple
 from urllib.parse import quote
 
 from config import Config
-from content_store import content_path, write_bytes, write_sidecar
+from content_store import ContentStore, TooLarge
+from http_client import HttpError
 from storage import Storage, MediaRecord
 from licenses import detect_licenses, redistribution_level, best_license_name
 from mediawiki import BATCH_SIZE, MediaWikiClient
@@ -81,6 +81,8 @@ class Scraper:
         self._cfg = config
         self._client = client
         self._db = db
+        media = config.scraper.media
+        self._store = ContentStore(media.download_dir, media.max_file_size)
         self._stats = RunStats()
         self._progress = {"done": 0, "total": 0}
 
@@ -282,8 +284,9 @@ class Scraper:
         contents = await self._client.fetch_pages(pageids)
 
         media_by_page: Dict[int, List[str]] = {}
+        incomplete: Set[int] = set()
         if self._cfg.scraper.media.enabled:
-            media_by_page = await self._collect_media(contents, discovered)
+            media_by_page, incomplete = await self._collect_media(contents, discovered)
 
         contributors_by_page: Dict[int, List[str]] = {}
         if self._cfg.scraper.attribution.fetch_contributors:
@@ -294,6 +297,10 @@ class Scraper:
             page.contributors = contributors_by_page.get(page.pageid, [])
             page.attribution = self._build_attribution(page)
             media_paths = media_by_page.get(page.pageid, [])
+            if page.pageid in incomplete:
+                # Unchanged pages are skipped by revid; without one, this page is
+                # fetched again next run and gets the image it is missing.
+                page.revid = None
             await self._db.store_page(page, page.categories, media_paths)
 
             chars = len(page.content) if page.content else 0
@@ -331,10 +338,12 @@ class Scraper:
             f'and {a.additional_license}.'
         )
 
-    async def _collect_media(self, contents: List, discovered: Dict[int, dict]) -> Dict[int, List[str]]:
+    async def _collect_media(self, contents: List, discovered: Dict[int, dict]
+                             ) -> Tuple[Dict[int, List[str]], Set[int]]:
         """Download the policy-allowed media for crawled pages.
 
-        Returns {pageid: [local file paths]}. Each page's allowed media classes
+        Returns {pageid: [local file paths]} and the pageids missing a file that
+        could not be fetched for now. Each page's allowed media classes
         come from the media policy of the configured categories it was found
         under. Files are downloaded once (content-addressed by sha1); a file
         shared across pages resolves to the same path for each.
@@ -350,13 +359,13 @@ class Scraper:
             if classes:
                 wanted[page.pageid] = classes
         if not wanted:
-            return {}
+            return {}, set()
 
         # One images query for the whole batch, then resolve lightweight metadata.
         images_map = await self._client.fetch_page_images(list(wanted.keys()))
         all_titles = {t for titles in images_map.values() for t in titles}
         if not all_titles:
-            return {}
+            return {}, set()
         info = await self._client.fetch_imageinfo(sorted(all_titles))
 
         # Only the files that pass the per-page class filter are worth the heavy
@@ -374,6 +383,7 @@ class Scraper:
                     info[title].description_wikitext = wikitext
 
         result: Dict[int, List[str]] = {}
+        incomplete: Set[int] = set()
         for pageid, classes in wanted.items():
             paths: List[str] = []
             for title in images_map.get(pageid, []):
@@ -382,20 +392,23 @@ class Scraper:
                     continue
                 if "all" not in classes and meta.media_class not in classes:
                     continue
-                local_path = await self._download_media(meta)
+                try:
+                    local_path = await self._download_media(meta)
+                except HttpError as exc:   # one bad file shouldn't kill the run
+                    log.warning("Failed to download %r: %s", meta.title, exc)
+                    self._stats.media_failed += 1
+                    if exc.transient:
+                        incomplete.add(pageid)
+                    continue
                 if local_path:
                     paths.append(local_path)
             if paths:
                 result[pageid] = paths
-        return result
+        return result, incomplete
 
     async def _download_media(self, meta) -> Optional[str]:
-        """Download a file to content-addressed storage; return its local path.
-
-        Returns None if the file exceeds max_file_size, lacks a URL, or the
-        download fails. Files are deduplicated by sha1, so a file shared across
-        pages is fetched at most once.
-        """
+        """Get a file into the content store; return its local path, or None if it
+        exceeds max_file_size or lacks a URL. Bytes we already have aren't fetched."""
         media_cfg = self._cfg.scraper.media
         max_size = media_cfg.max_file_size
         if not meta.url:
@@ -407,44 +420,43 @@ class Scraper:
             self._stats.media_skipped += 1
             return None
 
-        dest = self._media_path(meta)
-        if os.path.exists(dest):
-            # Already have these exact bytes; just refresh the record/sidecar.
-            self._stats.media_deduped += 1
-            await self._record_media(dest, meta)
-            return dest
-
-        try:
-            data = await self._client.download_file(meta.url)
-        except Exception as exc:  # noqa: BLE001 - one bad file shouldn't kill the run
-            log.warning("Failed to download %r: %s", meta.title, exc)
-            self._stats.media_failed += 1
-            return None
-
-        await asyncio.to_thread(write_bytes, dest, data)
-        await self._record_media(dest, meta)
-        self._stats.media_downloaded += 1
-        log.debug("Downloaded %r -> %s (%s)", meta.title, dest, _fmt_bytes(len(data)))
-        return dest
-
-    async def _record_media(self, dest: str, meta) -> None:
-        """Persist a media file's DB row (with redistribution level) + JSON sidecar."""
         licenses = detect_licenses(meta.description_wikitext or "")
         level = redistribution_level(licenses)
-        license_name = best_license_name(licenses)
+        sidecar = self._media_sidecar(meta, licenses, level)
+
+        sha1 = meta.sha1
+        path = await self._store.find(sha1) if sha1 else None
+        if path:
+            self._stats.media_deduped += 1
+            await self._store.describe(path, sidecar)
+        else:
+            data = await self._client.download_file(meta.url)
+            ext = os.path.splitext(meta.title)[1].lower()
+            try:
+                stored = await self._store.put(data, ext, sidecar)
+            except TooLarge as exc:
+                log.debug("Skipping oversize media %r (%s)", meta.title, exc)
+                self._stats.media_skipped += 1
+                return None
+            path, sha1 = stored.path, stored.sha1
+            self._stats.media_downloaded += 1
+            log.debug("Downloaded %r -> %s (%s)", meta.title, path, _fmt_bytes(len(data)))
 
         await self._db.store_media(MediaRecord(
-            media_id=self._media_id(meta),
+            media_id=sha1,
             title=meta.title,
-            local_path=dest,
+            local_path=path,
             mime=meta.mime,
             source_url=meta.url,
-            license_name=license_name,
+            license_name=best_license_name(licenses),
             redistribution=level,
         ))
+        return path
 
+    def _media_sidecar(self, meta, licenses: List[dict], level: str) -> dict:
+        """The credit and license facts kept beside a media file."""
         a = self._cfg.scraper.attribution
-        record = {
+        return {
             "title": meta.title,
             "source_url": meta.url,
             "description_page": meta.descriptionurl,
@@ -461,14 +473,3 @@ class Scraper:
             "license_note": a.image_license_note,
             "description_wikitext": meta.description_wikitext,
         }
-        await asyncio.to_thread(write_sidecar, dest + ".json", record)
-
-    def _media_id(self, meta) -> str:
-        """Content identity: the file's sha1, or a url hash when sha1 is absent."""
-        return meta.sha1 or hashlib.sha1(meta.url.encode()).hexdigest()
-
-    def _media_path(self, meta) -> str:
-        """Content-addressed path: <download_dir>/<media_id[:2]>/<media_id><ext>."""
-        mid = self._media_id(meta)
-        ext = os.path.splitext(meta.title)[1].lower()
-        return content_path(self._cfg.scraper.media.download_dir, mid, ext)

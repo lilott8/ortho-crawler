@@ -1,35 +1,78 @@
-"""Shared content-addressed storage helpers.
+"""Downloaded files on disk, named by the hash of their bytes.
 
-Files live at ``<download_dir>/<content_id[:2]>/<content_id><ext>`` so identical
-bytes always land at one path (free dedupe), regardless of how many DB rows
-reference them. Used by both the wiki media downloader (``scraper.py``) and the
-icon pipeline (``icon_pipeline.py``). All functions here are blocking — call
-them via ``asyncio.to_thread`` from async code, never directly.
+Files live at ``<root>/<sha1[:2]>/<sha1><ext>``, each with a ``.json`` sidecar
+holding its credit and license. Identical bytes are one file, whatever they were
+called; a file that is there is complete.
 """
 
 from __future__ import annotations
 
+import asyncio
+import hashlib
 import json
 import os
+import uuid
+from dataclasses import dataclass
+from typing import Optional
 
 
-def content_path(download_dir: str, content_id: str, ext: str) -> str:
-    return os.path.join(download_dir, content_id[:2], content_id + ext)
+class TooLarge(Exception):
+    """The bytes exceed the store's size limit; nothing was written."""
 
 
-def read_bytes(path: str) -> bytes:
-    with open(path, "rb") as fh:
-        return fh.read()
+@dataclass
+class Stored:
+    path: str
+    sha1: str
+    new: bool                   # False: these bytes were already here
 
 
-def write_bytes(path: str, data: bytes) -> None:
+class ContentStore:
+    def __init__(self, root: str, max_size: int = 0):
+        self._root = root
+        self._max_size = max_size                # 0 = no limit
+
+    async def find(self, sha1: str) -> Optional[str]:
+        """Path of the file with this hash, if we have it."""
+        return await asyncio.to_thread(self._find, sha1)
+
+    async def put(self, data: bytes, ext: str, sidecar: dict) -> Stored:
+        """Store the bytes (once) and their sidecar (always the latest)."""
+        return await asyncio.to_thread(self._put, data, ext, sidecar)
+
+    async def describe(self, path: str, sidecar: dict) -> None:
+        """Replace the sidecar of a stored file."""
+        await asyncio.to_thread(_write_sidecar, path, sidecar)
+
+    def _find(self, sha1: str) -> Optional[str]:
+        shard = os.path.join(self._root, sha1[:2])
+        if not os.path.isdir(shard):
+            return None
+        names = sorted(n for n in os.listdir(shard)
+                       if n.startswith(sha1) and not n.endswith((".json", ".tmp")))
+        return os.path.join(shard, names[0]) if names else None
+
+    def _put(self, data: bytes, ext: str, sidecar: dict) -> Stored:
+        if self._max_size and len(data) > self._max_size:
+            raise TooLarge(f"{len(data)} bytes")
+        sha1 = hashlib.sha1(data).hexdigest()
+        path = self._find(sha1)
+        new = path is None
+        if new:
+            path = os.path.join(self._root, sha1[:2], sha1 + ext)
+            _write(path, data)
+        _write_sidecar(path, sidecar)
+        return Stored(path, sha1, new)
+
+
+def _write_sidecar(path: str, sidecar: dict) -> None:
+    _write(path + ".json", json.dumps(sidecar, indent=2, ensure_ascii=False).encode("utf-8"))
+
+
+def _write(path: str, data: bytes) -> None:
+    """All or nothing: an interrupted write leaves only a ``.tmp`` file."""
     os.makedirs(os.path.dirname(path), exist_ok=True)
-    with open(path, "wb") as fh:
+    tmp = f"{path}.{uuid.uuid4().hex}.tmp"
+    with open(tmp, "wb") as fh:
         fh.write(data)
-
-
-def write_sidecar(path: str, payload: dict) -> None:
-    """Write a pretty-printed JSON sidecar, unless one already exists."""
-    if os.path.exists(path):
-        return
-    write_bytes(path, json.dumps(payload, indent=2, ensure_ascii=False).encode("utf-8"))
+    os.replace(tmp, path)

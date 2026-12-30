@@ -23,18 +23,18 @@ All HTTP goes through :class:`~http_client.Http`.
 from __future__ import annotations
 
 import asyncio
-import hashlib
 import logging
 import os
 import time
 from collections import Counter
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Dict, Optional
 from urllib.parse import urlparse
 
 from config import Config, select_policy
-from content_store import content_path, read_bytes, write_bytes, write_sidecar
+from content_store import ContentStore, TooLarge
 from http_client import Http, HttpError
 from icon_sources import RawRecord, build_adapters
 from license_gate import APPROVED, GateResult, LicenseGate, QUARANTINED, REJECTED, Source
@@ -72,6 +72,7 @@ class IconPipeline:
         self._policies = config.license_policies
         self._db = db
         self._gate = LicenseGate()
+        self._store = ContentStore(self._cfg.download_dir, self._cfg.max_file_size)
         self._http = http
         self._source_http = source_http
         self._saint_cache: Dict[str, int] = {}
@@ -289,7 +290,7 @@ class IconPipeline:
         prior = prior or {}
         try:
             if record.local_source_path:
-                data = await asyncio.to_thread(read_bytes, record.local_source_path)
+                data = await asyncio.to_thread(Path(record.local_source_path).read_bytes)
                 ext = os.path.splitext(record.local_source_path)[1].lower()
                 etag = None
             elif record.image_url:
@@ -307,35 +308,17 @@ class IconPipeline:
             self._stats.image_failed += 1
             return None
 
-        max_size = self._cfg.max_file_size
-        if max_size and len(data) > max_size:
-            log.debug("Skipping oversize icon image %r (%d bytes).", record.title, len(data))
+        try:
+            stored = await self._store.put(data, ext, _sidecar(record, result))
+        except TooLarge as exc:
+            log.debug("Skipping oversize icon image %r (%s).", record.title, exc)
             self._stats.image_skipped += 1
             return None
-
-        sha1 = hashlib.sha1(data).hexdigest()
-        dest = content_path(self._cfg.download_dir, sha1, ext)
-        if os.path.exists(dest):
-            self._stats.image_deduped += 1
-        else:
-            await asyncio.to_thread(write_bytes, dest, data)
+        if stored.new:
             self._stats.image_downloaded += 1
-        await self._write_sidecar(dest, record, result)
-        return dest, sha1, etag
-
-    async def _write_sidecar(self, dest: str, record: RawRecord, result: GateResult) -> None:
-        payload = {
-            "title": record.title,
-            "source": record.source,
-            "source_record_id": record.source_record_id,
-            "saint": record.saint_name,
-            "license": result.license,
-            "attribution": result.attribution,
-            "crawl_status": result.status,
-            "image_origin": record.image_url or record.local_source_path,
-            "captured_at": datetime.now(timezone.utc).isoformat(),
-        }
-        await asyncio.to_thread(write_sidecar, dest + ".json", payload)
+        else:
+            self._stats.image_deduped += 1
+        return stored.path, stored.sha1, etag
 
     def _log_summary(self) -> None:
         s = self._stats
@@ -353,6 +336,21 @@ class IconPipeline:
                  s.image_downloaded, s.image_deduped, s.image_skipped, s.image_failed)
         log.info("  Events    : %d new_icon_added written", s.events)
         log.info("=" * 64)
+
+
+def _sidecar(record: RawRecord, result: GateResult) -> dict:
+    """The credit and license facts kept beside an icon's image."""
+    return {
+        "title": record.title,
+        "source": record.source,
+        "source_record_id": record.source_record_id,
+        "saint": record.saint_name,
+        "license": result.license,
+        "attribution": result.attribution,
+        "crawl_status": result.status,
+        "image_origin": record.image_url or record.local_source_path,
+        "captured_at": datetime.now(timezone.utc).isoformat(),
+    }
 
 
 def _describe_query(s) -> str:
