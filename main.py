@@ -608,7 +608,8 @@ _INGEST_FUNCS = {"wiki": run_wiki, "icons": run_icons, "saints": run_saints,
 # 'calendar' sits after 'saints' so its merge-candidate matching sees the full
 # roster, and before 'notify' so the new feast days reach sync_recurring_events
 # in the same pass.
-_ALL_SEQUENCE = ["wiki", "icons", "saints", "calendar", "notify"]
+# Icons link only to saints that already exist, so saints come first.
+_ALL_SEQUENCE = ["wiki", "saints", "calendar", "icons", "notify"]
 
 
 async def run_once(config, modes: list) -> None:
@@ -748,7 +749,7 @@ def _build_parser() -> argparse.ArgumentParser:
                         "needs-review pile.")
 
     all_p = sub.add_parser("all", parents=[loopable, decisions],
-                           help="Run wiki, icons, saints, calendar, then notify in "
+                           help="Run wiki, saints, calendar, icons, then notify in "
                                 "sequence (enrich is already covered by saints).")
     all_p.add_argument("--force-recrawl", action="store_true",
                        help="Icons: ignore icons.recrawl_after and re-fetch every "

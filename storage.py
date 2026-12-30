@@ -61,12 +61,20 @@ class IconRow:
     description: Optional[str] = None
     quarantine_reason: Optional[str] = None
     local_path: Optional[str] = None  # content-addressed file on disk
+    last_crawled: Optional[datetime] = None  # when the image was last settled; None = still owed
+
+
+@dataclass
+class StoredIcon:
+    icon_id: int
+    row: IconRow
+    linked: bool                     # has at least one saint
 
 
 @dataclass
 class IconStoreResult:
     icon_id: int
-    newly_approved: bool             # reached 'approved' for the first time
+    newly_approved: bool             # became servable; a mere re-check doesn't count
 
 
 # Android export thresholds (docs/cli-export-prd.md).
@@ -263,8 +271,9 @@ class Storage:
     async def store_icon(self, row: IconRow) -> IconStoreResult:
         """Upsert an icon (idempotent by ``(source_id, uri)``, last-write-wins).
 
-        Stamps ``last_crawled`` to now. Returns the row id and whether it reached
-        'approved' for the first time (drives new_icon_added events).
+        Returns the row id and whether it became approved (drives new_icon_added
+        events). ``pending_license_check`` means approved before, awaiting a
+        re-check, so coming back from it isn't news.
         """
         async with self.driver.transaction() as q:
             prior = await q.fetchval(
@@ -276,7 +285,7 @@ class Storage:
                                    title, description, license, attribution,
                                    crawl_status, quarantine_reason, local_path,
                                    last_crawled, created_at, updated_at)
-                VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $13, $13)
+                VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $14)
                 ON CONFLICT (source_id, uri) DO UPDATE SET
                     source_record_id  = EXCLUDED.source_record_id,
                     sha1              = EXCLUDED.sha1,
@@ -294,22 +303,26 @@ class Storage:
                 """,
                 row.source_id, row.uri, row.source_record_id, row.sha1, row.etag,
                 row.title, row.description, row.license, row.attribution,
-                row.crawl_status, row.quarantine_reason, row.local_path, _now())
+                row.crawl_status, row.quarantine_reason, row.local_path,
+                row.last_crawled, _now())
         return IconStoreResult(
             icon_id=icon_id,
-            newly_approved=row.crawl_status == "approved" and prior != "approved")
+            newly_approved=(row.crawl_status == "approved"
+                            and prior not in ("approved", "pending_license_check")))
 
-    async def get_icon_recrawl_state(self, source_id: int, uri: str) -> Optional[dict]:
-        """Recrawl state for an icon, or None if not yet stored.
-
-        Shape: {last_crawled (datetime|None), etag, sha1, local_path}.
-        """
+    async def get_icon(self, source_id: int, uri: str) -> Optional[StoredIcon]:
+        """The icon stored under this identity, or None."""
         row = await self.driver.fetchrow(
-            """SELECT last_crawled, etag, sha1, local_path FROM icons
-               WHERE source_id = $1 AND uri = $2""", source_id, uri)
-        if row:
-            row["last_crawled"] = parse_ts(row["last_crawled"])
-        return row
+            """SELECT id, source_id, uri, title, crawl_status, license, attribution,
+                      source_record_id, sha1, etag, description, quarantine_reason,
+                      local_path, last_crawled,
+                      (SELECT COUNT(*) FROM icon_saints s WHERE s.icon_id = icons.id) AS links
+               FROM icons WHERE source_id = $1 AND uri = $2""", source_id, uri)
+        if row is None:
+            return None
+        icon_id, links = row.pop("id"), row.pop("links")
+        row["last_crawled"] = parse_ts(row["last_crawled"])
+        return StoredIcon(icon_id, IconRow(**row), links > 0)
 
     async def link_icon_saint(self, icon_id: int, saint_id: int) -> None:
         """Link an icon to a saint (idempotent). Many-to-many; an icon may have

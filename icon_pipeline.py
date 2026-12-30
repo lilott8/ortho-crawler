@@ -9,11 +9,12 @@ records are still stored for audit but carry no servable image.
 
 Flow per source:
     upsert source row → (re-flag approvals if base_license changed) →
-    for each record:
-        manual override?  →  else license gate
-        resolve/attach saint
-        if approved: materialize image (content-addressed) + sidecar
-        store icon (idempotent by source + source_record_id)
+    for each record, three separate decisions:
+        license: every run (manual override, else policy, else gate)
+        image:   fetched only if approved and missing, expired, or forced
+        saint:   linked when the icon is new; icons without a link are retried
+                 at the end of the run
+        store the icon if anything changed (idempotent by source + uri)
         if newly approved AND the saint already has followers:
             write a one-off new_icon_added event (picked up by the notify job)
 
@@ -25,12 +26,13 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+import random
 import time
 from collections import Counter
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Dict, Optional
+from typing import Dict, List, Optional
 from urllib.parse import urlparse
 
 from config import Config, select_policy
@@ -39,16 +41,24 @@ from http_client import Http, HttpError
 from icon_sources import RawRecord, build_adapters
 from license_gate import APPROVED, GateResult, LicenseGate, QUARANTINED, REJECTED, Source
 from saint_sources import resolve_qid
-from storage import IconRow, Storage
+from storage import IconRow, Storage, StoredIcon
 
 log = logging.getLogger("ortho_scraper.icon_pipeline")
+
+# Why an approved icon has no image, and so isn't served.
+IMAGE_UNAVAILABLE = "image_unavailable"    # failed for now; tried again next run
+IMAGE_UNUSABLE = "image_unusable"          # gone, refused or too large; waits until due
+
+# ponytail: names looked up again per run, picked at random so all get a turn.
+# Raise it if unlinked icons pile up faster than that.
+MAX_LINK_RETRIES = 200
 
 
 @dataclass
 class IconRunStats:
     started: float = field(default_factory=time.monotonic)
     seen: int = 0
-    recrawl_skipped: int = 0     # within recrawl_after window — not re-fetched
+    recrawl_skipped: int = 0     # nothing new: no download, no write
     by_status: Counter = field(default_factory=Counter)
     approved_new: int = 0
     unresolved: int = 0          # image kept, saint-link left for review (no clean QID)
@@ -76,6 +86,7 @@ class IconPipeline:
         self._http = http
         self._source_http = source_http
         self._saint_cache: Dict[str, int] = {}
+        self._unlinked: Dict[str, List[int]] = {}        # saint name -> stored icon ids
         self._pending: set = set()                       # in-flight fan-out tasks
         self._stats = IconRunStats()
 
@@ -124,6 +135,8 @@ class IconPipeline:
             except HttpError as exc:      # one source being down must not stop the rest
                 log.warning("Source %r stopped early: %s", adapter.name, exc)
 
+        await self._retry_links()
+
         # Drain in-flight new_icon_added fan-out tasks before we summarize/return,
         # so none are cancelled at shutdown and their exceptions surface.
         if self._pending:
@@ -138,27 +151,9 @@ class IconPipeline:
             n += 1
             self._stats.seen += 1
 
-            # Recrawl skip: a stored rendition still inside its recrawl_after
-            # window is left untouched (no download, no re-gate) — saves quota.
-            state = await self._db.get_icon_recrawl_state(source_id, record.uri)
-            if state and not self._cfg.force_recrawl and not self._is_expired(state):
-                self._stats.recrawl_skipped += 1
-                continue
-
+            prior = await self._db.get_icon(source_id, record.uri)
             result = await self._decide(source, record)
-            saint_id = await self._resolve_saint(record)
-
-            local_path = sha1 = etag = None
-            if result.status == APPROVED:
-                mat = await self._materialize(record, result, state)
-                if mat is None or mat[0] is None:
-                    # An approved record with no servable image is useless and
-                    # could leak a hotlink — fail closed to quarantine instead.
-                    result = GateResult(status=QUARANTINED, reason="image_unavailable")
-                else:
-                    local_path, sha1, etag = mat
-
-            res = await self._db.store_icon(IconRow(
+            row = IconRow(
                 source_id=source_id,
                 uri=record.uri,
                 title=record.title,
@@ -166,37 +161,57 @@ class IconPipeline:
                 license=result.license or "",
                 attribution=result.attribution or "",
                 source_record_id=record.source_record_id,
-                sha1=sha1,
-                etag=etag,
                 description=record.description,
                 quarantine_reason=result.reason,
-                local_path=local_path,
-            ))
+                last_crawled=prior.row.last_crawled if prior else None,
+            )
+            if result.status == APPROVED:
+                row = await self._with_image(row, record, prior)
+
+            name = (record.saint_name or "").strip()
+            if prior and not prior.linked and name and row.crawl_status == APPROVED:
+                self._unlinked.setdefault(name, []).append(prior.icon_id)
+            if prior and row == prior.row:
+                self._stats.recrawl_skipped += 1
+                continue
+
+            saint_id = None if prior else await self._resolve_saint(record)
+            res = await self._db.store_icon(row)
             # Link the auto-resolved saint (0 or 1) BEFORE fan-out so the task
             # reads a committed icon_saints row (the "committed first" constraint).
             if saint_id is not None:
                 await self._db.link_icon_saint(res.icon_id, saint_id)
-            self._stats.by_status[result.status] += 1
+            self._stats.by_status[row.crawl_status] += 1
             if res.newly_approved:
                 self._stats.approved_new += 1
                 self._spawn_fanout(res.icon_id)
-            log.info("[%s %d] %-12s %s", adapter.name, n, result.status, record.title)
+            log.info("[%s %d] %-12s %s", adapter.name, n, row.crawl_status, record.title)
         log.info("Source %r: processed %d record(s).", adapter.name, n)
 
-    def _is_expired(self, state: dict) -> bool:
-        """True if a stored icon is due for mandatory recrawl.
+    async def _retry_links(self) -> None:
+        """Link stored icons whose saint wasn't there yet when they came in."""
+        names = random.sample(sorted(self._unlinked),
+                              min(len(self._unlinked), MAX_LINK_RETRIES))
+        for name in names:
+            saint_id = await self._saint_for(name)
+            if saint_id is not None:
+                for icon_id in self._unlinked[name]:
+                    await self._db.link_icon_saint(icon_id, saint_id)
+        if names:
+            log.info("Retried saint links for %d of %d name(s) without one.",
+                     len(names), len(self._unlinked))
 
-        recrawl_after == 0 → never auto-recrawl (recrawl on demand only).
+    def _is_due(self, prior: Optional[StoredIcon]) -> bool:
+        """True if the image should be fetched whatever we have.
+
+        recrawl_after == 0 → never on its own (only new icons, or on demand).
         """
-        after = self._cfg.recrawl_after
+        if prior is None or self._cfg.force_recrawl:
+            return True
+        after, last = self._cfg.recrawl_after, prior.row.last_crawled
         if not after:
             return False
-        last = state.get("last_crawled")
-        if last is None:
-            return True
-        if last.tzinfo is None:                 # some backends hand back naive UTC
-            last = last.replace(tzinfo=timezone.utc)
-        return datetime.now(timezone.utc) >= last + after
+        return last is None or datetime.now(timezone.utc) >= last + after
 
     async def _decide(self, source: Source, record: RawRecord) -> GateResult:
         """Precedence: per-record override > per-type policy > automated gate."""
@@ -226,8 +241,9 @@ class IconPipeline:
         """Resolve a record's (low-trust) saint label to a QID and link on a clean
         hit only; otherwise keep the image but leave the link for review (Q13)."""
         name = (record.saint_name or "").strip()
-        if not name:
-            return None
+        return await self._saint_for(name) if name else None
+
+    async def _saint_for(self, name: str) -> Optional[int]:
         if name in self._saint_cache:            # None is a valid cached result
             return self._saint_cache[name]
         qid = None
@@ -277,55 +293,74 @@ class IconPipeline:
         except Exception as exc:  # noqa: BLE001 - a fan-out hiccup must not kill the run
             log.warning("new_icon_added fan-out failed for icon %d: %s", icon_id, exc)
 
-    async def _materialize(self, record: RawRecord, result: GateResult,
-                           prior: Optional[dict]):
-        """Fetch the approved image into content-addressed storage; write a sidecar.
+    async def _with_image(self, row: IconRow, record: RawRecord,
+                          prior: Optional[StoredIcon]) -> IconRow:
+        """An approved row completed with its image: the one we have, or a fresh one
+        when it's due or missing.
 
-        Returns ``(local_path, sha1, etag)``, or None if the image can't be
-        obtained / is too large. Files are content-addressed by sha1 (identical
-        bytes share one file on disk). On a recrawl, a conditional GET against the
-        stored ``etag`` lets the server answer 304 Not Modified — then we reuse
-        the prior bytes/path instead of re-downloading.
+        A failed refresh keeps the image we have. Without any image the row is
+        quarantined: it is useless and could leak a hotlink.
         """
-        prior = prior or {}
+        old = prior.row if prior else None
+        have = bool(old and old.local_path and await asyncio.to_thread(
+            os.path.exists, old.local_path))
+        if have:
+            row = replace(row, local_path=old.local_path, sha1=old.sha1, etag=old.etag)
+        missing = replace(row, crawl_status=QUARANTINED, license="", attribution="")
+        now = datetime.now(timezone.utc)
+
+        if not self._is_due(prior):
+            if have:
+                if (row.license, row.attribution, row.title) != (
+                        old.license, old.attribution, old.title):
+                    await self._store.describe(row.local_path, _sidecar(record, row))
+                return row
+            if old.quarantine_reason == IMAGE_UNUSABLE:
+                return replace(missing, quarantine_reason=IMAGE_UNUSABLE)
+
         try:
             if record.local_source_path:
                 data = await asyncio.to_thread(Path(record.local_source_path).read_bytes)
-                ext = os.path.splitext(record.local_source_path)[1].lower()
-                etag = None
+                ext, etag = os.path.splitext(record.local_source_path)[1].lower(), None
             elif record.image_url:
                 http = self._source_http.get(record.source, self._http)
-                got = await http.get_bytes(record.image_url, prior.get("etag"))
+                got = await http.get_bytes(record.image_url, row.etag)
                 data, etag = got.data, got.etag
-                if data is None:                      # 304 Not Modified — unchanged
-                    self._stats.image_deduped += 1
-                    return prior.get("local_path"), prior.get("sha1"), prior.get("etag")
                 ext = os.path.splitext(urlparse(record.image_url).path)[1].lower() or ".img"
             else:
-                return None
-        except Exception as exc:  # noqa: BLE001 - one bad image shouldn't kill the run
+                return replace(missing, quarantine_reason=IMAGE_UNUSABLE, last_crawled=now)
+        except (HttpError, OSError) as exc:   # one bad image shouldn't kill the run
             log.warning("Failed to fetch image for %r: %s", record.title, exc)
             self._stats.image_failed += 1
-            return None
+            if isinstance(exc, HttpError) and not exc.transient:
+                return (replace(row, last_crawled=now) if have else
+                        replace(missing, quarantine_reason=IMAGE_UNUSABLE, last_crawled=now))
+            return row if have else replace(missing, quarantine_reason=IMAGE_UNAVAILABLE)
 
+        if data is None:                      # 304 Not Modified — unchanged
+            self._stats.image_deduped += 1
+            await self._store.describe(row.local_path, _sidecar(record, row))
+            return replace(row, last_crawled=now)
         try:
-            stored = await self._store.put(data, ext, _sidecar(record, result))
+            stored = await self._store.put(data, ext, _sidecar(record, row))
         except TooLarge as exc:
             log.debug("Skipping oversize icon image %r (%s).", record.title, exc)
             self._stats.image_skipped += 1
-            return None
+            return (replace(row, last_crawled=now) if have else
+                    replace(missing, quarantine_reason=IMAGE_UNUSABLE, last_crawled=now))
         if stored.new:
             self._stats.image_downloaded += 1
         else:
             self._stats.image_deduped += 1
-        return stored.path, stored.sha1, etag
+        return replace(row, local_path=stored.path, sha1=stored.sha1, etag=etag,
+                       last_crawled=now)
 
     def _log_summary(self) -> None:
         s = self._stats
         st = s.by_status
         log.info("=" * 64)
         log.info("Icon ingest complete in %.1fs", s.elapsed())
-        log.info("  Records   : %d seen | %d recrawl-skipped (within window)", s.seen,
+        log.info("  Records   : %d seen | %d unchanged", s.seen,
                  s.recrawl_skipped)
         log.info("  Verdicts  : %d approved, %d quarantined, %d rejected, %d pending",
                  st.get(APPROVED, 0), st.get(QUARANTINED, 0), st.get(REJECTED, 0),
@@ -338,16 +373,16 @@ class IconPipeline:
         log.info("=" * 64)
 
 
-def _sidecar(record: RawRecord, result: GateResult) -> dict:
+def _sidecar(record: RawRecord, row: IconRow) -> dict:
     """The credit and license facts kept beside an icon's image."""
     return {
         "title": record.title,
         "source": record.source,
         "source_record_id": record.source_record_id,
         "saint": record.saint_name,
-        "license": result.license,
-        "attribution": result.attribution,
-        "crawl_status": result.status,
+        "license": row.license,
+        "attribution": row.attribution,
+        "crawl_status": row.crawl_status,
         "image_origin": record.image_url or record.local_source_path,
         "captured_at": datetime.now(timezone.utc).isoformat(),
     }
