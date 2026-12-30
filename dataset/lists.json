@@ -1,0 +1,24 @@
+{
+ "church": {
+  "eastern_orthodox": null,
+  "slavic_tradition": "eastern_orthodox", "greek_tradition": "eastern_orthodox",
+  "constantinople": "eastern_orthodox", "alexandria": "eastern_orthodox", "antioch": "eastern_orthodox",
+  "jerusalem": "eastern_orthodox", "russia": "eastern_orthodox", "rocor": "russia", "serbia": "eastern_orthodox",
+  "romania": "eastern_orthodox", "bulgaria": "eastern_orthodox", "georgia": "eastern_orthodox", "cyprus": "eastern_orthodox",
+  "greece": "eastern_orthodox", "poland": "eastern_orthodox", "albania": "eastern_orthodox",
+  "czech_slovakia": "eastern_orthodox", "oca": "eastern_orthodox", "ukraine": "eastern_orthodox",
+  "north_macedonia": "eastern_orthodox",
+  "oriental_orthodox": null, "coptic": "oriental_orthodox", "syriac": "oriental_orthodox", "armenian": "oriental_orthodox",
+  "ethiopian": "oriental_orthodox", "eritrean": "oriental_orthodox", "malankara": "oriental_orthodox",
+  "church_of_the_east": null,
+  "catholic": null, "latin": "catholic", "eastern_catholic": "catholic",
+  "anglican": null, "lutheran": null
+ },
+ "occasion": ["principal", "repose", "birth", "conception", "glorification", "synaxis", "relics_found", "relics_moved",
+  "icon", "object", "church_dedication", "miracle", "other", "unspecified"],
+ "type": ["mother_of_god", "apostle", "equal_to_the_apostles", "prophet", "forefather", "myrrhbearer", "martyr", "protomartyr",
+  "great_martyr", "hieromartyr", "monastic_martyr", "new_martyr", "passion_bearer", "confessor", "hierarch", "monastic",
+  "righteous", "unmercenary", "wonderworker", "fool_for_christ", "stylite", "ruler", "enlightener"],
+ "name_kind": ["variant", "birth", "baptismal", "monastic", "epithet"],
+ "life_event": ["birth", "baptism", "tonsure", "ordination", "consecration", "repose", "taken_up"]
+}

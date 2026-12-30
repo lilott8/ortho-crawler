@@ -11,7 +11,7 @@ import os
 import re
 from dataclasses import dataclass, field
 from datetime import timedelta
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, List, Optional
 
 from pyhocon import ConfigFactory
 
@@ -287,11 +287,8 @@ def select_policy(policies, target_type: str, source: Optional[str],
 
 @dataclass
 class Corrections:
-    """Operator-curated corrections applied on each run (the needs-review
-    "workflow", version-controlled in config — the audit trail). For the
-    high-value few that automation can't resolve; `--mode review` lists candidates
-    as ready-to-edit stubs.
-    """
+    """What a person corrected about the sources, applied on each run. Read from the
+    decisions file (``curation.corrections``); `review` lists candidates."""
     saint_qid: Dict[str, str] = field(default_factory=dict)        # display name -> QID
     feast: Dict[str, List[str]] = field(default_factory=dict)      # QID -> [MM-DD] to add
     # QID -> [MM-DD] to drop from any *other* source (the union reducer can't
@@ -303,14 +300,10 @@ class Corrections:
     # creating a row, and any row already created under the verbatim string is
     # merged into it. `dedupe` finds most of these by itself.
     orthocal_qid: Dict[str, str] = field(default_factory=dict)
-    # Pairs of saints, each given by name or QID, that `dedupe` must join or keep apart.
-    same_saint: List[Tuple[str, str]] = field(default_factory=list)
-    different_saints: List[Tuple[str, str]] = field(default_factory=list)
 
     def __bool__(self) -> bool:
         return bool(self.saint_qid or self.feast or self.feast_remove
-                    or self.owiki_qid or self.orthocal_qid
-                    or self.same_saint or self.different_saints)
+                    or self.owiki_qid or self.orthocal_qid)
 
 
 @dataclass
@@ -377,7 +370,7 @@ class OrthocalConfig:
     # Above saints.wikipedia_weight (100) so the liturgical date sorts first in
     # the multi-valued feast_day array; far below CURATED_WEIGHT.
     weight: int = 150
-    # 12 requests per tradition per year — light, but stay polite to a small
+    # 24 requests per tradition — light, but stay polite to a small
     # volunteer service.
     rate_limit: "RateLimitConfig" = field(default_factory=lambda: RateLimitConfig(
         requests_per_second=1.0, burst=2, max_concurrency=1))
@@ -543,33 +536,11 @@ def _load_license_policies(conf) -> List[LicensePolicy]:
     return policies
 
 
-def _load_corrections(conf) -> Corrections:
-    node = conf.get("corrections", None)
-    if not node:
-        return Corrections()
-    saint_qid, feast, feast_remove, owiki_qid, orthocal_qid = {}, {}, {}, {}, {}
-    for item in node.get("saint_qid", []) or []:
-        if item.get("name") and item.get("qid"):
-            saint_qid[str(item["name"])] = str(item["qid"])
-    for item in node.get("feast", []) or []:
-        if item.get("qid") and item.get("days", None):
-            feast.setdefault(str(item["qid"]), []).extend(str(d) for d in item["days"])
-        if item.get("qid") and item.get("remove", None):
-            feast_remove.setdefault(str(item["qid"]), []).extend(str(d) for d in item["remove"])
-    for item in node.get("owiki_qid", []) or []:
-        if item.get("title") and item.get("qid"):
-            owiki_qid[str(item["title"])] = str(item["qid"])
-    for item in node.get("orthocal_qid", []) or []:
-        if item.get("name") and item.get("qid"):
-            orthocal_qid[str(item["name"])] = str(item["qid"])
-    pairs = {}
-    for key in ("same_saint", "different_saints"):
-        pairs[key] = [tuple(map(str, p)) for p in node.get(key, []) or []]
-        for p in pairs[key]:
-            if len(p) != 2:
-                raise ValueError(f"corrections.{key}: expected two saints, got {list(p)}")
-    return Corrections(saint_qid=saint_qid, feast=feast, feast_remove=feast_remove,
-                       owiki_qid=owiki_qid, orthocal_qid=orthocal_qid, **pairs)
+def _refuse_corrections(conf) -> None:
+    """They live in the decisions file now; ignoring old ones would undo them."""
+    if any((conf.get("corrections", None) or {}).values()):
+        raise ValueError("`corrections` has moved out of the config: put each entry in "
+                         "decisions.jsonl instead (see the README), then remove the block")
 
 
 def _load_saints(conf) -> SaintsConfig:
@@ -628,6 +599,7 @@ def _load_orthocal(conf) -> OrthocalConfig:
 
 def load_config(path: str) -> Config:
     conf = ConfigFactory.parse_file(path)
+    _refuse_corrections(conf)
 
     rl = conf.get_config("scraper.rate_limit", {})
     http = conf.get_config("scraper.http", {})
@@ -670,5 +642,4 @@ def load_config(path: str) -> Config:
 
     return Config(scraper=scraper, database=database, icons=_load_icons(conf),
                   saints=_load_saints(conf), orthocal=_load_orthocal(conf),
-                  license_policies=_load_license_policies(conf),
-                  corrections=_load_corrections(conf))
+                  license_policies=_load_license_policies(conf))

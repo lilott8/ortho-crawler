@@ -1,0 +1,112 @@
+"""Self-check for the data set's tables, on 20 real saints. Offline.
+Run: ./.venv/bin/python test_dataset.py
+"""
+
+from __future__ import annotations
+
+import copy
+import json
+import os
+import tempfile
+
+import dataset
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+SEEN = [{"source": "oca.org", "locator": "https://x/1", "retrieved": "2026-12-30"}]
+TEXT = {"record": "text", "saint": "s0001", "kind": "life", "language": "en", "body": "He lived.",
+        "license": "CC-BY-SA-4.0", "attribution": "Wikipedia", "status": "imported", "evidence": SEEN}
+
+
+def saints():
+    with open(os.path.join(HERE, "test_dataset.jsonl"), encoding="utf-8") as fh:
+        return [json.loads(line) for line in fh]
+
+
+def load(records):
+    conn = dataset.create(os.path.join(tempfile.mkdtemp(), "t.db"))
+    for r in records:
+        dataset.add(conn, r)
+    return conn
+
+
+def id_of(records, name):
+    return next(r["id"] for r in records if r["record"] == "saint" and r["name"].startswith(name))
+
+
+def refuse(do, what):
+    try:
+        do()
+    except ValueError as exc:
+        return str(exc)
+    raise AssertionError(f"must be refused: {what}")
+
+
+def test_real_saints():
+    records = saints()
+    conn = load(records)
+    dataset.check(conn)
+    keys = [dataset.fact_key(r) for r in records if "evidence" in r]
+    assert len(keys) == len(set(keys)) == conn.execute("SELECT count(*) FROM fact").fetchone()[0]
+    # An OCA page's address contains its day, so a mistyped feast shows up here.
+    for day, loc in conn.execute(
+            "SELECT o.day, e.locator FROM observance o JOIN evidence e USING (fact) "
+            "WHERE o.church = 'oca' AND e.source = 'oca.org' AND o.occasion != 'object'"):
+        assert day.replace("-", "/") in loc, (day, loc)
+
+    alexei = {v["church"]: v for v in dataset.flat(conn, id_of(records, "Alexei"))["venerated_by"]}
+    assert (alexei["rocor"]["title"], alexei["rocor"]["glorified"]) == ("martyr", "1981-11-01")
+    assert (alexei["russia"]["title"], alexei["russia"]["glorified"]) == (
+        "passion_bearer", "2000-08-20"), "kept through his group"
+    alexander = dataset.flat(conn, id_of(records, "Alexander of Svir"))
+    assert "oca" in {v["church"] for v in alexander["venerated_by"]}
+
+
+def test_fact_keys():
+    def key(record, **fields):
+        return dataset.fact_key({"record": record, "saint": "s1", "evidence": SEEN, **fields})
+    assert key("name", text="Amos") == "name:s1:Amos"
+    assert key("life_event", kind="repose", date="1553-08-30") == "life_event:s1:repose:1553-08-30"
+    assert key("text", kind="life", language="en") == "text:s1:life:en:oca.org"
+    assert dataset.fact_key({"record": "observance", "commemoration": "c-1a", "church": "oca",
+                             "day": "08-30"}) == "observance:c-1a:oca:08-30"
+
+
+def test_mistakes_are_refused():
+    records = saints()
+
+    def with_change(record, **changes):
+        """The test saints, with the first such record changed."""
+        out = copy.deepcopy(records)
+        next(r for r in out if r["record"] == record).update(changes)
+        return out
+    load(records + [TEXT])
+    refuse(lambda: load(with_change("observance", church="ocaa")), "an unknown church")
+    refuse(lambda: load(with_change("life_event", date="1533-8-30")), "a bad date")
+    refuse(lambda: load(with_change("observance", day="02-30")), "February 30")
+    refuse(lambda: load(with_change("name", evidence=[])), "no evidence")
+    refuse(lambda: load(with_change("name", status="rejected", note=None)), "rejected without a note")
+    refuse(lambda: load(with_change("name", saint="nobody")), "an unknown saint")
+    refuse(lambda: load(with_change("name", colour="red")), "an unknown field")
+    refuse(lambda: load([{"record": "fact; DROP TABLE fact"}]), "an unknown kind of record")
+    for field in ("license", "attribution"):
+        refuse(lambda: load(records + [{**TEXT, field: None}]), f"a text without {field}")
+        refuse(lambda: load(records + [{**TEXT, field: ""}]), f"a text with an empty {field}")
+
+    wrong = copy.deepcopy(records)
+    next(r for r in wrong if r["record"] == "saint" and "Dioscorus" in r["name"])["scope"] = "confirmed"
+    assert "Dioscorus" in refuse(lambda: dataset.check(load(wrong)), "kept by no Orthodox church")
+
+
+def test_merged_saint_points_on():
+    records = saints()
+    old = {"record": "saint", "id": "s9999", "kind": "person", "name": "Alexander Svirsky",
+           "scope": "confirmed", "merged_into": "s0001"}
+    dataset.check(load(records + [old]))
+    refuse(lambda: load(records + [{**old, "merged_into": "s8888"}]), "merged into nobody")
+
+
+if __name__ == "__main__":
+    for name, test in list(globals().items()):
+        if name.startswith("test_"):
+            test()
+    print("dataset self-check OK")

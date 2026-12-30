@@ -41,7 +41,7 @@ python3 -m venv .venv
 
 One subcommand per operation: `wiki`, `icons`, `saints`, `enrich`, `calendar`,
 `dedupe`, `notify`, `stats`, `review`, `all` (wiki→saints→calendar→dedupe→icons→notify
-in sequence), `export`. See the README's "Usage" section for the full list and
+in sequence), `curate`, `export`, `dataset`. See the README's "Usage" section for the full list and
 which flags each accepts.
 
 The checks are plain scripts, offline, against SQLite. Run them all, then a small
@@ -87,18 +87,29 @@ Flat module layout; the crawl pipeline lives in `scraper.py`.
 - `scraper.py` — `Scraper.run()`: discover → mark_seen → crawl stale → reconcile
   deletions.
 - `curate.py` + `curate.html` + `curation.py` — the `curate` subcommand: a page on
-  127.0.0.1 for approving saints and icons, saving to the committed `curation.json`.
+  127.0.0.1 for approving saints and icons, saving to the committed `decisions.jsonl`.
   Ids (`saint:<QID>`, `icon:<sha1 of uri>`) are saved in people's apps; never change them.
   It also decides pairs of names (`pair:<hash>`, status `same`/`different`); its Apply
-  button runs `main.run_dedupe`, which obeys them together with `corrections`. This is the
+  button runs `main.run_dedupe`, which obeys them. This is the
   one page for every review task: add to it rather than starting another service.
-- `saint_rule.py` — `run_saints` approves/rejects clear cases into `curation.json` with
+- `saint_rule.py` — `run_saints` approves/rejects clear cases into `decisions.jsonl` with
   `"auto": true`, only for keys with no entry (hand decisions always win, nothing flips).
   A failed Wikidata lookup (`facts is None`) must never count as "not a saint".
   Self-check: `test_saint_rule.py` replays 475 hand decisions.
 - `export.py` — `export` subcommand: approved items only, on top of the license gate
   (`Storage.export_*`), into a small SQLite file plus WebP images in `published/icons`.
   Every entry carries a credit. Self-check: `test_curation.py`.
+- `dataset.py` + `dataset_build.py` + `dataset_release.py` + `saint_ids.py`: the `dataset`
+  subcommand, a curated data set built from scratch into `build/dataset` (design:
+  `docs/superpowers/specs/2026-12-30-saint-dataset-design.md`). `dataset/schema.sql` has the
+  tables, `lists.json` the allowed values, `fields.json` a description of every column (a test
+  needs it). Ids in `dataset/saint_ids.jsonl` and fact ids (`dataset.fact_key`) are permanent:
+  never change how they are made. A saint is `confirmed`, and so released, only when an
+  Eastern Orthodox church keeps them; decisions can't set that, only add the fact behind it.
+  `dataset/released.txt` (committed) lists the last
+  release: a saint missing without a join or a decision stops the next one.
+  Never write a release into `published/`, which is public. Self-checks: `test_dataset*.py`,
+  `test_saint_ids.py`.
 
 ### Icon & Saints data layer (subcommands: `saints` / `icons` / `enrich` / `calendar` / `notify` / `stats` / `review`)
 
@@ -122,7 +133,7 @@ per-field reducer materializes the winners into `saints.*`. Modules:
 - `main.run_saints` — Wikipedia spine → `SaintLedger.apply_corrections` →
   `_enrich_from_orthodoxwiki` (reuses crawled `pages`, matches by override→name→
   QID). Logged per saint (`[saints N] …`) with phase + end-of-run summaries
-  (`SaintRunStats`). `run_review` emits HOCON correction stubs for the
+  (`SaintRunStats`). `run_review` prints lines for `decisions.jsonl` for the
   needs-review pile; `run_stats` prints `coverage()`.
 - `saint_story.py` — whole article → the saint's life (`tell`), used for both sources.
   `is_story` decides whether OrthodoxWiki outranks Wikipedia. `saint_rule` must keep
@@ -163,7 +174,9 @@ per-field reducer materializes the winners into `saints.*`. Modules:
 **The calendar is a third saint source, and the odd one out** (`orthocal.py` +
 `main.run_calendar`, `docs/orthocal-calendar-prd.md`). orthocal.info's per-day
 `saints[]` is the fixed Menaion — cyclical, so one **leap** year (Feb 29 has a
-commemoration) is the whole calendar at 24 requests (12 months × 2 traditions,
+commemoration) is the whole calendar. The greatest saints (Nicholas, George) are only in
+`feasts[]`, mixed with days that move with Pascha: the ones on the same date in the next
+year too are taken. 48 requests (12 months × 2 years × 2 traditions,
 `slavic`+`greek`, each its own `sources` row so tradition stays recoverable per
 claim). Unlike every other saint path it is **not QID-anchored**: entries are
 bare strings, automated QID resolution was measured and rejected (wbsearchentities
@@ -175,14 +188,14 @@ saints the Wikipedia spine doesn't have; `dedupe` joins the rest to the saint th
 name. `_feast_divergences` flags saints whose orthocal and Wikidata
 dates share nothing (a union field can't self-correct).
 
-**Corrections** (`corrections { saint_qid, feast, owiki_qid, orthocal_qid, same_saint,
-different_saints }` in config) are the
-declarative needs-review workflow — operator-curated, version-controlled, applied
-each run; `review` lists candidates as stubs. Feast corrections enter the
-ledger as a `curated` source at `CURATED_WEIGHT`; a `feast` entry's `remove`
-list additionally suppresses a specific wrong value from another source (e.g.
-a bad Wikidata `P841` claim) — `days` alone can
-only add, since `feast_day` is a union field.
+**Decisions** (`decisions.jsonl`, `curation.py`): everything a person decided, one line
+each: approvals, pairs, and corrections (`feast:`, `qid:`, `owiki:`, `orthocal:`; README
+"Corrections & review" has the table). Never in config, which refuses a `corrections`
+block. Lines are appended, the last one for a key wins, and an impossible line stops the
+run. `run_once`/`run_readonly`/`curate` turn it into `config.corrections` on every pass.
+Feast corrections enter the ledger as a `curated` source at `CURATED_WEIGHT`; `remove`
+also suppresses a wrong value from another source (e.g. a bad Wikidata `P841` claim) —
+`days` alone can only add, since `feast_day` is a union field.
 
 Invariants here: **only `crawl_status='approved'` is servable** (icons); the gate
 fails closed; **the saint export threshold is `qid IS NOT NULL OR feast_day IS

@@ -1,0 +1,217 @@
+"""Self-check for releasing the data set. Offline. Run: ./.venv/bin/python test_dataset_release.py"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import shutil
+import sqlite3
+import tempfile
+
+import curation
+import saint_ids
+from dataset_release import run_dataset
+from test_dataset_build import example
+
+
+class Db:
+    """What the database would answer."""
+    def __init__(self, saints, claims, bios):
+        self.saints, self.claims, self.bios = saints, claims, bios
+
+    async def all_saint_names(self, include_merged):
+        return self.saints
+
+    async def dataset_claims(self):
+        return self.claims
+
+    async def export_saints(self):
+        return self.bios
+
+
+class Place:
+    """A folder with decisions, ids and releases."""
+    def __init__(self, folder):
+        self.out = os.path.join(folder, "dataset")
+        self.decisions, self.ids = (os.path.join(folder, n) for n in ("d.jsonl", "ids.jsonl"))
+        self.review = os.path.join(folder, "review.txt")
+        saints, claims, bios, decisions = example()
+        self.db = Db(saints, claims, bios)
+        curation.append(self.decisions, decisions)
+
+    def release(self, version="0.1.0", **kw):
+        asyncio.run(run_dataset(self.db, self.out, self.decisions, self.ids, version, **kw))
+        return self.files()
+
+    def files(self):
+        out = {}
+        for folder, _, names in os.walk(self.out):
+            for name in names:
+                path = os.path.join(folder, name)
+                with open(path, "rb") as fh:
+                    out[os.path.relpath(path, self.out)] = fh.read()
+        return out
+
+
+def refuse(do):
+    try:
+        do()
+    except ValueError as exc:
+        return str(exc)
+    raise AssertionError("must be refused")
+
+
+def test_what_is_released():
+    with tempfile.TemporaryDirectory() as d:
+        place = Place(d)
+        pionius = "s000005"
+        curation.append(place.decisions, {
+            "scope:s000003": {"scope": "out_of_scope", "note": "Archangels aside."},
+            "fact:name:s000001:Nikolaos": {"status": "rejected", "note": "Greek."}})
+        files = place.release()
+        everything = b"\n".join(files.values())
+        for hidden in (b"Undecided", b"s000004", b"s000003", b"Nikolaos", b"Archangels aside"):
+            assert hidden not in everything, hidden
+        assert [n for n, b in files.items() if b"He was bishop." in b] == ["texts.jsonl"]
+        text, = map(json.loads, files["texts.jsonl"].splitlines())
+        assert text["license"] == "CC-BY-SA-4.0" and text["attribution"] and text["evidence"]
+
+        flat = [json.loads(x) for x in files["saints.jsonl"].splitlines()]
+        assert [s["name"] for s in flat] == ["Nicholas of Myra", "Boris and Gleb", "Pionius"]
+        assert flat[-1]["id"] == pionius and flat[-1]["feasts"][0]["day"] == "03-11"
+        assert {"scheme": "app", "value": "saint:Q1"} in flat[0]["external_ids"]
+        titles = [json.loads(x)["title"] for x in files["records/commemoration.jsonl"].splitlines()]
+        assert "Nativity of Christ" in titles, "a day without a saint is still a day"
+
+        with open(place.review, encoding="utf-8") as fh:
+            review = fh.read()
+        assert "s000004 Undecided (Q8)" in review and "Nativity of Christ" in review
+        assert [x["id"] for x in saint_ids.load(place.ids)] == [f"s{n:06d}" for n in range(1, 6)]
+
+
+def test_everything_is_described():
+    with tempfile.TemporaryDirectory() as d:
+        place = Place(d)
+        files = place.release()
+        package = json.loads(files["datapackage.json"])
+        assert package["version"] == "0.1.0"
+        described = {r["path"]: r for r in package["resources"]}
+        assert set(described) == set(files) - {"datapackage.json", "CHANGES.md"}
+        conn = sqlite3.connect(os.path.join(place.out, "saints.sqlite"))
+        tables = [t for t, in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")]
+        assert "text" not in tables and "observance" in tables
+        for table in tables:
+            r = described[f"records/{table}.jsonl"]
+            fields = {f["name"]: f for f in r["schema"]["fields"]}
+            assert list(fields) == [c[1] for c in conn.execute(f"PRAGMA table_info({table})")]
+            assert r["description"] and all(f["description"] for f in fields.values()), table
+        for path in ("saints.jsonl", "texts.jsonl"):
+            fields = {f["name"] for f in described[path]["schema"]["fields"]}
+            assert {k for x in files[path].splitlines() for k in json.loads(x)} <= fields, path
+        conn.close()
+
+
+def test_a_second_release():
+    with tempfile.TemporaryDirectory() as d:
+        place = Place(d)
+        first = place.release()
+        assert b"First release" in first["CHANGES.md"]
+        second = place.release("0.1.1")
+        assert {n for n in first if first[n] != second[n]} == {"datapackage.json", "CHANGES.md"}
+        assert b"0 added, 0 removed, 0 changed" in second["CHANGES.md"]
+
+        curation.append(place.decisions, {"saint:Q1": {"status": "approved", "name": "Saint Nicholas of Myra"}})
+        place.db.claims.append({**place.db.claims[0], "saint_id": 8, "claimed_as": "Undecided",
+                                "field": "feast_day", "value": "02-02", "source": "orthocal_greek"})
+        place.db.saints.append({"id": 40, "canonical_name": "Holy Martyr Aquilina",
+                                "qid": None, "merged_into": None})
+        third = place.release("0.2.0")["CHANGES.md"].decode()
+        assert "1 added, 0 removed, 1 changed" in third, third
+        assert "Undecided" in third and "Saint Nicholas of Myra" in third
+
+
+def test_stops_when_saints_disappear():
+    with tempfile.TemporaryDirectory() as d:
+        place = Place(d)
+        before = place.release()
+        with open(place.ids, "rb") as fh:
+            ids = fh.read()
+        gone = [c for c in place.db.claims if c["value"] == "03-11"]
+        place.db.claims = [c for c in place.db.claims if c not in gone]     # renamed by orthocal
+        place.db.saints.append({"id": 50, "canonical_name": "Martyr Pionius of Smyrna",
+                                "qid": None, "merged_into": None})
+        place.db.claims.append({**gone[0], "saint_id": 50, "claimed_as": "Martyr Pionius of Smyrna"})
+        assert "Pionius (s000005)" in refuse(lambda: place.release("0.2.0"))
+        assert place.files() == before, "the old release stays"
+        with open(place.ids, "rb") as fh:
+            assert fh.read() == ids, "and no id is handed out"
+        assert sorted(os.listdir(d)) == ["d.jsonl", "dataset", "ids.jsonl", "released.txt", "review.txt"]
+        # The same in a new clone, which has the committed files but no earlier release.
+        shutil.rmtree(place.out)
+        assert "Pionius (s000005)" in refuse(lambda: place.release("0.2.0"))
+        assert not os.path.exists(place.out)
+        place.release("0.1.0", allow_losses=True)
+        with open(os.path.join(d, "released.txt"), encoding="utf-8") as fh:
+            assert "s000005" not in fh.read(), "accepted once, not asked again"
+        place.release("0.1.1")
+
+    with tempfile.TemporaryDirectory() as d:
+        place = Place(d)
+        place.release()
+        with open(os.path.join(d, "released.txt"), encoding="utf-8") as fh:
+            assert "s000005 Pionius\n" in fh.read()
+        place.db.claims = [c for c in place.db.claims if c["value"] != "03-11"]
+        after = place.release("0.2.0", allow_losses=True)
+        assert "Pionius (s000005)" in after["CHANGES.md"].decode()
+
+    # Joined to another saint, or ruled out by a person: no surprise.
+    with tempfile.TemporaryDirectory() as d:
+        place = Place(d)
+        place.release()
+        next(s for s in place.db.saints if s["id"] == 3)["merged_into"] = 1
+        next(c for c in place.db.claims if c["value"] == "03-11")["saint_id"] = 1
+        curation.append(place.decisions, {"scope:s000002": {"scope": "out_of_scope", "note": "x"}})
+        files = place.release("0.2.0")
+        assert "Pionius (s000005), now s000001" in files["CHANGES.md"].decode()
+        rows = [json.loads(x) for x in files["records/saint.jsonl"].splitlines()]
+        assert [r["merged_into"] for r in rows if r["id"] == "s000005"] == ["s000001"]
+        assert "s000005" not in files["saints.jsonl"].decode()
+
+
+def test_one_of_many_is_enough_to_stop():
+    with tempfile.TemporaryDirectory() as d:
+        place = Place(d)
+        row, claim = place.db.saints[0], next(c for c in place.db.claims if c["value"] == "03-11")
+        for n in range(1000, 1300):
+            name = f"Holy Martyr Pionius of Town{n}"
+            place.db.saints.append({**row, "id": n, "canonical_name": name, "qid": None, "merged_into": None})
+            place.db.claims.append({**claim, "saint_id": n, "claimed_as": name})
+        place.release()
+        place.db.claims = [c for c in place.db.claims if c["saint_id"] != 1100]
+        assert "Pionius of Town1100" in refuse(lambda: place.release("0.2.0"))
+        # Somebody gave that entry to another saint: no surprise.
+        curation.append(place.decisions, {"entry:Holy Martyr Pionius of Town1100": {"saints": []}})
+        place.release("0.2.0")
+
+
+def test_refuses():
+    with tempfile.TemporaryDirectory() as d:
+        place = Place(d)
+        refuse(lambda: place.release("first"))
+        os.mkdir(place.out)
+        with open(os.path.join(place.out, "thesis.txt"), "w") as fh:
+            fh.write("mine")
+        assert "not a release" in refuse(lambda: place.release())
+        assert os.listdir(place.out) == ["thesis.txt"], "never replace somebody's folder"
+    with tempfile.TemporaryDirectory() as d:
+        place = Place(d)
+        place.db.claims = []
+        assert "calendar" in refuse(lambda: place.release()), "nobody is confirmed without one"
+
+
+if __name__ == "__main__":
+    for name, test in list(globals().items()):
+        if name.startswith("test_"):
+            test()
+    print("dataset release self-check OK")

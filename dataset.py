@@ -1,0 +1,161 @@
+"""The published data set's tables: open them, add records, check them.
+
+A record is a dict: ``{"record": <table>, ...columns}``. Most are facts, which also
+carry ``status``, ``note`` and ``evidence``. ``test_dataset.jsonl`` has real examples.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import sqlite3
+
+HERE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "dataset")
+with open(os.path.join(HERE, "lists.json"), encoding="utf-8") as _fh:
+    LISTS = json.load(_fh)
+# Which fixed list a column's values come from.
+_LISTED = {("name", "kind"): "name_kind", ("life_event", "kind"): "life_event",
+           ("veneration", "church"): "church", ("veneration", "title"): "type",
+           ("observance", "church"): "church", ("observance", "occasion"): "occasion",
+           ("classification", "type"): "type"}
+# What makes each kind of fact itself. Two that agree on these are one fact.
+FACTS = {"name": ("saint", "text"), "life_event": ("saint", "kind", "date"),
+             "veneration": ("saint", "church"), "commemoration_saint": ("commemoration", "saint"),
+             "observance": ("commemoration", "church", "day"), "classification": ("saint", "type"),
+             "relationship": ("saint", "kind", "other_saint"), "text": ("saint", "kind", "language")}
+_PLAIN = ("place", "saint", "group_member", "external_id", "commemoration")
+
+# The parts of EDTF used here: year, year-month, day, 03XX, 0304~, [..0787], [0283,0284], [0330..0333].
+YEAR = r"-?\d{4}(-\d\d(-\d\d)?)?"
+EDTF = re.compile(rf"^({YEAR}~?|-?\d\dXX|\[\.\.{YEAR}\]|\[{YEAR}(,|\.\.){YEAR}\])$")
+DAYS = [31, 29, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]
+
+
+def _valid_day(day: str, calendar) -> bool:
+    m = re.fullmatch(r"(\d\d)-(\d\d)", day)
+    if not m:
+        return bool(re.fullmatch(r"pascha[+-]\d+", day))
+    month, d = int(m[1]), int(m[2])
+    return (1 <= month <= 13 and 1 <= d <= 30) if calendar == "coptic" else \
+        1 <= month <= 12 and 1 <= d <= DAYS[month - 1]
+
+
+def fact_key(record: dict) -> str:
+    """A fact's id: readable, and the same in every release."""
+    kind = record["record"]
+    parts = [record.get(f) for f in FACTS[kind]]
+    if kind == "life_event" and not parts[-1]:
+        parts[-1] = record.get("place") or record.get("as_written") or "unknown"
+    if kind == "text":
+        parts.append(record["evidence"][0]["source"])
+    return ":".join([kind, *map(str, parts)])
+
+
+def create(path: str) -> sqlite3.Connection:
+    """A new, empty data set. ``path`` must not exist yet."""
+    conn = sqlite3.connect(path)
+    with open(os.path.join(HERE, "schema.sql"), encoding="utf-8") as fh:
+        conn.executescript(fh.read())
+    for name, items in LISTS.items():
+        for item in items:
+            conn.execute("INSERT INTO list VALUES (?,?,?)",
+                         (name, item, items[item] if isinstance(items, dict) else None))
+    return conn
+
+
+def add(conn: sqlite3.Connection, record: dict) -> None:
+    """Add one record; ValueError if it can't be right."""
+    r = dict(record)
+    table = r.pop("record", None)
+    if table not in FACTS and table not in _PLAIN:
+        raise ValueError(f"unknown kind of record: {table!r}")
+    try:
+        if table in FACTS:
+            evidence, status, note = r.pop("evidence", None), r.pop("status", None), r.pop("note", None)
+            if not evidence:
+                raise ValueError("a fact needs evidence")
+            r["fact"] = fact_key(record)
+            conn.execute("INSERT INTO fact VALUES (?,?,?)", (r["fact"], status, note))
+            for e in evidence:
+                conn.execute("INSERT INTO evidence VALUES (?,?,?,?,?)", (
+                    r["fact"], e["source"], e["locator"], e["retrieved"], e.get("supports", True)))
+        if table == "veneration":
+            r["status"] = r.pop("veneration")       # "status" is the fact's
+        if table == "group_member":
+            r["saint_group"] = r.pop("group")       # a word SQL keeps for itself
+        for (where, column), name in _LISTED.items():
+            if where == table and r.get(column) is not None and r[column] not in LISTS[name]:
+                raise ValueError(f"{column} {r[column]!r} is not in the list {name!r}")
+        for column in ("date", "glorified"):
+            if r.get(column) and not EDTF.match(r[column]):
+                raise ValueError(f"bad date {r[column]!r}")
+        if table == "observance" and not _valid_day(r["day"], r.get("calendar")):
+            raise ValueError(f"bad day {r['day']!r}")
+        known = {c[1] for c in conn.execute(f"PRAGMA table_info({table})")}
+        if not known.issuperset(r):
+            raise ValueError(f"unknown field: {', '.join(sorted(set(r) - known))}")
+        conn.execute(f"INSERT INTO {table} ({','.join(r)}) VALUES ({','.join('?' * len(r))})",
+                     list(r.values()))
+    except (sqlite3.Error, KeyError, ValueError) as exc:
+        raise ValueError(f"{exc}\n  {json.dumps(record, ensure_ascii=False)[:300]}") from exc
+
+
+# Saints kept by a church under the Eastern Orthodox umbrella, directly or as part of a group.
+KEPT = """
+WITH RECURSIVE eo(id) AS (SELECT 'eastern_orthodox' UNION
+        SELECT l.id FROM list l JOIN eo ON l.parent = eo.id WHERE l.list = 'church'),
+    direct(id) AS (
+        SELECT cs.saint FROM commemoration_saint cs JOIN fact f ON f.id = cs.fact
+            JOIN observance o USING (commemoration) JOIN fact g ON g.id = o.fact
+            WHERE o.church IN eo AND f.status IN ('imported', 'accepted') AND g.status IN ('imported', 'accepted')
+        UNION SELECT v.saint FROM veneration v JOIN fact f ON f.id = v.fact
+            WHERE v.church IN eo AND v.status != 'not_venerated' AND f.status IN ('imported', 'accepted'))
+SELECT id FROM direct UNION SELECT member FROM group_member WHERE saint_group IN direct"""
+
+
+# A saint, and the groups they belong to: what is kept for the group is kept for each member.
+# CROSS JOIN: start from this saint, or SQLite reads every calendar entry for each of them.
+MINE = """WITH mine(id) AS (SELECT :s UNION SELECT saint_group FROM group_member WHERE member = :s) """
+
+
+def flat(conn, saint_id: str) -> dict:
+    """One saint as a single document, for people and apps that don't want tables."""
+    def rows(sql):
+        cur = conn.execute(sql, {"s": saint_id})
+        return [{c[0]: v for c, v in zip(cur.description, row) if v is not None} for row in cur]
+    return {
+        **rows("SELECT id, kind, name, scope, scope_note FROM saint WHERE id = :s")[0],
+        "external_ids": rows("SELECT scheme, value FROM external_id WHERE saint = :s ORDER BY scheme"),
+        "names": rows("SELECT text, kind, language FROM name WHERE saint = :s"),
+        "types": [r["type"] for r in rows("SELECT type FROM classification WHERE saint = :s")],
+        "life": rows("SELECT e.kind, date, calendar, p.name place, f.status, f.note FROM life_event e "
+                     "JOIN fact f ON f.id = e.fact LEFT JOIN place p ON p.id = e.place WHERE saint = :s"),
+        # Keeping a saint's feast is venerating them, so observances count too.
+        "venerated_by": rows(f"""{MINE} SELECT church, max(status) status, max(title) title, max(glorified) glorified
+            FROM (SELECT church, v.status, title, glorified FROM mine CROSS JOIN veneration v ON saint = mine.id
+                      JOIN fact f ON f.id = v.fact WHERE f.status IN ('imported', 'accepted')
+                  UNION ALL SELECT o.church, 'venerated', NULL, NULL FROM mine
+                      CROSS JOIN commemoration_saint cs ON cs.saint = mine.id JOIN observance o USING (commemoration)
+                      JOIN fact f ON f.id = o.fact JOIN fact g ON g.id = cs.fact
+                      WHERE f.status IN ('imported', 'accepted') AND g.status IN ('imported', 'accepted'))
+            GROUP BY church"""),
+        "feasts": rows(MINE + "SELECT c.title, o.day, o.occasion, o.if_before_pascha, o.calendar, "
+                       "group_concat(o.church, ', ') kept_by "
+                       "FROM mine CROSS JOIN commemoration_saint cs ON mine.id = cs.saint JOIN commemoration c ON c.id = cs.commemoration "
+                       "JOIN observance o ON o.commemoration = c.id "
+                       "JOIN fact f ON f.id = o.fact JOIN fact g ON g.id = cs.fact "
+                       "WHERE f.status IN ('imported', 'accepted') AND g.status IN ('imported', 'accepted') "
+                       "GROUP BY c.id, o.day, o.occasion ORDER BY o.day"),
+    }
+
+
+def check(conn: sqlite3.Connection) -> None:
+    """ValueError unless exactly the confirmed saints are kept by an Orthodox church."""
+    kept = {r[0] for r in conn.execute(KEPT)}
+    wrong = [f"{name} ({id_}): {scope}, but {'' if id_ in kept else 'not '}kept"
+             for id_, name, scope in conn.execute(
+                 "SELECT id, name, scope FROM saint WHERE merged_into IS NULL")
+             if (scope == "confirmed") != (id_ in kept)]
+    if wrong:
+        raise ValueError("\n".join(wrong))

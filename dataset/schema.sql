@@ -1,0 +1,96 @@
+-- The published data set: a file built from scratch by the `dataset` command, never the
+-- crawl database, so there are no migrations and no Postgres version.
+-- Design: docs/superpowers/specs/2026-12-30-saint-dataset-design.md
+PRAGMA foreign_keys = ON;
+
+CREATE TABLE list (           -- every fixed list, as data
+    list   TEXT NOT NULL,     -- 'church', 'occasion', 'type', ...
+    id     TEXT NOT NULL,
+    parent TEXT,
+    PRIMARY KEY (list, id),
+    FOREIGN KEY (list, parent) REFERENCES list(list, id)
+);
+CREATE TABLE saint (
+    id         TEXT PRIMARY KEY,
+    kind       TEXT NOT NULL CHECK (kind IN ('person', 'group', 'angel')),
+    name       TEXT NOT NULL,
+    scope      TEXT NOT NULL CHECK (scope IN ('confirmed', 'candidate', 'out_of_scope')),
+    scope_note TEXT,
+    merged_into TEXT REFERENCES saint(id)      -- found to be the same as this saint; the id stays
+);
+CREATE TABLE group_member (
+    saint_group TEXT NOT NULL REFERENCES saint(id),
+    member      TEXT NOT NULL REFERENCES saint(id),
+    PRIMARY KEY (saint_group, member)
+);
+CREATE TABLE external_id (
+    saint TEXT NOT NULL REFERENCES saint(id), scheme TEXT NOT NULL, value TEXT NOT NULL,
+    PRIMARY KEY (scheme, value)
+);
+CREATE TABLE place (id TEXT PRIMARY KEY, name TEXT NOT NULL, modern_country TEXT, wikidata TEXT UNIQUE,
+                    latitude REAL, longitude REAL);
+CREATE TABLE commemoration (
+    id     TEXT PRIMARY KEY,
+    title  TEXT NOT NULL
+);
+
+CREATE TABLE fact (
+    id     TEXT PRIMARY KEY,         -- says what it is about: 'name:s000001:Amos'
+    status TEXT NOT NULL CHECK (status IN ('imported', 'accepted', 'disputed', 'rejected')),
+    note   TEXT,
+    CHECK (status != 'rejected' OR note IS NOT NULL)
+);
+CREATE TABLE evidence (
+    fact      TEXT NOT NULL REFERENCES fact(id),
+    source    TEXT NOT NULL,
+    locator   TEXT NOT NULL,
+    retrieved TEXT NOT NULL,
+    supports  INTEGER NOT NULL DEFAULT 1,
+    PRIMARY KEY (fact, locator)
+);
+
+CREATE TABLE name (
+    fact TEXT PRIMARY KEY REFERENCES fact(id), saint TEXT NOT NULL REFERENCES saint(id),
+    text TEXT NOT NULL, kind TEXT NOT NULL, language TEXT, script TEXT
+);
+CREATE TABLE life_event (
+    fact TEXT PRIMARY KEY REFERENCES fact(id), saint TEXT NOT NULL REFERENCES saint(id),
+    kind TEXT NOT NULL, date TEXT, calendar TEXT CHECK (calendar IN ('julian', 'gregorian')),
+    place TEXT REFERENCES place(id), manner TEXT, as_written TEXT
+);
+CREATE TABLE veneration (
+    fact TEXT PRIMARY KEY REFERENCES fact(id), saint TEXT NOT NULL REFERENCES saint(id),
+    church TEXT NOT NULL, status TEXT NOT NULL CHECK (status IN ('universal', 'local', 'venerated', 'not_venerated')),
+    title TEXT, glorified TEXT
+);
+CREATE TABLE commemoration_saint (    -- which saint an entry means is a judgement, so a fact
+    fact TEXT PRIMARY KEY REFERENCES fact(id),
+    commemoration TEXT NOT NULL REFERENCES commemoration(id), saint TEXT NOT NULL REFERENCES saint(id)
+);
+CREATE TABLE observance (             -- who keeps it, when, and as what
+    fact TEXT PRIMARY KEY REFERENCES fact(id),
+    commemoration TEXT NOT NULL REFERENCES commemoration(id),
+    church TEXT NOT NULL, day TEXT NOT NULL, occasion TEXT NOT NULL,
+    calendar TEXT NOT NULL DEFAULT 'church' CHECK (calendar IN ('church', 'coptic')),
+    if_before_pascha TEXT             -- 'pascha+1': the day it moves to
+);
+CREATE TABLE classification (
+    fact TEXT PRIMARY KEY REFERENCES fact(id), saint TEXT NOT NULL REFERENCES saint(id), type TEXT NOT NULL
+);
+CREATE TABLE relationship (
+    fact TEXT PRIMARY KEY REFERENCES fact(id), saint TEXT NOT NULL REFERENCES saint(id),
+    kind TEXT NOT NULL CHECK (kind IN ('parent', 'spouse', 'sibling', 'teacher', 'companion')),
+    other_saint TEXT NOT NULL REFERENCES saint(id)      -- saint is the <kind> of other_saint
+);
+CREATE TABLE text (
+    fact TEXT PRIMARY KEY REFERENCES fact(id), saint TEXT NOT NULL REFERENCES saint(id),
+    kind TEXT NOT NULL CHECK (kind IN ('life', 'summary')), language TEXT NOT NULL,
+    body TEXT NOT NULL CHECK (body != ''), license TEXT NOT NULL CHECK (license != ''),
+    attribution TEXT NOT NULL CHECK (attribution != '')
+);
+
+CREATE INDEX name_saint ON name (saint);
+CREATE INDEX life_event_saint ON life_event (saint);
+CREATE INDEX commemoration_saint_saint ON commemoration_saint (saint);
+CREATE INDEX observance_commemoration ON observance (commemoration);
+CREATE INDEX evidence_fact ON evidence (fact);

@@ -1,7 +1,7 @@
 """Publishes the approved catalog for the Android app (the ``export`` subcommand).
 
 Writes a small SQLite file (text, links, credits) and a folder of resized images.
-Only what ``curation.json`` approves is exported, on top of the license gate the
+Only what ``decisions.jsonl`` approves is exported, on top of the license gate the
 ``Storage.export_*`` queries already apply. Full rebuild of the database each run.
 """
 

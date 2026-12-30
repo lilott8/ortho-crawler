@@ -69,7 +69,7 @@ Set `database.backend` to `"postgres"` or `"sqlite"`.
 ## Usage
 
 Each thing the scraper can do is its own subcommand — `wiki`, `icons`,
-`saints`, `enrich`, `calendar`, `dedupe`, `notify`, `stats`, `review`, `all`, `curate`, `export`. All of them
+`saints`, `enrich`, `calendar`, `dedupe`, `notify`, `stats`, `review`, `all`, `curate`, `export`, `dataset`. All of them
 share `-c/--config` and `-v/--verbose`; the ingest subcommands (`wiki`,
 `icons`, `saints`, `enrich`, `calendar`, `dedupe`, `notify`, `all`) also share `--loop` for a
 continuously-running process, and `icons`/`all` additionally take
@@ -111,7 +111,7 @@ continuously-running process, and `icons`/`all` additionally take
 # Read-only coverage report (saints with bios/feast days, needs-review, icons):
 ./.venv/bin/python main.py stats --config scraper.conf
 
-# Read-only worklist: HOCON correction stubs for the needs-review pile:
+# Read-only worklist: lines for `decisions.jsonl` for the needs-review pile:
 ./.venv/bin/python main.py review --config scraper.conf
 
 # Everything in one supervised process (wiki, saints, calendar, dedupe, icons,
@@ -147,8 +147,8 @@ specifically Orthodox ones. Icons are always decided by hand.
   everything already decided.
 - **To check automatic decisions**, show "Approved" or "Rejected" in `curate`; they come
   first and are labelled. A decision, yours or automatic, is never changed by a later run;
-  to have the rule decide again, delete its entry.
-- **`curation.json`** holds the decisions. Commit it: the database can be rebuilt from
+  to have the rule decide again, delete its lines.
+- **`decisions.jsonl`** holds the decisions. Commit it: the database can be rebuilt from
   its sources, the decisions can't. Items are keyed by Wikidata id or a hash of the
   icon's address, never by row id.
 - **To check possible duplicates**, choose "Possible duplicates" in `curate`. "To decide"
@@ -479,7 +479,9 @@ have at all**, which is what makes a "who is commemorated today" view possible.
 
 One leap year is the entire calendar: the data is cyclical (of 908 slavic
 commemorations, exactly 2 differed between 2024 and 2025, and both were
-liturgical rubrics). A run is **24 requests** — twelve whole-month calls per
+liturgical rubrics). The greatest saints are listed apart, among feasts that move with
+Pascha, so the next year is read too and only feasts on the same date in both are kept.
+A run is **48 requests** — twenty-four whole-month calls per
 tradition — and takes about 25 seconds.
 
 Two design points worth knowing, because they're unusual for this codebase:
@@ -530,30 +532,66 @@ the first run (of `dedupe`, `review` or `curate`) takes a few minutes.
 Automation can't resolve everything: some saints get no Wikidata QID from
 Wikipedia (needs-review), Wikidata sometimes lacks a feast day, and an
 OrthodoxWiki page title occasionally matches no saint. You patch the **high-value
-few** with a declarative `corrections { }` block in the config (version control is
-the audit trail), applied on every run:
+few** in **`decisions.jsonl`**, next to the approvals made in `curate`. It has one
+decision per line, is read at the start of every run, and Git keeps its history:
 
-- **`saint_qid`** (`{ name, qid }`) — give a needs-review saint a QID; it's
-  rescued *and* its Wikidata facts load on the same run.
-- **`feast`** (`{ qid, days, remove }`) — `days` curates feast day(s), applied at
-  top weight so the curated date sorts first (added to, not replacing, any
-  others). `remove` suppresses specific wrong date(s) contributed by *other*
-  sources (e.g. a bad Wikidata feast claim) — `feast_day` is a union field, so
-  nothing else can make a bad date disappear.
-- **`owiki_qid`** (`{ title, qid }`) — map an OrthodoxWiki page straight to a QID. Use
-  `qid = "none"` for a page that belongs to no saint.
-- **`orthocal_qid`** (`{ name, qid }`) — declare that an orthocal commemoration
-  string *is* a saint you already have. The string becomes another name of that saint.
-- **`same_saint`**, **`different_saints`** (`["name or QID", "name or QID"]`) — join two
-  saints, or keep them apart for good. The same as deciding the pair in `curate`.
+```json
+{"key": "feast:Q2469151", "days": ["12-13"], "remove": ["12-26"], "note": "Herman of Alaska"}
+```
 
-Run **`review`** to get the worklist: it prints ready-to-edit HOCON
-correction stubs (`{ name = "…", qid = "" }`) for the needs-review pile,
-unmatched OrthodoxWiki pages, pairs that may be one saint, and saints whose
+| Key | Fields | What it does |
+|---|---|---|
+| `saint:<QID>`, `icon:<hash>` | `status`: `approved` or `rejected`, `name` (icons: `saints`) | What the app gets. Made in `curate`, or by `saints` (`"auto": true`). |
+| `pair:<hash>` | `status`: `same` or `different`, `pair`: two names or QIDs | Joins two saints, or keeps them apart for good. Made in `curate`. |
+| `feast:<QID>` | `days`, `remove` | `days` are listed first, added to any others. `remove` drops wrong dates that came from *other* sources; nothing else can. |
+| `qid:<display name>` | `qid` | Gives a needs-review saint a QID; its Wikidata facts load on the same run. |
+| `owiki:<page title>` | `qid`, or `"none"` | Maps an OrthodoxWiki page to a saint, or to nobody. |
+| `orthocal:<commemoration>` | `qid` | Says a calendar entry *is* a saint you already have. It becomes another name of that saint. |
+| `entry:<commemoration>` | `saints`: ids like `s000001`, may be empty; `occasion` | Data set only: whom a calendar entry is about, when it names several people or an event. |
+| `scope:<saint id>` | `scope`: `candidate` or `out_of_scope`, `note` | Data set only: keeps a saint out, whatever the calendars say. |
+| `fact:<id of the fact>` | `status`: `accepted`, `disputed` or `rejected`, `note` | Data set only: rules on one fact, such as `fact:name:s000001:Amos`. |
+| `fact:<id of the fact>` | `record`: the whole fact, with its `evidence` | Data set only: adds a fact no source gives us. `test_dataset.jsonl` has examples of every kind. |
+
+Any decision can have a `note`. To change one, edit its line or add another below:
+the last line for a key wins. A line that can't be right (an unknown key, February 30)
+stops the run and is named. Lines starting with `#` are ignored.
+
+Run **`review`** to get the worklist: it prints lines to fill in for the needs-review
+pile, unmatched OrthodoxWiki pages, pairs that may be one saint, saints whose
 orthocal and Wikidata feast days disagree completely, and dates that may be Julian
-observance (13 days late) — capped to keep you
-focused on the few that matter. Fill in the QIDs, paste into your `.conf`,
-re-run.
+observance (13 days late) — capped to keep you focused on the few that matter.
+
+### The data set (`dataset`)
+
+A curated data set of the saints of the Eastern Orthodox Church, apart from the app's
+catalog. Run `calendar` first, then:
+
+```sh
+./.venv/bin/python main.py dataset --config lilott8.conf --version 0.1.0
+```
+
+It writes a release to `build/dataset`, replacing the one there:
+
+- `saints.sqlite`, and the same tables as one JSONL file each in `records/`;
+- `saints.jsonl`: one document per saint, with names, dates and feasts joined;
+- `texts.jsonl`: the lives, kept apart because their licenses are stricter than the facts';
+- `datapackage.json`, which describes every file and field, and `CHANGES.md`.
+
+**Only confirmed saints are released**: those whom an Eastern Orthodox church keeps, by its
+calendar or a `veneration` fact. The rest are listed in `build/review.txt`, with calendar
+entries that belong to nobody yet. Every fact says where it comes from.
+
+Commit the files that can't be made again: `decisions.jsonl` and
+**`dataset/saint_ids.jsonl`**, the permanent ids. An id is never changed or reused; when two
+saints turn out to be one, the later id points to the other.
+
+If a saint of the last release disappears and nobody joined them to another or decided it,
+nothing is released and they are named. Usually the calendar renamed an entry: join the two
+names. If the loss is right, add `--allow-losses`. The comparison uses
+`dataset/released.txt`, a list the command writes; commit it too.
+
+**Don't pass a release on yet.** The feast days come from orthocal.info, whose author should
+be asked first. Don't write it into `published/` either: pushing that folder makes it public.
 
 ### Visibility (`stats`)
 
@@ -567,13 +605,17 @@ the quick answer to "what do we actually have, and where are the gaps."
 
 | File | Purpose |
 | --- | --- |
-| [`main.py`](main.py) | CLI entry point: one subcommand per operation (`wiki`, `icons`, `saints`, `enrich`, `calendar`, `dedupe`, `notify`, `stats`, `review`, `all`, `export`). |
+| [`main.py`](main.py) | CLI entry point: one subcommand per operation (`wiki`, `icons`, `saints`, `enrich`, `calendar`, `dedupe`, `notify`, `stats`, `review`, `all`, `curate`, `export`, `dataset`). |
 | [`orthocal.py`](orthocal.py) | orthocal.info calendar source: month fetch, rubric denylist, commemoration-string cleaning. |
 | [`dedupe.py`](dedupe.py) | Finds different names of one saint. |
 | [`curate.py`](curate.py), [`curate.html`](curate.html) | The local approval page. |
 | [`saint_rule.py`](saint_rule.py) | Decides clear-cut saints automatically. |
-| [`curation.py`](curation.py) | Reads and writes `curation.json`; makes the permanent ids. |
+| [`curation.py`](curation.py) | Reads, checks and adds to `decisions.jsonl`; makes the permanent ids. |
 | [`export.py`](export.py) | Writes the approved catalog and its images for the Android app. |
+| [`dataset.py`](dataset.py), [`dataset/`](dataset) | The data set's tables, fixed lists, field descriptions and permanent ids. |
+| [`dataset_build.py`](dataset_build.py) | Turns saints, claims and decisions into the data set's records. |
+| [`dataset_release.py`](dataset_release.py) | Checks the data set and writes a release. |
+| [`saint_ids.py`](saint_ids.py) | Hands out permanent saint ids. |
 | [`config.py`](config.py) | HOCON loading + duration parsing into typed dataclasses. |
 | [`mediawiki.py`](mediawiki.py) | Async MediaWiki API client (category enumeration, content fetch). |
 | [`ratelimit.py`](ratelimit.py) | Token-bucket + concurrency limiter. |
@@ -583,7 +625,7 @@ the quick answer to "what do we actually have, and where are the gaps."
 | [`db_driver.py`](db_driver.py) | What a database driver must provide. |
 | [`storage_postgres.py`](storage_postgres.py) | PostgreSQL driver (asyncpg). |
 | [`storage_sqlite.py`](storage_sqlite.py) | SQLite driver (aiosqlite) and its migrations. |
-| [`saint_ledger.py`](saint_ledger.py) | Saint claims, operator corrections, and the served saint columns. |
+| [`saint_ledger.py`](saint_ledger.py) | Saint claims, corrections, and the served saint columns. |
 | [`content_store.py`](content_store.py) | Downloaded files on disk, named by their hash, with credit sidecars. |
 | [`scraper.py`](scraper.py) | Discovery + crawl orchestration (wiki). |
 | [`license_gate.py`](license_gate.py) | Per-record, fail-closed license verification gate. |

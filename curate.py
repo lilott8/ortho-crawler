@@ -1,7 +1,7 @@
 """Local approval page for the app's catalog (the ``curate`` subcommand).
 
 Shows one saint, icon or pair of names that may be one saint at a time and writes each
-decision to ``curation.json`` straight away. The catalog itself only changes when asked
+decision to ``decisions.jsonl`` straight away. The catalog itself only changes when asked
 to apply the decided pairs, which runs ``dedupe``.
 """
 
@@ -189,9 +189,9 @@ def make_server(items: List[dict], decisions_path: str, port: int,
             except (ValueError, KeyError, TypeError) as exc:
                 return self._reply(400, json.dumps({"error": str(exc)}).encode("utf-8"))
             with lock:
-                # Start from the file, so edits made outside this page aren't undone.
-                current = {**curation.load(decisions_path), item["key"]: entry}
-                curation.save(decisions_path, current)
+                curation.append(decisions_path, {item["key"]: entry})
+                # Read the file again, for edits made outside this page.
+                current = curation.load(decisions_path)
                 decisions.clear()
                 decisions.update(current)
             self._reply(200, b"{}")

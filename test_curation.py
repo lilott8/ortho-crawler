@@ -4,18 +4,22 @@ Run: ./.venv/bin/python test_curation.py
 
 from __future__ import annotations
 
+import contextlib
 import http.client
+import io
 import json
 import logging
 import os
 import sqlite3
 import tempfile
 import threading
+from types import SimpleNamespace
 
 from PIL import Image
 
 import curation
 import export
+import main
 from curate import build_items, build_pairs, make_server
 from dedupe import build_saints, plan
 
@@ -32,20 +36,133 @@ def icon(id, uri, path, **kw):
             "attribution": "Museum", "local_path": path, **kw}
 
 
-def test_file():
+def test_decisions_file():
     with tempfile.TemporaryDirectory() as d:
-        path = os.path.join(d, "c.json")
+        path = os.path.join(d, "d.jsonl")
+        yes, no = ({"status": x, "name": "Ж"} for x in ("approved", "rejected"))
         assert curation.load(path) == {}
-        curation.save(path, {"saint:Q1": {"status": "approved", "name": "Ж"}})
-        assert curation.load(path)["saint:Q1"]["name"] == "Ж"
-        with open(path, "w") as fh:
-            fh.write("{ damaged")
+        assert curation.append(path, {"saint:Q1": yes}) == 1
+        assert curation.append(path, {"saint:Q1": yes}) == 0, "no line for no change"
+        curation.append(path, {"saint:Q1": no})
+        assert curation.load(path) == {"saint:Q1": no}, "the last line wins"
+        with open(path, encoding="utf-8") as fh:
+            assert len(fh.readlines()) == 2, "history stays"
+
+
+def test_file_without_final_newline():
+    with tempfile.TemporaryDirectory() as d:
+        path = os.path.join(d, "d.jsonl")
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write('{"key": "feast:Q1", "days": ["02-29"]}')      # typed by hand
+        curation.append(path, {"feast:Q2": {"remove": ["05-11"]}})
+        assert set(curation.load(path)) == {"feast:Q1", "feast:Q2"}
+        with open(path, "a", encoding="utf-8") as fh:
+            fh.write('\n# {"key": "feast:Q3", "days": []}\n')
+        assert set(curation.load(path)) == {"feast:Q1", "feast:Q2"}, "comments decide nothing"
+
+
+NAME = ('{"record": "name", "saint": "s000001", "text": "Amos", "kind": "baptismal", "evidence": '
+        '[{"source": "oca.org", "locator": "https://x", "retrieved": "2026-12-30"}]}')
+
+
+def test_damaged_line_is_named():
+    good = '{"key": "owiki:Mary", "qid": "none", "note": "about the name"}\n'
+    with tempfile.TemporaryDirectory() as d:
+        path = os.path.join(d, "d.jsonl")
+        for bad in ('{"key": "saint:Q1", "sta', '[1]', '{"status": "approved"}',
+                    '{"key": "sant:Q1", "status": "approved", "name": "x"}',
+                    '{"key": "saint:Q1", "status": "maybe", "name": "x"}',
+                    '{"key": "saint:Q1", "status": "approved"}',
+                    '{"key": "icon:abc", "status": "approved", "name": "x"}',
+                    '{"key": "feast:Q1", "days": ["02-30"]}', '{"key": "feast:Q1"}',
+                    '{"key": "feast:Q1", "days": "02-20"}', '{"key": "feast:Nicholas", "days": []}',
+                    '{"key": "qid:Foo", "qid": "none"}', '{"key": "orthocal:Foo", "qid": ""}',
+                    '{"key": "pair:000000000000", "status": "same", "pair": ["a", "b"]}',
+                    '{"key": "pair:000000000000", "status": "same", "pair": ["a"]}',
+                    '{"key": "entry:Peter and Paul"}', '{"key": "entry:Peter and Paul", "saints": ["Q1"]}',
+                    '{"key": "entry:Peter and Paul", "saints": [], "occasion": "party"}',
+                    '{"key": "scope:s000001", "scope": "confirmed", "note": "x"}',
+                    '{"key": "scope:s000001", "scope": "candidate"}',
+                    '{"key": "scope:Q1", "scope": "candidate", "note": "x"}',
+                    '{"key": "fact:name:s000001:Amos", "status": "rejected"}',
+                    '{"key": "fact:name:s000001:Amos", "status": "good", "note": "x"}',
+                    '{"key": "fact:name:s000001:Amos", "record": ' + NAME.replace("Amos", "Hosea") + "}",
+                    '{"key": "fact:name:s000001:Amos", "record": '
+                    '{"record": "name", "saint": "s000001", "text": "Amos", "kind": "variant"}}',
+                    '{"key": "fact:saint:s000001", "record": {"record": "saint", "id": "s000001"}}'):
+            with open(path, "w", encoding="utf-8") as fh:
+                fh.write(good + bad)
+            for use in (curation.load, lambda p: curation.append(p, {"feast:Q2": {"days": ["01-01"]}})):
+                try:
+                    use(path)
+                except ValueError as exc:
+                    assert "line 2" in str(exc), (bad, exc)
+                else:
+                    raise AssertionError(f"must be refused: {bad}")
+            with open(path, encoding="utf-8") as fh:
+                assert fh.read() == good + bad, "a damaged file is left as it is"
+        # Cut in the middle of a letter, as by a crash.
+        with open(path, "wb") as fh:
+            fh.write(good.encode() + '{"key": "owiki:Ж'.encode()[:-1])
         try:
             curation.load(path)
-        except ValueError:
-            pass
+        except ValueError as exc:
+            assert "line 2" in str(exc), exc
         else:
-            raise AssertionError("a damaged file must stop the run")
+            raise AssertionError("must be refused")
+        good_ones = ('{"key": "fact:name:s000001:Amos", "record": ' + NAME + "}",
+                     '{"key": "fact:name:s000001:Amos", "status": "rejected", "note": "x"}',
+                     '{"key": "scope:s000001", "scope": "out_of_scope", "note": "x"}',
+                     '{"key": "entry:Repose of St X", "saints": ["s000001"], "occasion": "repose"}')
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write("\n".join(good_ones))
+        assert len(curation.load(path)) == 3
+        # A bad new decision must not reach the file either.
+        os.remove(path)
+        try:
+            curation.append(path, {"feast:Q2": {"days": ["13-01"]}})
+        except ValueError:
+            assert not os.path.exists(path)
+        else:
+            raise AssertionError("a bad decision must be refused")
+
+
+def test_corrections_from_decisions():
+    decisions = {
+        "feast:Q1": {"days": ["04-28"], "remove": ["05-11"]}, "feast:Q2": {"remove": ["01-17"]},
+        "qid:Foo": {"qid": "Q3"}, "owiki:Bar: a title": {"qid": "none"}, "orthocal:Baz": {"qid": "Q4"},
+        "saint:Q9": {"status": "approved", "name": "x"}}
+    c = curation.corrections(decisions)
+    assert c.feast == {"Q1": ["04-28"]} and c.feast_remove == {"Q1": ["05-11"], "Q2": ["01-17"]}
+    assert (c.saint_qid, c.owiki_qid, c.orthocal_qid) == (
+        {"Foo": "Q3"}, {"Bar: a title": "none"}, {"Baz": "Q4"})
+    with tempfile.TemporaryDirectory() as d:
+        path = os.path.join(d, "d.jsonl")
+        cfg = SimpleNamespace(saints=SimpleNamespace(curation_path=path), corrections=None)
+        curation.append(path, decisions)
+        main._read_decisions(cfg)
+        assert cfg.corrections == c
+        curation.append(path, {"feast:Q2": {"remove": ["01-18"]}})
+        main._read_decisions(cfg)
+        assert cfg.corrections.feast_remove["Q2"] == ["01-18"], "each pass reads it again"
+        cfg.saints.curation_path = None
+        main._read_decisions(cfg)       # wiki, icons, notify: no decisions needed
+
+
+def test_review_prints_lines_to_paste():
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out):
+        main._print_worklist(['A "b"'], ["Title"], [("One", "Two")],
+                             [("N", "Q1", ["01-01"], ["01-02"])], [("M", "Q2", "01-14", "01-01", "X")])
+    lines = [x for x in out.getvalue().splitlines() if x.startswith('# {"key"')]
+    keys = [json.loads(x[2:].split("   # ")[0])["key"] for x in lines]
+    assert keys == ['qid:A "b"', "owiki:Title", curation.pair_key("One", "Two"),
+                    "feast:Q1", "feast:Q2"]
+    with tempfile.TemporaryDirectory() as d:
+        path = os.path.join(d, "d.jsonl")
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(out.getvalue())
+        assert curation.load(path) == {}, "pasting the worklist decides nothing"
 
 
 def test_page():
@@ -58,7 +175,7 @@ def test_page():
     with tempfile.TemporaryDirectory() as d:
         path = os.path.join(d, "c.json")
         # A decision about something no longer in the database is kept.
-        curation.save(path, {"saint:Q99": {"status": "approved", "name": "Gone"}})
+        curation.append(path, {"saint:Q99": {"status": "approved", "name": "Gone"}})
         server = make_server(items, path, 0)
         port = server.server_address[1]
         threading.Thread(target=server.serve_forever, daemon=True).start()
@@ -82,7 +199,7 @@ def test_page():
         saved = curation.load(path)
         assert saved[i] == {"status": "approved", "name": "Nicholas", "saints": ["saint:Q1"]}
         assert "saint:Q99" in saved
-        curation.save(path, {**saved, "saint:Q98": {"status": "approved", "name": "Outside"}})
+        curation.append(path, {**saved, "saint:Q98": {"status": "approved", "name": "Outside"}})
         assert call("POST", "/decide", ok)[0] == 200
         assert "saint:Q98" in curation.load(path), "edits made outside the page survive"
         server.shutdown()
@@ -194,7 +311,11 @@ def test_export():
 
 
 if __name__ == "__main__":
-    test_file()
+    test_decisions_file()
+    test_file_without_final_newline()
+    test_damaged_line_is_named()
+    test_corrections_from_decisions()
+    test_review_prints_lines_to_paste()
     test_page()
     test_pairs()
     test_export()

@@ -531,6 +531,17 @@ class Storage:
                JOIN sources src ON src.id = c.source_id
                WHERE c.field = 'feast_day'""")
 
+    async def dataset_claims(self) -> List[dict]:
+        """Every claim with the main saint it belongs to, the name the source gave
+        (``claimed_as``), the source and when we saw it: the data set's evidence."""
+        return await self.driver.fetch(
+            """SELECT COALESCE(own.merged_into, own.id) AS saint_id,
+                      own.canonical_name AS claimed_as, c.field, c.value,
+                      src.name AS source, c.observed_at
+               FROM saint_claims c
+               JOIN saints own ON own.id = c.saint_id
+               JOIN sources src ON src.id = c.source_id""")
+
     async def wikipedia_titles(self, since: datetime) -> Dict[str, Optional[str]]:
         """{title: the article it leads to, None if none} for lookups made after ``since``."""
         rows = await self.driver.fetch(

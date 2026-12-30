@@ -16,6 +16,7 @@ from types import SimpleNamespace
 
 from config import (Corrections, DatabaseConfig, HttpConfig, LicensePolicy, SaintsConfig,
                     select_policy)
+from http_client import HttpError
 from icon_pipeline import IconPipeline, IconRunStats
 from icon_sources import RawRecord
 from saint_sources import (_parse_month_day, build_name_index,
@@ -517,25 +518,93 @@ async def test_feast_correction_remove():
 
 
 def test_corrections_config():
+    """Decisions moved out of the config; an old block must not be ignored in silence."""
     from config import load_config
-    conf = (
-        'scraper { api_url = "https://x/api.php", user_agent = "t (a@b.c)" }\n'
-        'database { backend = "sqlite", path = "x.db" }\n'
-        'corrections {\n'
-        '  saint_qid = [ { name = "Foo", qid = "Q1" } ]\n'
-        '  feast = [ { qid = "Q1", days = ["11-13", "01-27"], remove = ["12-25"] }\n'
-        '            { qid = "Q3", days = ["04-28"] }, { qid = "Q3", days = ["01-04"] } ]\n'
-        '  owiki_qid = [ { title = "Bar", qid = "Q2" } ]\n'
-        '}\n')
     p = os.path.join(tempfile.mkdtemp(), "c.conf")
-    with open(p, "w") as fh:
-        fh.write(conf)
-    c = load_config(p)
-    assert c.corrections.saint_qid == {"Foo": "Q1"}, c.corrections.saint_qid
-    assert c.corrections.feast == {
-        "Q1": ["11-13", "01-27"], "Q3": ["04-28", "01-04"]}, c.corrections.feast
-    assert c.corrections.feast_remove == {"Q1": ["12-25"]}, c.corrections.feast_remove
-    assert c.corrections.owiki_qid == {"Bar": "Q2"}, c.corrections.owiki_qid
+
+    def load(corrections):
+        with open(p, "w") as fh:
+            fh.write('scraper { api_url = "https://x/api.php", user_agent = "t (a@b.c)" }\n'
+                     'database { backend = "sqlite", path = "x.db" }\n' + corrections)
+        return load_config(p).corrections
+    assert not load("") and not load("corrections { saint_qid = [], feast = [] }")
+    try:
+        load('corrections { saint_qid = [], feast = [ { qid = "Q1", days = ["11-13"] } ] }')
+    except ValueError as exc:
+        assert "decisions.jsonl" in str(exc)
+    else:
+        raise AssertionError("corrections in the config must be refused")
+
+
+async def test_calendar_feasts():
+    """The greatest saints are only under `feasts`, next to days that move with Pascha."""
+    from orthocal import fetch_tradition_year
+    nicholas = "St Nicholas the Wonderworker, Abp. of Myra in Lycia"
+
+    class Http:
+        def __init__(self, down=()):
+            self.down = down
+
+        async def get_json(self, url):
+            year, month = map(int, url.rstrip("/").split("/")[-2:])
+            if (year, month) in self.down:
+                raise HttpError("down")
+
+            def day(d, saints=(), feasts=()):
+                return {"year": year, "month": month, "day": d,
+                        "saints": list(saints), "feasts": list(feasts) or None}
+            if month == 12:
+                return [day(6, [nicholas, "Theophilus"], [nicholas]),
+                        day(21 if year == 2024 else 20, feasts=["Saturday before Nativity"]),
+                        day(24, feasts=["Forefeast of Nativity"]), day(25, feasts=["Nativity of Christ"])]
+            return [day(29, ["John Cassian"])] if (year, month) == (2024, 2) else []
+
+    days = await fetch_tradition_year(Http(), 2024, "slavic")
+    assert days == ({nicholas: {"12-06"}, "Theophilus": {"12-06"}, "Nativity of Christ": {"12-25"},
+                     "John Cassian": {"02-29"}}, set()), days
+    # Without the second year nobody can tell what moves: no feasts, but still the saints.
+    days = await fetch_tradition_year(Http(down=[(2025, 12)]), 2024, "slavic")
+    assert days == ({nicholas: {"12-06"}, "Theophilus": {"12-06"}, "John Cassian": {"02-29"}}, {"12"}), days
+    days = await fetch_tradition_year(Http(down=[(2024, 12)]), 2024, "slavic")
+    assert days == ({"John Cassian": {"02-29"}}, {"12"}), days
+
+
+async def test_failed_month_keeps_its_days():
+    import main
+    from unittest.mock import patch
+    from config import load_config
+
+    down = set()
+
+    class Http:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *exc):
+            return None
+
+        async def get_json(self, url):
+            year, month = map(int, url.rstrip("/").split("/")[-2:])
+            if (year, month) in down:
+                raise HttpError("down")
+            day = {7: 23, 9: 22}.get(month)
+            return [{"year": year, "month": month, "day": day, "saints": ["Phocas"]}] if day else []
+
+    with tempfile.TemporaryDirectory() as d:
+        config = load_config("scraper.conf")
+        config.database = DatabaseConfig(backend="sqlite", path=os.path.join(d, "t.db"))
+        config.orthocal.enabled, config.orthocal.traditions = True, ["slavic"]
+        db = await create_storage(config.database)
+        await db.apply_schema()
+        try:
+            with patch.object(main, "_open_http", lambda *a: Http()):
+                for failing in ((), ((2024, 9),), ((2025, 9),)):
+                    down.clear()
+                    down.update(failing)
+                    await main.run_calendar(config, db)
+                    assert {c["value"] for c in await db.feast_day_claims()} == {"07-23", "09-22"}, failing
+        finally:
+            await db.close()        # or its thread keeps a failed run alive
 
 
 async def _saint(db, sid):
@@ -550,6 +619,8 @@ if __name__ == "__main__":
     test_feast_day_parse()
     test_guess_saint_name()
     test_corrections_config()
+    asyncio.run(test_calendar_feasts())
+    asyncio.run(test_failed_month_keeps_its_days())
     asyncio.run(test_storage())
     asyncio.run(test_coverage())
     asyncio.run(test_multi_valued_storage())

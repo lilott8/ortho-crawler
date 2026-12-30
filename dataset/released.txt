@@ -1,0 +1,1231 @@
+s000004 Andrei Rublev
+s000005 Paisios of Mount Athos
+s000006 Joshua
+s000014 Simon the Zealot
+s000015 Vladimir the Great
+s000021 James, brother of Jesus
+s000023 Mark the Evangelist
+s000024 Augustine of Canterbury
+s000028 Stylianos of Paphlagonia
+s000031 Theodore Tiron
+s000041 Pope Gregory I
+s000042 Clement of Rome
+s000043 Andrew the Apostle
+s000044 Matthew the Apostle
+s000045 Thomas the Apostle
+s000046 Philip the Apostle
+s000047 Ambrose
+s000048 John Chrysostom
+s000050 Jude Thaddeus the Apostle
+s000051 Pope Leo I
+s000053 James the Great
+s000054 Gregory of Nazianzus
+s000055 John the Apostle
+s000056 Matthias the Apostle
+s000057 Athanasius of Alexandria
+s000058 James, son of Alphaeus
+s000059 Cyril of Alexandria
+s000062 Basil of Caesarea
+s000063 Benedict of Nursia
+s000064 Nicholas of Myra
+s000065 Hilary of Poitiers
+s000069 Joel (prophet)
+s000075 Saint George
+s000080 John of Damascus
+s000090 Moses the Hungarian
+s000097 Cosmas and Damian
+s000102 Brigid of Kildare
+s000113 Procopius of Ustyug
+s000118 Pope Liberius
+s000125 Pope Agatho
+s000128 Ansgar
+s000132 Innocent of Irkutsk
+s000133 Jonah of Moscow
+s000141 Luke the Evangelist
+s000142 Nicetas the Goth
+s000149 Aidan of Lindisfarne
+s000154 Elijah
+s000155 Martin of Tours
+s000160 Habakkuk
+s000163 Maximus the Greek
+s000164 Saint Sava
+s000168 Sergius and Bacchus
+s000172 Saint Blaise
+s000174 Philotheos Kokkinos
+s000177 Bede
+s000179 Anatolius of Constantinople
+s000181 Clement of Ohrid
+s000182 Jeremiah
+s000188 Willibrord
+s000197 Saint Stephen
+s000215 Sava II
+s000220 Anthony the Great
+s000225 Pope Martin I
+s000229 Proclus of Constantinople
+s000232 Alexander Nevsky
+s000235 Callinicus I of Constantinople
+s000238 Stephen I of Hungary
+s000239 Catherine of Alexandria
+s000241 Saint Gall
+s000246 Saint Lucy
+s000249 Justin Martyr
+s000251 Isaiah
+s000253 Dmitry Donskoy
+s000256 Cyprian
+s000257 Gregory of Nyssa
+s000260 Polycarp
+s000261 Saint Barbara
+s000262 Edward the Martyr
+s000264 Saint Christopher
+s000265 Ezekiel
+s000271 Ephrem the Syrian
+s000272 Agatha of Sicily
+s000275 Elisha
+s000276 Maximus the Confessor
+s000279 Olaf Haraldsson
+s000280 Brendan the Navigator
+s000283 Agnes of Rome
+s000284 Saint Timothy
+s000287 Amos (prophet)
+s000291 Nicholas of Japan
+s000294 Romanos the Melodist
+s000296 Zosimus (martyr)
+s000297 Theodora (wife of Theophilos)
+s000304 Genevieve
+s000305 Columba
+s000306 Saint Nino
+s000307 Mary of Egypt
+s000309 Macrina the Younger
+s000313 Photios I of Constantinople
+s000314 Gregory Palamas
+s000315 Denis of Paris
+s000316 Hezekiah
+s000319 Anastasius of Persia
+s000321 Caesarius of Nazianzus
+s000322 Hilda of Whitby
+s000323 Euphrosyne of Polotsk
+s000324 Xenia of Saint Petersburg
+s000329 Kassia
+s000330 Pelagia
+s000338 Joseph of Arimathea
+s000341 Æthelberht of Kent
+s000352 Phoebe (biblical figure)
+s000355 Daniel of Moscow
+s000356 Theophanes the Confessor
+s000358 Cyril of Jerusalem
+s000360 Julius and Aaron
+s000361 Theognostus of Kiev
+s000366 Athenagoras of Athens
+s000367 Gregory the Illuminator
+s000369 Lazar of Serbia
+s000371 Demetrius of Thessaloniki
+s000372 Dionysius the Areopagite
+s000373 Simeon Stylites
+s000374 Boris I of Bulgaria
+s000376 Sergius of Radonezh
+s000379 Epiphanius of Salamis
+s000384 Sabbas the Sanctified
+s000387 John Climacus
+s000388 Sophronius of Jerusalem
+s000392 Onesimus
+s000394 Columbanus
+s000395 Longinus
+s000406 Saint David
+s000413 John II (archbishop of Novgorod)
+s000414 Oswald of Northumbria
+s000417 Gregory Thaumaturgus
+s000425 Aristides of Athens
+s000428 John of Rila
+s000430 Saint Spyridon
+s000433 Ignatios of Constantinople
+s000434 Simeon of Jerusalem
+s000436 Saint Eligius
+s000437 Theodore the Studite
+s000439 Peter I of Alexandria
+s000440 Mellitus
+s000442 Jovan Vladimir
+s000444 Ephraim the Neomartyr
+s000447 John the Merciful
+s000448 Andrew of Crete
+s000449 John the Russian
+s000450 Saint Pantaleon
+s000452 Fulgentius of Ruspe
+s000454 Mikhail of Tver
+s000456 Symeon the New Theologian
+s000460 Achillius of Larissa
+s000462 Michael of Klopsk
+s000464 Meletius of Antioch
+s000465 Aphrahat
+s000468 Symeon the Metaphrast
+s000472 Euthymius the Great
+s000474 John IV of Constantinople
+s000475 Matrona Nikonova
+s000478 Eudokia of Heliopolis
+s000480 Alypius the Stylite
+s000491 Isaac the Syrian
+s000492 Gennadius of Constantinople
+s000493 Swithun
+s000494 Onuphrius
+s000497 Seven Sleepers
+s000498 Stephen of Perm
+s000499 Hermione of Ephesus
+s000501 Hilarion
+s000504 Xenia of Rome
+s000506 Basil Fool for Christ
+s000508 Patriarch Tikhon of Moscow
+s000510 Anastasius Sinaita
+s000511 Saint Amun
+s000513 Amphilochius of Iconium
+s000515 Obadiah
+s000517 Sabbatius of Solovki
+s000526 Cuthbert
+s000527 Theodore of Tarsus
+s000528 Nicholas Kabasilas
+s000529 Paulinus of York
+s000531 Philip the Evangelist
+s000532 Flavian of Constantinople
+s000533 Lucian of Antioch
+s000541 Arsenius the Great
+s000543 Saint Petroc
+s000553 John of Shanghai and San Francisco
+s000556 Antipas of Pergamum
+s000557 John of Kronstadt
+s000559 Nikolaj Velimirović
+s000563 Leander of Seville
+s000567 Baruch ben Neriah
+s000569 Zechariah (Hebrew prophet)
+s000573 Edith of Wilton
+s000574 Paul Aurelian
+s000578 Vincent of Lérins
+s000581 Gorazd Pavlík
+s000584 Hosea
+s000586 Atticus of Constantinople
+s000597 Ammonas of Egypt
+s000600 Gregory V of Constantinople
+s000601 Isaac of Dalmatia
+s000614 Isidore of Pelusium
+s000620 Wilfrid
+s000630 Kevin of Glendalough
+s000633 Mark of Ephesus
+s000634 Ciarán of Clonmacnoise
+s000638 Chad of Mercia
+s000640 Alexis Toth
+s000645 Nilus of Sinai
+s000646 Anthimus of Nicomedia
+s000651 Bessarion of Egypt
+s000654 Stefan Branković
+s000660 Boris and Gleb
+s000664 Nonna of Nazianzus
+s000666 Luke Voyno-Yasenetsky
+s000667 Forty Martyrs of Sebaste
+s000668 Gregory of Nazianzus the Elder
+s000674 Polyeuctus
+s000681 Polyeuctus of Constantinople
+s000683 Demetrius of Rostov
+s000685 Theophan the Recluse
+s000690 Innocent of Alaska
+s000693 Chariton the Confessor
+s000695 Ignatius Brianchaninov
+s000702 Saint Isidora
+s000703 Andrew the Fool
+s000708 Nicholas Salos of Pskov
+s000721 Peter of Sebaste
+s000724 Poemen
+s000725 Methodios I of Constantinople
+s000733 John Scholasticus
+s000734 Paul I of Constantinople
+s000739 Metrophanes of Byzantium
+s000740 Basil of Ostrog
+s000741 Saint Porphyrius
+s000744 Arsenije Sremac
+s000752 Job of Pochayev
+s000758 Gregory of Sinai
+s000761 Gerasimus of the Jordan
+s000762 Tikhon of Zadonsk
+s000770 Joseph Volotsky
+s000774 Paphnutius of Thebes
+s000778 Helier
+s000781 Firmilian
+s000790 Peter of Atroa
+s000795 Olympias the Deaconess
+s000796 Haggai
+s000799 Maximos, Metropolitan of Kiev
+s000800 Peter of Moscow
+s000801 Metropolitan Michael I of Kiev
+s000811 David the Dendrite
+s000812 Zephaniah
+s000813 Anna the Prophetess
+s000825 John Calybite
+s000830 Alexander Hotovitzky
+s000832 Nahum
+s000836 Maxim Sandovich
+s000844 Sisoes the Great
+s000875 Philip II, Metropolitan of Moscow
+s000876 Theodosius of Kiev
+s000880 Joseph the Hymnographer
+s000884 Paisius Velichkovsky
+s000889 Hannah (biblical figure)
+s000894 Theodore Stratelates
+s000899 Nicetas Stylites
+s000907 Diomedes of Tarsus
+s000909 Eulalia of Barcelona
+s000910 Procopius of Scythopolis
+s000911 Jonah
+s000916 Anthony of Kiev
+s000918 Paraskevi of Rome
+s000919 Cosmas of Maiuma
+s000920 Luke of Steiris
+s000925 Leo of Catania
+s000927 Nicetas of Novgorod
+s000930 Pelagia of Tarsus
+s000935 Ephraim of Antioch
+s000939 Macarius, Metropolitan of Moscow
+s000944 Cyril of Beloozero
+s000946 Gennady of Novgorod
+s000950 Nicodemus the Hagiorite
+s000952 Athanasius of Brest
+s000956 Saint Gordius
+s000961 Macarius of Alexandria
+s000963 Sophrony (Sakharov)
+s000965 Micah (prophet)
+s000973 Macarius of Corinth
+s000978 Zosimas of Palestine
+s000982 Euthymius of Sardis
+s000992 Isaiah the Solitary
+s000994 John of Karpathos
+s001007 George of Kratovo
+s001008 Porphyrios of Kafsokalyvia
+s001016 Theodore of Sykeon
+s001017 Saint Gorgonia
+s001018 Patriarch Theodore I of Alexandria
+s001020 Phanourios the Newly-Revealed
+s001026 Pambo
+s001040 Paul the Simple
+s001041 Sampson the Hospitable
+s001051 Serapion the Sindonite
+s001052 Agathius
+s001054 Tikhon of Kaluga
+s001061 Anthony of Siya
+s001069 Gregory of Dekapolis
+s001071 Euthymius II of Novgorod
+s001074 John the Dwarf
+s001079 Juliana of Lazarevo
+s001083 John Kochurov
+s001088 Peter and Fevronia of Murom
+s001089 Raphael of Brooklyn
+s001090 Adrian and Natalia of Nicomedia
+s001097 Juvenaly of Alaska
+s001103 Alexander of Rome
+s001107 Athanasios Parios
+s001111 Charitina of Amisus
+s001125 Malachi
+s001133 Samuel
+s001135 Luke the Stylite
+s001147 Reginos
+s001151 Nikon the Metanoeite
+s001162 Trophimus, Sabbatius, and Dorymedon
+s001169 Zachariah the Recluse
+s001175 Gregory of Agrigento
+s001199 John Kaloktenes
+s001200 Ephraim of Katounakia
+s001202 George the Standard-Bearer
+s001206 Athanasius of Attalia
+s001209 Basil of Ancyra (martyr)
+s001211 Martyrs of Nicomedia
+s001218 Arsenios the Cappadocian
+s001228 Pelagia of Tinos
+s001234 George the Confessor
+s001235 George of Drama
+s001243 Nikephoros the Leper
+s001250 Daniel of Katounakia
+s001259 Amphilochios (Makris) of Patmos
+s001268 Lot of Egypt
+s001273 Akakios the Younger
+s001275 Sergius and Herman of Valaam
+s001289 Abraham, Bishop of Carrhes in Mesopotamia
+s001290 Aed from Ferns
+s001291 Aelphege the Hieromartyr of Canterbury
+s001292 Agapetos of Rome
+s001293 Agapetus the Confessor, Bishop of Sinai
+s001294 Agathadoros the Martyr of Cappadocia
+s001295 Agnes the Virgin-martyr
+s001296 Aitherios the Martyr of Nicomedia
+s001297 Akakios of Sinai who is mentioned in The Ladder
+s001298 Akakios the Confessor
+s001299 Aldhelm, Bishop of Sherborne
+s001300 Alexander the Martyr of Thessaloniki
+s001301 Alexander the Wonderworker, Archbishop of Mithymna
+s001302 Alexandra the Martyr
+s001303 Alexandros the Martyr
+s001304 Alexandros, Archbishop of Jerusalem
+s001305 An Unknown Girl in Alexandria
+s001306 Ananias the Persian
+s001307 Anastasia the Serbian
+s001308 Anastasios the New Martyr of Bulgaria
+s001309 Anastasios the New Martyr of Constantinople
+s001310 Anastasios the New Martyr of Navplion
+s001311 Anastasios, Patriarch of Jerusalem
+s001312 Anastatios the Martyr from Bulgaria
+s001313 Andonina the New Martyr
+s001314 Andrew the Hermit & Wonderworker
+s001315 Andrew the New Martyr of Argentes
+s001316 Andronicus the Righteous Martyr
+s001317 Anektos the Martyr
+s001318 Angelis the New Martyr
+s001319 Anthimos, President of Crete
+s001320 Anthousa the Martyr
+s001321 Anthousa the Righteous Confessor
+s001322 Anthousa the Righteous of Constantinople
+s001323 Antonius, Archbishop of Constantinople
+s001324 Apollinaria of Egypt
+s001325 Hermes of the Seventy
+s001326 Quadratus of the Seventy
+s001327 Thaddeus of the Seventy
+s001328 Apostolos the New-Martyr
+s001329 Archelaos the Martyr of Egypt
+s001330 Argyra the New Martyr
+s001331 Argyrios the New-Martyr of Epanomi
+s001332 Arsenios of Rhaxos
+s001333 Arsenius of Corfu
+s001334 Asaph, Bishop of Wales
+s001335 Asclepias the Wonderworker
+s001336 Athanasia the Wonderworker of Aegina
+s001337 Athanasios Patelaros, Patriarch of Constantinople
+s001338 Athanasios the Hieromartyr & Bishop of Tarsus
+s001339 Athanasios the Wonderworker
+s001340 Athanasios, Archbishop of Christianopolis
+s001341 Athanasios, Bishop of Corinth
+s001342 Athanasios, Founder of the Monastery of Meteora
+s001343 Athenodoros the Martyr of Mesopotamia
+s001344 Avram, Archimandrite of Smolensk
+s001345 Barbaros the Myrrhbearer of Kerkyra
+s001346 Barlaam the Monk of Caesarea
+s001347 Barlaam the Righteous of Valaam
+s001348 Barsus the Confessor
+s001349 Benjamin the Deacon
+s001350 Bessarion of Larissa
+s001351 Beuno, Abbot of Clynnog
+s001352 Blane, Bishop of Bute
+s001353 Constantine, Metropolitan of Kiev
+s001354 Fool for Christ Andrew of Totma
+s001355 Igor-George, tonsured Gabriel, great prince of Chernigov and Kiev
+s001356 Lawrence, Fool-for-Christ, at Kaluga
+s001357 Musa the Maiden
+s001358 Olga
+s001359 Studios
+s001360 Thaïs of Egypt
+s001361 Boswell, Abbot of Melrose Abbey
+s001362 Branwallader, Bishop of Jersey
+s001363 Chariton the Martyr
+s001364 Christina the Martyr of Persia
+s001365 Christos the New Martyr
+s001366 Christos the New Martyr of Prevezis
+s001367 Chrysaphios the Martyr
+s001368 Clement the Hymnographer
+s001369 Conon the Gardener
+s001370 Constantine III, Patriarch of Constantinople
+s001371 Constantine the New Martyr of Capua
+s001372 Constantine the New Martyr of Cyprus
+s001373 Constantine, Patriarch of Constantinople
+s001374 Constantius the Holy Martyr
+s001375 Coprios the Righteous
+s001376 Cosmas the Hermit
+s001377 Cosmas, Archbishop of Constantinople
+s001378 Cosmas, Bishop of Calcydon
+s001379 Crescens the Martyr
+s001380 Cumine the White, Abbot of Iona
+s001381 Cuthburga the Queen, Abbess of Wimborne
+s001382 Cuthman of Steyning
+s001383 Cyril, Archbishop of Jerusalem
+s001384 Damaskinos the New Martyr of Mount Athos
+s001385 Damian the New Martyr of Mount Athos
+s001386 Daniel of Thassos
+s001387 David the Righteous of Evia
+s001388 Deinol the First Bishop of Bangor
+s001389 Demetrios the New Martyr
+s001390 Demetrios the New Martyr of Constantinople
+s001391 Demetrios the New Martyr of Philadelphia
+s001392 Demetrios the New, Righteous-Martyr of Samaria
+s001393 Demetrios the New-Martyr of Arcadia
+s001394 Dionysios I, Patriarch of Constantinople
+s001395 Dionysios the Orator
+s001396 Dionysios the Righteous Martyr of Vatopaidi
+s001397 Dionysios, Patriarch of Constantinople
+s001398 Dioscoros the New Martyr
+s001399 Dius, Abbot of Antioch
+s001400 Dometian, Bishop of Melitene
+s001401 Dometios the Righteous
+s001402 Dorotheus, Abba of Gaza
+s001403 Eanswythe, Abbess of Folkestone
+s001404 Eata of Hexham
+s001405 Ebba, First Abbess of Coldingham
+s001406 Elder Hieronymos of Simonopetra
+s001407 Elesa the Righteous-Martyr of Kythira
+s001408 Elias Ardounis the New Righteous-Martyr of Mount Athos
+s001409 Elizabeth the Wonderworker
+s001410 Emilianos the Confessor, Bishop of Cyzikos
+s001411 Emperor John Batatze the Merciful
+s001412 Epimachos the New Martyr of Alexandria
+s001413 Erconwald, Bishop of London
+s001414 Eroteis the Martyr of Cappadocia
+s001415 Ethelburga, Abbess of Barking
+s001416 Etheldreda the Queen
+s001417 Eudokimos the Unknown of Mount Athos
+s001418 Eulabios the Martyr
+s001419 Eulogios the Innkeeper of Constantinople
+s001420 Eulogios the Martyr
+s001421 Eulogios, Patriarch of Alexandria
+s001422 Euphrasia the Martyr of Nicea
+s001423 Euschemon the Confessor, Bishop of Lampasakos
+s001424 Eusebius the Righteous of Syria
+s001425 Eustathios Archbishop of Serbia
+s001426 Eustathios the Confessor, Bishop of Bithynia
+s001427 Eustathios, Patriarch of Constantinople
+s001428 Euthasia the Virgin-Martyr
+s001429 Euthemios the Enlightener of Karelia
+s001430 Euthemios the New Martyr
+s001431 Euthymios the Hieromartyr, Metropolitan of Rhodes
+s001432 Euthymios the Wonderworker, Bishop of Madytos
+s001433 Euthymios, Patriarch of Constantinople
+s001434 Jonas, Metropolitan of Kiev
+s001435 Felix of Burgundy, Enlightener of East Anglia
+s001436 Fiacre the Hermit of Meaux
+s001437 Finbar the Confessor, First Bishop of Cork
+s001438 Florentios the Martyr of Thessaloniki
+s001439 Gabriel the Hieromartyr, Archbishop of Serbia
+s001440 Gabriel the New Martyr of Constantinople
+s001441 George of Neapolis the New Martyr
+s001442 George the New Martyr of Crete
+s001443 George the New Martyr of Ioannina
+s001444 George the New Wonderworker of Constantinople
+s001445 George the New-Martyr of Rapsani
+s001446 George the Righteous of Maleon
+s001447 George the new Martyr
+s001448 Gerald, Bishop of Mayo
+s001449 Gerasimos the God-Bearer of Byzantium
+s001450 Gerasimos the Holy Martyr of Karenesi
+s001451 Gerasimus of Cephalonia
+s001452 Germanus, Bishop of the Isle of Man
+s001453 Gideon the New Martyr of Mount Athos
+s001454 Gideon the Righteous
+s001455 Gildas the Wise
+s001456 Grace the Martyr
+s001457 Irene of Thessalonica
+s001458 Mercurius
+s001459 Artemius at Antioch
+s001460 Euphemia
+s001461 Euphemia the All-Praised
+s001462 George the New at Sofia
+s001463 Jacob of Persia
+s001464 Marina
+s001465 Gregory Gravanos of Nisyros
+s001466 Gregory Kallidis, Metropolitan of Heraclea
+s001467 Gregory of Akrita
+s001468 Gregory of the Kiev Caves
+s001469 Gregory, Archbishop of Novgorod
+s001470 Gregory, Bishop of Constance
+s001471 Guthlac the Hermit of Crowland
+s001472 Hadrian the New-Martyr
+s001473 Haralambos of Kalyviani
+s001474 Helikonis the Martyr
+s001475 Hermias the Martyr at Comana
+s001476 Hermogenes, the Martyr
+s001477 Hermos the Martyr
+s001478 Herodion the Apostle of the 70
+s001479 Hesychios the Wonderworker
+s001480 Hesychius the Martyr
+s001481 Abramius
+s001482 Alexander, Bishop of Comana
+s001483 Apollinarius, bishop of Ravenna
+s001484 Artemon, Presbyter of Laodicea
+s001485 Athenogenes, Bishop of Heracleopolis
+s001486 Autonomus, Bishop in Italy
+s001487 Babylas, Bishop of Antioch
+s001488 Basil of Amasea
+s001489 Basil of Ancyra
+s001490 Cornatus, Bishop of Iconium
+s001491 Dionysios, Bishop of Corinth
+s001492 Dorotheus, Bishop of Tyre
+s001493 Erazmo of Ochrid
+s001494 Eusebius, Bishop of Samosata
+s001495 Eutychius
+s001496 Eutychius, Bishop of Melitene
+s001497 Germogen, Patriarch of Moscow
+s001498 Haralambos
+s001499 Hierotheus, Bishop of Athens
+s001500 Hypatius, Bishop of Gangra
+s001501 Ignatius the Godbearer
+s001502 Irenaeus, bishop of Lyons
+s001503 Jacob of Hamatoura
+s001504 Juvenaly, Protomartyr of America
+s001505 Lucian
+s001506 Marcellinus, pope of Rome
+s001507 Marcellus, Bishop of Apamea
+s001508 Mark, Bishop of Arethusa
+s001509 Methodius, Bishop of Patar
+s001510 Pancratius, Bishop of Taormina
+s001511 Patrick, Bishop of Prusa
+s001512 Peter of Damascus, bishop of Damascus
+s001513 Phocas, Bishop of Sinope
+s001514 Pothinos, Bishop of Lyons
+s001515 Simeon of Persia
+s001516 Theodoretus
+s001517 Theodotus, Bishop of Ancyra
+s001518 Theodotus, Bishop of Cyrenia
+s001519 Therapon
+s001520 Timothy, Bishop of Prusa
+s001521 Hierotheos the Righteous of Iveron Monastery, Mount Athos
+s001522 Hierotheos, Bishop of Hungary
+s001523 Hilarion the New Martyr of Crete
+s001524 Hilary the Wonderworker
+s001525 Hippolytos, Pope of Rome
+s001526 Ananias of the Seventy
+s001527 Aristobulus of the Seventy, first Bishop of Britain
+s001528 Cleopas
+s001529 Titus of the Seventy
+s001530 Zaccheus
+s001531 Empress and Wonderworker Theophano
+s001532 Father Theocletus the Wonderworker, Archbishop of Lacedaemonia
+s001533 Gregory of Neapolis
+s001534 Glorious New Martyr Theodore of Dardanelles
+s001535 Ketevan, Queen of Georgia
+s001536 Constantine of Hydra
+s001537 Cornelius the Centurion
+s001538 Fabian, Pope of Rome
+s001539 Mocius
+s001540 Modestus I, Archbishop of Jerusalem
+s001541 Polychronius
+s001542 Therapon, Bishop of Cyprus
+s001543 Therapontus
+s001544 Alexander
+s001545 Alexander of Thrace
+s001546 Anthony
+s001547 Antonine
+s001548 Ardalion the Actor
+s001549 Bacchus the New
+s001550 Barlaam of Antioch
+s001551 Basilissa
+s001552 Calliopius, with his mother Theoclea
+s001553 Calodote
+s001554 Cercyra
+s001555 Dimitri, Tsarevich of Russia
+s001556 Diogenes
+s001557 Eleutherius the Cubicularius
+s001558 Eupsychyius of Caesarea
+s001559 Euthalia
+s001560 Glycerus
+s001561 Golinduc of Persia
+s001562 Hermengild, Prince of the Visigoths
+s001563 Iraida of Alexandria
+s001564 Kyriake of Nicomedia
+s001565 Leonidas
+s001566 Luke of Bouleutos
+s001567 Mercurius of Smolensk
+s001568 Michael of St Sabbas' Monastery
+s001569 Myrope of Chios
+s001570 Patroclus
+s001571 Peter of Blachernae
+s001572 Philetaerus
+s001573 Pionius
+s001574 Porphyrius
+s001575 Sabbas the Goth
+s001576 Seraphima
+s001577 Severian of Sebaste
+s001578 Solochon
+s001579 Tatiana
+s001580 Theocletus
+s001581 Vatslav, King of the Czechs
+s001582 Zlata
+s001583 Zosimas the Hermit of Cilicia
+s001584 Archdeacon Euplus of Catania
+s001585 Monk Penteles
+s001586 Myrrh-bearer Mary, wife of Cleopas
+s001587 Myrrh-bearer Salome
+s001588 Myrrhbearer Mary Magdalene, Equal-to-the-Apostles
+s001589 Alexander of Thessalonica
+s001590 Angelis
+s001591 Antony of Athens
+s001592 Aquilina
+s001593 Constantine
+s001594 George of Chios
+s001595 George the Georgian
+s001596 Helen of Sinope
+s001597 John of Monembasia
+s001598 Macarius of Thessalonica
+s001599 Pachomius
+s001600 Symeon of Trapezoundos
+s001601 Peter Yaropolk
+s001602 Moses, who beheld God
+s001603 Protomartyr Thecla, Equal to the Apostles
+s001604 Theodota
+s001605 Winefride of Treffynnon, Wales
+s001606 Hosisos the Confessor
+s001607 Irenaeus the Hieromartyr of Hungary
+s001608 Ischyrion, Bishop of Egypt
+s001609 James the Righteous
+s001610 James the Wonderworker, Bishop of Rostov
+s001611 Joachim of Vatopedi who was given the name Papoulakis
+s001612 Joannicos the Monk of Devich
+s001613 John, Bishop of Zichni
+s001614 John Claphas the new Martyr
+s001615 John Koukouzelis the Psalti
+s001616 John the Bulgarian
+s001617 John the Foreigner
+s001618 John the Hermit
+s001619 John the Hieromartyr
+s001620 John the Martyr of Romania
+s001621 John the New Martyr of Sfakion, Crete
+s001622 John the New Martyr of Thassos
+s001623 John the Righteous, Bishop of Irinopolis
+s001624 John the Soldier of Egypt
+s001625 Jonah the Righteous Martyr of Lerios
+s001626 Jordan the New Martyr
+s001627 Jordan the Wonderworker
+s001628 Joseph Gerontogiannis of Lithines Sitia
+s001629 Joseph the New Martyr of Aleppo
+s001630 Joseph the Sanctified
+s001631 Julia the Virgin-martyr of Carthage
+s001632 Julian the Martyr
+s001633 Juliana the Martyr of Heliopolis
+s001634 Juliana the Virgin-martyr
+s001635 Julitta of Caesaria
+s001636 Justa the Nun
+s001637 Justus the Martyr
+s001638 Kallinikos, Metropolitan of Edessa and Pella
+s001639 Kalliope the Martyr
+s001640 Kallistos Xanthopoulos, Patriarch of Constantinople
+s001641 Karpos the Hieromartyr
+s001642 Kenelm, Prince of Mercia
+s001643 Kentigern, Bishop of Glasgow
+s001644 Kyranna the New Martyr of Thessaloniki
+s001645 Kyriakos, Patriarch of Constantinople
+s001646 Lavrentios of Megara, the Righteous
+s001647 Lazarus the Wonderworker
+s001648 Leondos Styppi, Patriarch of Constantinople
+s001649 Leonidas, Bishop of Athens
+s001650 Leontios the Myrrh-Streamer of Argos
+s001651 Leontios the Righteous of Monemvasia
+s001652 Leontius, Patriarch of Jerusalem
+s001653 Leontus the martyr
+s001654 Loukia the Virgin-martyr
+s001655 Luke the Hermit
+s001656 Luke the New Martyr of Mytilene
+s001657 Maglorious of Sark
+s001658 Major the Martyr
+s001659 Makarios the Righteous of Chios
+s001660 Malachi the New Righteous Martyr of Lindos
+s001661 Manuel the New Martyr of Crete
+s001662 Manuel the Righteous
+s001663 Marcella of Rome
+s001664 Marcella, Virgin-Martyr of Chios
+s001665 Marcian the Martyr of Iconium
+s001666 Mariamne, Sister of Apostle Philip, and Equal to the Apostles
+s001667 Marinos the Martyr
+s001668 Mark the Hermit
+s001669 Mark the Just of Apollonia
+s001670 Mark, Bishop of Ephesus
+s001671 Markellos, Bishop of Apamea
+s001672 Agrippina of Rome
+s001673 Anastasia the Roman
+s001674 Aquilina of Byblos
+s001675 Athenodorus
+s001676 Basiliscus, Bishop of Comana
+s001677 Callinicus of Gangra
+s001678 Christina of Tyre
+s001679 Chrysanthe
+s001680 Conon of Isauria
+s001681 Dometius of Persia
+s001682 Emilian of Silistria
+s001683 Epimachus of Alexandria, Egypt
+s001684 Eupsychius of Caesarea in Cappadocia
+s001685 Eusignius of Antioch
+s001686 Heliodorus
+s001687 Hyacinth
+s001688 Isidore of Chios
+s001689 Julian of Tarsus
+s001690 Lupus, Slave of St Demetrius
+s001691 Matrona of Thessalonica
+s001692 Mertios
+s001693 Myron, Presbyter of Cyzicus
+s001694 Nestor of Thessalonica
+s001695 Nicephorus of Antioch
+s001696 Petronius
+s001697 Sabbas Stratelates
+s001698 Sabinas of Egypt
+s001699 Sozon of Cilicia
+s001700 Thalelaeus of Cilicia
+s001701 Theodotus of Ancyra
+s001702 Tryphon
+s001703 Matthew the New Martyr of Gerakari
+s001704 Meletios of Pegas, Patriarch of Alexandria
+s001705 Meletios of Ypseni
+s001706 Melitina the Martyr
+s001707 Memnon the Wonderworker
+s001708 Memnonus, Archbishop of Ephesus
+s001709 Methodios the Hieromartyr, Bishop of Lampis
+s001710 Methodius of Nevritos
+s001711 Metrophanes of Mount Athos
+s001712 Michael Choniates, Metropolitan of Athens
+s001713 Michael Mauroudes the New-Martyr
+s001714 Michael Paknanas the Gardener
+s001715 Michael the New Martyr of Athens
+s001716 Michael the New Martyr of Smyrna
+s001717 Miltiades, Pope of Rome
+s001718 Modestos, Archbishop of Jerusalem
+s001719 Monastic Martyr Andrew of Crete
+s001720 Stephen the New
+s001721 Nicholas who lived in Vuneni, of Larissa in Thessaly
+s001722 Myron the New Martyr of Crete
+s001723 Narcissus the Hieromartyr of Jerusalem
+s001724 Narses the Martyr of Persia
+s001725 Natalios the Martyr
+s001726 Nearchos the Martyr
+s001727 Nektarios the Bulgarian
+s001728 Nektarios the New Martyr of Optina
+s001729 Neophytos the Martyr of Nicaea
+s001730 Nesios the Martyr
+s001731 Chrysostom, metropolitan of Smyrna
+s001732 Kosmas of Aitolia, Equal-to-the-Apostles
+s001733 Seraphim, Bishop of the Phanar in Greece
+s001734 Athanasius of Thessalonika
+s001735 John of Epirus
+s001736 Maria of Fourna, Mirabella in Crete
+s001737 Nicholas of Chios
+s001738 Nicholas of Metsovos
+s001739 Nicolas Karamos of Smyrna
+s001740 Onuphrios
+s001741 Nicetas the Hieromartyr, Struggler of Serrai
+s001742 Nicholas Chrysoberges, Patriarch of Constantinople
+s001743 Nicholas of Kourtaliotis
+s001744 Nicholas of Novgorod the fool-for-Christ
+s001745 Nicholas the Confessor
+s001746 Nicholas the New Martyr
+s001747 Nicholas the New Martyr of Corinth
+s001748 Nicholas the New-Martyr of Magnesia
+s001749 Nicholas the New-Martyr of Mytilene
+s001750 Nicodemus the New Martyr of Meteora
+s001751 Nikephoros the New Martyr of Crete
+s001752 Niketas the Younger
+s001753 Nikiforos the Monk of Chios
+s001754 Nikitas the New Martyr of Nisyros
+s001755 Nilos the Sanctified
+s001756 Nonnita, mother of Saint David
+s001757 Oikoumenios the Wonderworker, Bishop of Trikka
+s001758 Onesimos, Patriarch of Constantinople
+s001759 Oswin the Martyr, King of Deira
+s001760 Joseph, Archbishop of Thessalonika
+s001761 Nectarius, bishop of Pentapolis, Wonderworker, and founder of the Monastery of the Holy Trinity on Aegina
+s001762 Agapitus of the Kiev Caves
+s001763 Agathangelos
+s001764 Alexander, founder of the Monastery of the Unsleeping Ones
+s001765 Athanasius "the Resurrected," Recluse of the Kiev Caves
+s001766 Auxentius
+s001767 Basil, Archbishop of Thessalonica
+s001768 Botolph, Abbot of the Monastery of Ikanhoe
+s001769 Christodoulos, Wonderworker of Patmos
+s001770 Constantine of Synnada
+s001771 Dionysios, founder of the Monastery of St John the Forerunner on Mt Athos
+s001772 Dionysius the New of Zakinthos
+s001773 Dorotheos the Solitary of Egypt
+s001774 Gregory the Choirmaster of the Great Lavra
+s001775 Gregory the Confessor, Patriarch of Alexandria
+s001776 Gregory, Bishop of Assos
+s001777 Joannicius, Archbishop and first Patriarch of Serbia
+s001778 John the Hermit
+s001779 John, Archbishop of Constantinople
+s001780 Lambert, Bishop of Maastricht
+s001781 Longinus
+s001782 Macedonian
+s001783 Makarios of Patmos
+s001784 Mark of Trache
+s001785 Maximian, Patriarch of Constantinople
+s001786 Maximos Kavsokalybites
+s001787 Michael of Maleinus
+s001788 Nahum of Ochrid, Wonderworker and Enlightener of the Slavs
+s001789 Nicanorus the Wonderworker
+s001790 Nicholas Planas
+s001791 Nikephoros the Hesychast
+s001792 Or of the Thebaid
+s001793 Païsius the Great of Egypt
+s001794 Philaret, Metropolitan of Moscow
+s001795 Pimen the Much-Ailing
+s001796 Pitirim of Egypt
+s001797 Procopius of Decapolis
+s001798 Sennuphius the Standard-Bearer
+s001799 Seraphim the Struggler of Mt. Domvu
+s001800 Serapion
+s001801 Simon the Outpourer of Myrrh, Founder of Simonopetra Monastery, Mt Athos
+s001802 Stephen, Abbot of the Kiev Caves and Bishop of Vladimir
+s001803 Theodore the Hermit and Wonderworker
+s001804 Theodosius the Cenobiarch
+s001805 Tithoës of the Thebaid
+s001806 New Martyr Cyprian
+s001807 monk Vitalis
+s001808 Anastasia
+s001809 Athanasia
+s001810 Matrona
+s001811 Melania the Elder
+s001812 Methodia of Kimolos
+s001813 Paula of Rome
+s001814 Theodora of Salonica
+s001815 Empress Irene
+s001816 Alkeisonus, Metropolitan of Nicopolis; Old Epirus
+s001817 Anthimus of Coroucle in Cephallenia
+s001818 Arsenius of Parus
+s001819 Cyril of Phileus
+s001820 Eugene of Aitola
+s001821 Eustathius, Archbishop of Thessolonica
+s001822 Gregentius, Bishop of Ethiopia
+s001823 Hieronymus
+s001824 Joseph
+s001825 Nicholas of Sikelion
+s001826 Nicholas, Archbishop of Thessolonica
+s001827 Panagis Basias
+s001828 Paul of Xeropotamou
+s001829 Philogonius, Bishop of Antioch
+s001830 Steven the Sabbaite
+s001831 Thaddeus the Confessor
+s001832 Theoctistus, Abbot of Cucomo in Sicily
+s001833 Theodore the Branded, brother of St Theophanes the Hymnographer
+s001834 Zenonus
+s001835 Euphrosyne
+s001836 Anthimos of Chios
+s001837 Cedd, Bishop of Essex and Abbot of Lastingham
+s001838 Dalmatius of Siberia
+s001839 Demetrius of Basarabov
+s001840 Frumentius, first Bishop of Ethiopia
+s001841 John the Silent, Bishop of Colonia
+s001842 Joseph of Zaonikiev Monastery
+s001843 Marcellus, Abbot of the Monastery of the Unsleeping Ones
+s001844 Paul, Archbishop of Neocaesarea
+s001845 Prochorus of the Kiev Caves
+s001846 Serapion of Pskov
+s001847 Titus of the Lavra of the Kiev Caves
+s001848 Domnica
+s001849 Philothea of Athens
+s001850 Syncletike
+s001851 Kenneth, Founder of the Monastery of Aghaboe in Ireland
+s001852 Pachomios the New Martyr of Patmos
+s001853 Palamon, Elder of Pachomius
+s001854 Palladios the Hermit of Antioch
+s001855 Panagiotis the New Martyr
+s001856 Pappias the Martyr
+s001857 Parthenios the New Martyr who contested in Didymoteichos
+s001858 Parthenios, Bishop of Arta
+s001859 Patermuthius the Monk
+s001860 Paul the Confessor
+s001861 Paul the Righteous Martyr
+s001862 Paul, Bishop of Corinth
+s001863 Pausikakos, Bishop of Synnada
+s001864 Pega the Virgin, Hermitess of Peakirk
+s001865 Peter of Absalom
+s001866 Peter of Damascus, Hesychast
+s001867 Peter the Athonite
+s001868 Peter the New Martyr of the Peloponnesos
+s001869 Peter the Righteous of Egypt
+s001870 Peter the Wonderworker
+s001871 Phaedrus the Martyr
+s001872 Phantinos the Righteous of Calabria
+s001873 Pharmuthios the Anchorite
+s001874 Phillip, Bishop of Gortyna
+s001875 Philo the Wonderworker, Bishop of Karpasia in Cyprus
+s001876 Philotheos the Righteous
+s001877 Phineas, grandson of Prophet Aaron
+s001878 Phocas the Gardener
+s001879 Phocas the Martyr
+s001880 Pinytos, Bishop of Knossos
+s001881 Pious Emperor Theodosius the Great
+s001882 Pious King Theodosius the New
+s001883 Plato the new Hieromartyr of Patmos
+s001884 Platonis the Nun of Nisibis
+s001885 Plegmund, Archbishop of Canterbury
+s001886 Polydorus the Martyr of New Ephesus
+s001887 Poplia the Confessor of Antioch
+s001888 Porphyrios the Mime
+s001889 Poulcheria the Empress
+s001890 Pouplios the Martyr, Bishop of Athens
+s001891 Praised Ignatius, Archbishop of Methymna
+s001892 Prisca the Righteous Martyr
+s001893 Prokopios the New Martyr
+s001894 Ezekiel
+s001895 Proterios, Archbishop of Alexandria
+s001896 Pyrros the Hieromartyr
+s001897 Richard, King of Wessex
+s001898 Akakios the Wonderworker
+s001899 Anna, mother of the prophet Samuel Righteous Anna, mother of the prophet Samuel
+s001900 Artemon, Bishop of Seleucia
+s001901 Auxentius
+s001902 Eleazar, son of Aaron and second High Priest of Israel
+s001903 Eudocimus of Cappadocia
+s001904 Euthymios of Vatopedi
+s001905 Euthymios the Younger
+s001906 Father Dionysius of Olympus
+s001907 Father Gerasimus, Ascetic of Euboia
+s001908 Father Lampadus the Wonderworker
+s001909 Father Leondus the Archimandrite
+s001910 Father Symeon, Archbishop of Thessolonica
+s001911 Hierodeacon Makarios of Kalogeras
+s001912 Jacob of Evia
+s001913 Job the Longsuffering
+s001914 John Cassian the Confessor
+s001915 John Scholarios
+s001916 Mark the Deaf
+s001917 Melchizedek, king of Salem
+s001918 Philotheus
+s001919 Plato the Studite
+s001920 Theodosios of Triglia
+s001921 Thomais of Lesbos
+s001922 Romanos the Hieromartyr of Parium
+s001923 Romanos the Younger
+s001924 Romanos, Prince of Uglich
+s001925 Romilo the Monk of Mount Athos
+s001926 Rostislav, the Great Illumined Duke of Moravia
+s001927 Rufus the Obedient of the Kiev Caves
+s001928 Uroš, King of Serbia
+s001929 Ananias, Second Bishop of Alexandria
+s001930 Celestine, Pope of Rome
+s001931 David of Garesjei
+s001932 Ita of Kileedy, Ireland
+s001933 James Netsvetov, Missionary to Alaska
+s001934 Julian, Bishop of Cenomanis
+s001935 Macarius the Roman of Mesopotamia
+s001936 Meletios the Younger
+s001937 Nicholas the Pious, Prince of Chernigov
+s001938 Nikon the Dry of the Kiev Caves
+s001939 Niphon, Patriarch of Constantinople
+s001940 Peter the Tax Collector
+s001941 Peter, King of Bulgaria
+s001942 Philaret the Merciful of Constantinople
+s001943 Procopius of Vyatka, Fool for Christ
+s001944 Remigius, Bishop of Rheims, Apostle to the Franks
+s001945 Savvas the New of Kalymnos
+s001946 Seraphim of Vyritsa
+s001947 Severinus
+s001948 Tamara, Queen of Georgia
+s001949 Thaïs the Repentant Harlot
+s001950 Theodore, Bishop of Edessa
+s001951 Theophanes the Hymnographer
+s001952 Triphyllius, bishop of Leucosia in Cyprus
+s001953 Zachariah, Patriarch of Jerusalem
+s001954 Zoticus, Cherisher of the Poor and Servant of Lepers
+s001955 Savinos the Bishop of Catania
+s001956 Sebastian the Wonderworker
+s001957 Sebastiana, Disciple of St. Paul the Apostle
+s001958 Sebastiane the Martyr
+s001959 Serapion the Martyr
+s001960 Sergios the Confessor
+s001961 Sergios the Magister
+s001962 Sergius II, Patriarch of Constantinople
+s001963 Sisinios the Confessor
+s001964 Sixtus of Athens, Bishop of Rome
+s001965 Slain Crown Prince Dimitry of Moscow
+s001966 Sophia of Thrace, The Mother of Orphans
+s001967 Sophronios, Bishop of Iberia
+s001968 Sozon of Nicomedea
+s001969 Abercius, Equal-to-the-Apostles
+s001970 Alban, First Martyr of Great Britain
+s001971 Aleksy, Metr. of All Russia
+s001972 Ananias the Wonderworker
+s001973 Ariadne of Phrygia
+s001974 Arseny, Bishop of Tver
+s001975 Basil the Confessor, Bishop of Parium
+s001976 Bucolus, Bishop of Smyrna
+s001977 Cassian the Greek, Wonderworker of Uglich
+s001978 Cyril, Teacher of the Slavs
+s001979 Daniel of Skete in Egypt
+s001980 Emilian the Confessor
+s001981 Eumenes, Bishop of Gortyna
+s001982 Euphrosynos the Cook of Alexandria
+s001983 Eustathius, archbishop of Antioch
+s001984 Eutychius, patriarch of Constantinople
+s001985 Finian of Clonard
+s001986 Gerasimus the New, ascetic of Cephalonia
+s001987 Hilarion the New, abbot of the Dalmatian Monastery
+s001988 Ignaty, Bishop of Rostov
+s001989 Irene, Abbess of the Convent of Chrysovalantou
+s001990 Isaac the Syrian, abbot of Spoleto, Italy
+s001991 Isaac, Founder of the Dalmatian Monastery
+s001992 James the Confessor of Catania
+s001993 James the Confessor, Bishop of the Studion
+s001994 James the Faster of Phoenecia
+s001995 Joanna the Myrrh-bearer
+s001996 Job, abbot and wonderworker of Pochaev
+s001997 John Mavropos, Metropolitan of Euchaita
+s001998 John Maximovitch, Metropolitan of Tobolsk
+s001999 John Moschos, author of the Spiritual Meadow
+s002000 John the Chozebite, Bishop of Caesarea
+s002001 Jonah, Bishop of Manchuria
+s002002 Jonah, Metr. of Moscow
+s002003 Joseph I, Patriarch of Constantinople
+s002004 Justin of Chelije in Serbia
+s002005 Juvenal, Patriarch of Jerusalem
+s002006 Kallistos I, Patriarch of Constantinople
+s002007 Laurence, Recluse of the Kiev Caves
+s002008 Lydia of Philippi
+s002009 Macrina, grandmother of St Basil the Great
+s002010 Mark of Athens
+s002011 Mark the Ascetic
+s002012 Martha, mother of St Symeon of the Wonderful Mountain
+s002013 Mary of Egypt
+s002014 Mary of Palestine
+s002015 Methodius, Enlightener of the Slavs
+s002016 Michael Syngellos the Confessor
+s002017 Michael the Confessor
+s002018 Monica, mother of Blessed Augustine
+s002019 Moses of Ethiopia
+s002020 Myron the Wonderworker, Bishop of Crete
+s002021 Nicephorus the Confessor
+s002022 Nicetas, Bishop of Chalcedon
+s002023 Nicholas Mystikos, Patriarch of Constantinople
+s002024 Nilus, abbot of Sora
+s002025 Nilus the Myrrh-Gusher of Mt Athos
+s002026 Ninian, Enlightener of Scotland
+s002027 Parthenius, Bishop of Lampsacus
+s002028 Patrick, Enlightener of Ireland
+s002029 Photine the Samaritan Woman
+s002030 Placilla the Empress
+s002031 Procla, the wife of Pontius Pilate
+s002032 Sava, Archbishop of Serbia
+s002033 Scholastica of Italy, sister of St Benedict
+s002034 Severus the Priest
+s002035 Silouan, elder of Mt Athos
+s002036 Simeon the Elder of Mount Sinai
+s002037 Stephen of Surozh
+s002038 Stephen the New Light of Constantinople
+s002039 Stephen, First-crowned King of Serbia
+s002040 Sylvester, Pope of Rome
+s002041 Symeon the Myrrh-streamer, founder of the Chilandar Monastery
+s002042 Tabitha of Joppa
+s002043 Tarasius, Abp. of Constantinople
+s002044 Theodore Tyro, Great-martyr
+s002045 Theodota, Mother of Cosmas and Damian
+s002046 Theophylact, Archbishop of Ochrid
+s002047 Theophylactus, Bishop of Nicomedia
+s002048 Tycho, Bishop of Amathus
+s002049 Veronica, the woman with the issue of blood who was healed by the Savior
+s002050 Zosimas, monk, of Phoenicia
+s002051 Anna of Levkadio
+s002052 Paul the Physician, of Corinth
+s002053 Sophia the Righteous
+s002054 Stamatios the Martyr
+s002055 Stephen I, Patriarch of Constantinople
+s002056 Stephen of Mar Sabbas Monastery
+s002057 Stephen the Martyr
+s002058 Stephen the Monk
+s002059 Stephen the Wonderworker
+s002060 Sylvester of the Kiev Caves
+s002061 Teilo, Bishop of Llandaff
+s002062 Telemachos the Martyr
+s002063 Terentios, Bishop of Iconium
+s002064 The Ethiopian Eunuch of Queen Candace
+s002065 The Glorious King Nikephoros Phokas
+s002066 The Holy Hieromartyr Helladius
+s002067 The Holy Hieromartyr Paphnutius
+s002068 The Holy Martyr John the New of Ioannina
+s002069 The Holy New Martyr John the Ship-Builder who was martyred in Kos
+s002070 The Martyr Susannah the Deaconess
+s002071 Vitalis
+s002072 Theagenes the Hieromartyr, Bishop of Parios
+s002073 Themistocles the Martyr of Myra
+s002074 Theneva of Glasgow
+s002075 Theocteristos the Confessor
+s002076 Theoctistus the Wonderworker
+s002077 Theodora the Righteous
+s002078 Theodora the Righteous of Thessaloniki
+s002079 Theodora the Virgin-martyr of Palestine
+s002080 Theodore the Confessor, Bishop of Ancyra
+s002081 Theodore the Hieromartyr of Alexandria
+s002082 Theodore the New Martyr of Byzantium
+s002083 Theodore, Patriarch of Constantinople
+s002084 Theodoretos the Holy Martyr of Antioch
+s002085 Theodorus the Righteous of Cythera
+s002086 Theodosios of Antioch
+s002087 Theodosios the Martyr
+s002088 Theodosios the Righteous
+s002089 Theodosius of Totma
+s002090 Theodosius the New
+s002091 Theodota, the Mother of the Holy Anargyroi
+s002092 Theodotos the Martyr
+s002093 Theoktisti of the Isle of Lesbos
+s002094 Theophan, Bishop of Peritheorion
+s002095 Theophanes the Merciful of Gaza
+s002096 Theophanes the New Martyr of Constantinople
+s002097 Theophanes the New Wonderworker of Macedonia
+s002098 Theophilos the Hermit
+s002099 Theophilos the New Martyr of Zakynthos
+s002100 Theophilus the Confessor
+s002101 Theopistos the Martyr
+s002102 Thomais the Martyr of Alexandria
+s002103 Thomas I, Patriarch of Constantinople
+s002104 Thomas II the New, Archbishop of Constantinople
+s002105 Thomas the Righteous of Bithynia
+s002106 Timothy of Euripus, founder of the Monastery of Pentele
+s002107 Timothy the Confessor
+s002108 Timothy the Wonderworker, Archbishop of Priconissus
+s002109 Tryphon, Patriarch of Constantinople
+s002110 Vadim the Righteous of Persia
+s002111 Vassianos the Righteous of Constantinople
+s002112 Vavylas the Holy Martyr
+s002113 Alexius the Man of God
+s002114 Anthony the Roman of Novgorod
+s002115 Avram of Rostov
+s002116 Basil the Confessor
+s002117 Cyriacos, Hermit of Palestine
+s002118 Daniel the Stylite
+s002119 Dimitry of Priluk
+s002120 Euthymius of Suzdal
+s002121 Euthymius the New of Thessalonica
+s002122 George the Chozebite
+s002123 Gregory of Vologda
+s002124 Hilarion the New
+s002125 Isidore, Fool-for-Christ of Rostov
+s002126 Joannicus the Great
+s002127 John of Ancient Caves in Palestine
+s002128 John, Disciple of Gregory Decapolites
+s002129 Luke of Sicily
+s002130 Macarius the Great
+s002131 Makary of Kalyazinsk
+s002132 Martinian of Caesarea
+s002133 Matrona of Chios
+s002134 Melania the Younger of Rome
+s002135 Nicetas the Confessor
+s002136 Nikon of Radonezh
+s002137 Nilus of Stolobensk
+s002138 Pachomius the Great
+s002139 Pansophius of Alexandria, the Martyr
+s002140 Paphnutius of Borovsk
+s002141 Parasceva of Serbia
+s002142 Patapius of Thebes
+s002143 Savva of Zvenigorod
+s002144 Simeon the Stylite
+s002145 Theodora of Alexandria
+s002146 Theodore Trichinas
+s002147 Theodore the Sanctified
+s002148 Theophilus the Myrrhgusher of Macedonia
+s002149 Thomas of Mt Maleon
+s002150 Timothy of Symbola
+s002151 Titus the Wonderworker
+s002152 Zosima of Solovetsk
+s002153 Angelina, Princess of Albania
+s002154 Anthimos the Blind, New Ascetic
+s002155 Apollinaria
+s002156 Benedict Biscop, Abbot of Wearmouth
+s002157 Cosmas, desert-dweller of Zographou, Mt Athos
+s002158 Cyprian of Ustiug
+s002159 Cyril of New Lake
+s002160 Dosithea, recluse of the Kiev Caves
+s002161 Eustratius the Wonderworker
+s002162 Gregory of Pelshma
+s002163 Maron the Hermit of Syria
+s002164 Anysia at Thessalonica
+s002165 Febronia
+s002166 Glyceria
+s002167 Theodosia of Tyre
+s002168 Willibald, Bishop of Eichstatt
+s002169 Xenia of Kalamata the Great Martyr
+s002170 Zaccheus the Deacon
+s002171 Zacharias the New Martyr
+s002172 Zacharias the New Martyr of Patra
+s002173 Zenais the Martyr
+s002174 Zenia the Martyr
+s002175 Zoilos the Martyr
