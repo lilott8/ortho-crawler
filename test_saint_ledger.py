@@ -12,7 +12,7 @@ from datetime import date, datetime, timezone
 
 from config import Corrections, DatabaseConfig
 from notifications import run_daily_notifications
-from saint_ledger import Claim, SaintLedger
+from saint_ledger import Claim, SaintLedger, julian_copies
 from storage import create_storage
 
 
@@ -164,6 +164,62 @@ async def test_merged_names_share_one_saint_and_can_be_split():
     assert await ledger.split("St Mary") is True and await ledger.split("St Mary") is False
     assert await feast(db, main) == ["04-01", "04-03"] and await feast(db, two) == ["04-21"]
     await db.close()
+
+
+async def test_julian_copies():
+    def copies(**days):
+        return julian_copies([{"source": s, "value": d} for s, ds in days.items() for d in ds])
+    assert copies(wikipedia=["01-02", "01-15", "08-01"]) == {"01-15"}       # Seraphim of Sarov
+    assert copies(wikipedia=["02-06"], orthocal_greek=["01-24"]) == {"02-06"}       # Xenia
+    assert copies(wikipedia=["08-31", "09-13"], orthocal_greek=["09-13"]) == set()  # Aristides
+    assert copies(wikipedia=["08-31", "09-13"], curated=["09-13"]) == set()
+    assert copies(wikipedia=["12-25", "01-07"]) == {"01-07"}, "around the year's end"
+    # February's length differs, so late February has two possible copies.
+    assert copies(wikipedia=["02-20", "03-04"]) == {"03-04"}
+    assert copies(wikipedia=["02-20", "03-05"]) == {"03-05"}
+    assert copies(wikipedia=["02-16", "02-29"]) == {"02-29"}
+    assert copies(wikipedia=["05-11", "01-17"]) == set(), "no proof, no change"
+    assert copies(curated=["5 May"], wikipedia=["02-30", "05-05"]) == set(), "nonsense is ignored"
+
+
+async def test_one_date_per_feast():
+    """The order sources arrive in doesn't matter, and the evidence going away undoes it."""
+    db = await fresh()
+    wiki, cal = await source(db, "wikipedia"), await source(db, "orthocal_slavic")
+    sid = await db.upsert_saint_by_qid("Q1", "Xenia of Saint Petersburg")
+    other = await db.upsert_saint("Blessed Xenia")
+    ledger = SaintLedger(db)
+    await ledger.contribute(sid, wiki, 100, feast_day=Claim(["02-06"]))
+    assert await feast(db, sid) == ["02-06"]
+    await ledger.contribute(other, cal, 150, feast_day=Claim(["01-24"]))
+    await ledger.merge("Blessed Xenia", sid)
+    assert await feast(db, sid) == ["01-24"]
+    await ledger.split("Blessed Xenia")
+    assert await feast(db, sid) == ["02-06"], "the claim itself was kept"
+    await db.close()
+
+
+async def test_review_of_feasts():
+    from main import _feast_divergences, _suspect_feasts
+    def claim(saint_id, name, src, value):
+        return {"saint_id": saint_id, "canonical_name": name, "claimed_as": name,
+                "source": src, "value": value}
+    claims = [
+        claim(1, "Jason of Thessalonica", "wikipedia", "05-11"),
+        claim(1, "Jason of Thessalonica", "wikipedia", "01-17"),
+        claim(2, "Apostles Jason and Sosipater of the Seventy", "orthocal_slavic", "04-28"),
+        claim(3, "Xenia", "wikipedia", "02-06"), claim(3, "Xenia", "orthocal_greek", "01-24"),
+        claim(4, "Paul IV", "wikipedia", "08-30"),
+        claim(5, "Paul and Juliana", "orthocal_greek", "08-17"),
+        claim(6, "Ss Alexander, John, Paul", "orthocal_greek", "08-30"),
+        claim(7, "Agatha", "wikipedia", "03-01"), claim(7, "Agatha", "orthocal_greek", "02-05")]
+    qids = {1: "Q1", 3: "Q3", 4: "Q4", 7: "Q7"}
+    assert _suspect_feasts(claims, qids) == [
+        ("Jason of Thessalonica", "Q1", "05-11", "04-28",
+         "Apostles Jason and Sosipater of the Seventy")]
+    assert [d[0] for d in _feast_divergences(claims, qids)] == ["Agatha"], "Xenia's is settled"
+    confirmed = claims + [claim(1, "Jason of Thessalonica", "curated", "05-11")]
+    assert _suspect_feasts(confirmed, qids) == [], "a person has confirmed the date"
 
 
 async def test_page_round_trip():

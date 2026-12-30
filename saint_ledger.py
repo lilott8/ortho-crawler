@@ -11,11 +11,12 @@ from __future__ import annotations
 import json
 import logging
 from dataclasses import dataclass
-from datetime import datetime, timezone
-from typing import Dict, Iterable, List, Optional, Sequence, Tuple
+from datetime import date, datetime, timedelta, timezone
+from typing import Dict, Iterable, List, Optional, Sequence, Set, Tuple
 
 from config import Corrections
 from db_driver import Queries
+from orthocal import is_orthocal_source
 from storage import Storage
 
 log = logging.getLogger("ortho_scraper.saint_ledger")
@@ -178,9 +179,13 @@ class SaintLedger:
                 f"""DELETE FROM saint_claims WHERE saint_id {_FAMILY} AND field = 'feast_day'
                      AND value = $2 AND source_id <> $3""", saint_id, day, curated)
         claims = await q.fetch(
-            f"""SELECT field, value, source_id, weight, license, attribution
-                FROM saint_claims WHERE saint_id {_FAMILY}
-                ORDER BY CASE WHEN saint_id = $1 THEN 0 ELSE 1 END, id""", saint_id)
+            f"""SELECT c.field, c.value, c.source_id, c.weight, c.license, c.attribution,
+                       src.name AS source
+                FROM saint_claims c JOIN sources src ON src.id = c.source_id
+                WHERE c.saint_id {_FAMILY}
+                ORDER BY CASE WHEN c.saint_id = $1 THEN 0 ELSE 1 END, c.id""", saint_id)
+        copies = julian_copies(c for c in claims if c["field"] == "feast_day")
+        claims = [c for c in claims if c["field"] != "feast_day" or c["value"] not in copies]
         names = await q.fetch(
             "SELECT canonical_name FROM saints WHERE merged_into = $1 ORDER BY id", saint_id)
         claims += [{"field": "alt_names", "value": n["canonical_name"], "source_id": curated,
@@ -215,6 +220,33 @@ async def _replace(q: Queries, saint_id: int, field: str, source_id: int, weight
             """INSERT INTO saint_claims (saint_id, field, value, source_id,
                                          weight, license, attribution, observed_at)
                VALUES ($1, $2, $3, $4, $5, $6, $7, $8)""", rows)
+
+
+def to_julian(day: str) -> Set[str]:
+    """A Gregorian MM-DD as the Julian calendar reads it, 13 days earlier: 05-11 is 04-28.
+    Two answers in early March, depending on the leap year."""
+    out = set()
+    for year in (2023, 2024):
+        try:
+            gregorian = date(year, int(day[:2]), int(day[3:]))
+        except ValueError:
+            continue                # February 29 in 2023, or not a date at all
+        out.add((gregorian - timedelta(days=13)).strftime("%m-%d"))
+    return out
+
+
+def julian_copies(claims: Iterable[dict]) -> Set[str]:
+    """Which of one saint's feast days are another of them kept on the Julian calendar.
+
+    We serve the date of a feast kept on the Gregorian calendar (04-28). Kept on the Julian
+    one it falls 13 days later (Gregorian 05-11), and Wikidata mixes those in unlabelled.
+    Having both is the proof. orthocal and the operator never give the later one, so what
+    they say is never a copy."""
+    claims = list(claims)
+    days = {c["value"] for c in claims}
+    sure = {c["value"] for c in claims
+            if c["source"] == "curated" or is_orthocal_source(c["source"])}
+    return {d for d in days - sure if to_julian(d) & days}
 
 
 def reduce_claims(claims: Iterable[dict]) -> Dict[str, List[dict]]:

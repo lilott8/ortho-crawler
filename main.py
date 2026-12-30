@@ -22,7 +22,7 @@ import curation
 import dedupe
 from config import load_config, parse_duration, select_policy
 from storage import create_storage
-from saint_ledger import Claim, SaintLedger
+from saint_ledger import Claim, SaintLedger, to_julian, julian_copies
 from mediawiki import MediaWikiClient
 from ratelimit import RateLimiter, TokenBucket
 from scraper import Scraper
@@ -470,12 +470,14 @@ def _feast_divergences(claims, qid_by_id=None):
     correct a wrong Wikidata P841 one, and the saint ends up commemorated twice a
     year with one of them wrong. Total disagreement is the signal that a curated
     `feast` correction is needed. Curated claims are excluded: the operator
-    already ruled there, and re-listing it would nag forever.
+    already ruled there, and re-listing it would nag forever. So are Julian
+    copies, which aren't served.
     """
     qid_by_id = qid_by_id or {}
+    copies = _copies_by_saint(claims)
     by_saint = {}
     for r in claims:
-        if r["source"] == "curated":
+        if r["source"] == "curated" or r["value"] in copies[r["saint_id"]]:
             continue
         e = by_saint.setdefault(r["saint_id"],
                                 {"name": r["canonical_name"], "id": r["saint_id"],
@@ -486,6 +488,41 @@ def _feast_divergences(claims, qid_by_id=None):
                    sorted(e["oc"]), sorted(e["other"]))
                   for e in by_saint.values()
                   if e["oc"] and e["other"] and not (e["oc"] & e["other"]))
+
+
+def _copies_by_saint(claims) -> dict:
+    """saint id -> the Julian copies among its feast days."""
+    by_saint = {}
+    for r in claims:
+        by_saint.setdefault(r["saint_id"], []).append(r)
+    return {i: julian_copies(rows) for i, rows in by_saint.items()}
+
+
+def _suspect_feasts(claims, qid_by_id):
+    """(name, qid, day, day - 13, who orthocal commemorates then) for days that look
+    like Julian observance: 13 days after somebody of that first name, with nobody of that
+    name on the day itself. Only a hint, since the somebody can be another saint."""
+    calendar, sure = {}, set()
+    for r in claims:
+        if is_orthocal_source(r["source"]):
+            calendar.setdefault(r["value"], set()).add(r["claimed_as"])
+        if r["source"] == "curated" or is_orthocal_source(r["source"]):
+            sure.add((r["saint_id"], r["value"]))
+    copies = _copies_by_saint(claims)
+    out = {}
+    for r in claims:
+        saint_id, day = r["saint_id"], r["value"]
+        if (not qid_by_id.get(saint_id) or (saint_id, day) in sure
+                or day in copies[saint_id]):
+            continue
+        first = dedupe.read_name(r["canonical_name"]).first
+        if not first or any(dedupe.mentions(n, first) for n in calendar.get(day, ())):
+            continue
+        for earlier in to_julian(day):
+            who = sorted(n for n in calendar.get(earlier, ()) if dedupe.mentions(n, first))
+            if who:
+                out[r["canonical_name"], qid_by_id[saint_id], day, earlier] = "; ".join(who)
+    return sorted((*key, who) for key, who in out.items())
 
 
 async def _log_calendar_summary(db, stats: CalendarRunStats) -> None:
@@ -630,15 +667,19 @@ async def run_review(config, db) -> None:
     # disagree completely.
     claims = await db.feast_day_claims()
     candidates = (await _plan_dedupe(config, db))[0].unsure
-    divergences = _feast_divergences(claims, {s["id"]: s.get("qid") for s in saints})
+    qids = {s["id"]: s.get("qid") for s in saints}
+    divergences = _feast_divergences(claims, qids)
+    suspects = _suspect_feasts(claims, qids)
 
     log.info("Review worklist: %d needs-review saint(s), %d unmatched OrthodoxWiki "
-             "page(s), %d possible duplicate(s), %d feast divergence(s); "
+             "page(s), %d possible duplicate(s), %d feast divergence(s), "
+             "%d possible Julian date(s); "
              "showing up to %d of each below.",
              c["saints_needs_review"], len(unmatched), len(candidates),
-             len(divergences), REVIEW_CAP)
+             len(divergences), len(suspects), REVIEW_CAP)
     _print_correction_stubs(names, unmatched[:REVIEW_CAP],
-                            candidates, divergences[:REVIEW_CAP])
+                            candidates, divergences[:REVIEW_CAP],
+                            suspects[:REVIEW_CAP])
     if config.saints.curation_path:
         thin = _thin_saints(saints, curation.load(config.saints.curation_path))
         print(f"\n# {len(thin)} approved saint(s) with little to read (characters):")
@@ -655,7 +696,7 @@ def _thin_saints(saints, decisions) -> list:
 
 
 def _print_correction_stubs(saint_names, owiki_titles,
-                            possible_duplicates=(), divergences=()) -> None:
+                            possible_duplicates=(), divergences=(), suspects=()) -> None:
     # ponytail: print (not log) on purpose — this block is the command's product,
     # meant to be copy-pasted into a .conf; log timestamps would corrupt it.
     def esc(s):
@@ -679,7 +720,7 @@ def _print_correction_stubs(saint_names, owiki_titles,
         print("  #   same_saint = [ ... ]   or   different_saints = [ ... ]")
         for name, other in possible_duplicates:
             print(f'  #   ["{esc(name)}", "{esc(other)}"]')
-    if divergences:
+    if divergences or suspects:
         # A union field can only gain values, so a wrong P841 date needs an
         # explicit `remove`. Left blank: emitting a prefilled remove list would
         # delete another source's claim on paste, sight unseen.
@@ -690,6 +731,12 @@ def _print_correction_stubs(saint_names, owiki_titles,
         for name, qid, oc_days, other_days in divergences:
             print(f'    {{ qid = "{esc(qid)}", days = [], remove = [] }}'
                   f'   # {name}: orthocal {oc_days} vs {other_days}')
+        if suspects:
+            print("    # May be Julian observance, 13 days late. If so, `remove` the first and")
+            print("    # put the second in `days`; if not, put the first in `days` to confirm it.")
+        for name, qid, day, earlier, who in suspects:
+            print(f'    {{ qid = "{esc(qid)}", days = [], remove = [] }}'
+                  f'   # {name}: {day}, or {earlier} with {who}')
         print("  ]")
     print("}")
 

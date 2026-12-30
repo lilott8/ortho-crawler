@@ -552,10 +552,10 @@ def _load_corrections(conf) -> Corrections:
         if item.get("name") and item.get("qid"):
             saint_qid[str(item["name"])] = str(item["qid"])
     for item in node.get("feast", []) or []:
-        if item.get("qid") and item.get("days"):
-            feast[str(item["qid"])] = [str(d) for d in item["days"]]
-        if item.get("qid") and item.get("remove"):
-            feast_remove[str(item["qid"])] = [str(d) for d in item["remove"]]
+        if item.get("qid") and item.get("days", None):
+            feast.setdefault(str(item["qid"]), []).extend(str(d) for d in item["days"])
+        if item.get("qid") and item.get("remove", None):
+            feast_remove.setdefault(str(item["qid"]), []).extend(str(d) for d in item["remove"])
     for item in node.get("owiki_qid", []) or []:
         if item.get("title") and item.get("qid"):
             owiki_qid[str(item["title"])] = str(item["qid"])

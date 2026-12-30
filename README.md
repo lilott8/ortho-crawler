@@ -456,6 +456,12 @@ without a license; **prose** (`bio`) is withheld unless a license is captured �
 so `saints.bio_text` is served only when `saints.bio_license` is set.
 (Different fields carry different licensing contracts — that's by design.)
 
+**Feast days are stored for the Gregorian calendar**, as orthocal gives them: Nektarios is
+`11-09`. For a church that keeps the Julian calendar, add 13 days when showing it (`11-22`).
+Wikidata mixes in those later dates without saying so, so a date is left out when the same
+saint also has the one 13 days earlier, unless orthocal or a correction gives it. The claim
+itself stays in the ledger.
+
 Configure it in the `saints { … }` block of [`scraper.conf`](scraper.conf):
 `enabled`, `wikipedia_articles` (article **titles**, not URLs), `max_records`,
 the source weights `wikipedia_weight` / `orthodoxwiki_weight`, and `rate_limit`
@@ -544,7 +550,8 @@ the audit trail), applied on every run:
 Run **`review`** to get the worklist: it prints ready-to-edit HOCON
 correction stubs (`{ name = "…", qid = "" }`) for the needs-review pile,
 unmatched OrthodoxWiki pages, pairs that may be one saint, and saints whose
-orthocal and Wikidata feast days disagree completely — capped to keep you
+orthocal and Wikidata feast days disagree completely, and dates that may be Julian
+observance (13 days late) — capped to keep you
 focused on the few that matter. Fill in the QIDs, paste into your `.conf`,
 re-run.
 

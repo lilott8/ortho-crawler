@@ -134,6 +134,10 @@ per-field reducer materializes the winners into `saints.*`. Modules:
   in one transaction. Reducer rules per field: `FACT_FIELDS` servable w/o license,
   `MULTI_VALUED_FIELDS` union→JSON array, scalars take-top by weight, ties by ledger
   order. `CURATED_WEIGHT`: corrections always win.
+  `feast_day` holds the date of a feast kept on the Gregorian calendar, as orthocal gives it.
+  Julian observance = +13 days, added when shown, never stored. `julian_copies` leaves out
+  Wikidata's +13 dates when the same saint has the Gregorian one too. Say Julian and
+  Gregorian, not "old" and "new" calendar; Revised Julian counts as Gregorian. Unproven ones are listed by `review`.
   `merge` points the duplicate's `merged_into` at the main saint, whose columns are then
   built from the claims of all its names; `split` undoes it. The row must stay: imports
   find it by name and would otherwise create the duplicate again.

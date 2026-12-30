@@ -523,7 +523,8 @@ def test_corrections_config():
         'database { backend = "sqlite", path = "x.db" }\n'
         'corrections {\n'
         '  saint_qid = [ { name = "Foo", qid = "Q1" } ]\n'
-        '  feast = [ { qid = "Q1", days = ["11-13", "01-27"], remove = ["12-25"] } ]\n'
+        '  feast = [ { qid = "Q1", days = ["11-13", "01-27"], remove = ["12-25"] }\n'
+        '            { qid = "Q3", days = ["04-28"] }, { qid = "Q3", days = ["01-04"] } ]\n'
         '  owiki_qid = [ { title = "Bar", qid = "Q2" } ]\n'
         '}\n')
     p = os.path.join(tempfile.mkdtemp(), "c.conf")
@@ -531,7 +532,8 @@ def test_corrections_config():
         fh.write(conf)
     c = load_config(p)
     assert c.corrections.saint_qid == {"Foo": "Q1"}, c.corrections.saint_qid
-    assert c.corrections.feast == {"Q1": ["11-13", "01-27"]}, c.corrections.feast
+    assert c.corrections.feast == {
+        "Q1": ["11-13", "01-27"], "Q3": ["04-28", "01-04"]}, c.corrections.feast
     assert c.corrections.feast_remove == {"Q1": ["12-25"]}, c.corrections.feast_remove
     assert c.corrections.owiki_qid == {"Bar": "Q2"}, c.corrections.owiki_qid
 

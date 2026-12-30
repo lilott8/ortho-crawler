@@ -124,6 +124,11 @@ def read_name(name: str) -> Name:
     return Name(fold_first(words[0]), frozenset(map(fold, words[1:])))
 
 
+def mentions(name: str, first: str) -> bool:
+    """Whether a commemoration, of one or of several, names somebody called ``first``."""
+    return any(fold_first(w) == first for w in _WORD.findall(name) if w.lower() not in _GENERIC)
+
+
 def _years(name: str) -> Optional[Tuple[int, int]]:
     """The span of years a name's parenthetical gives, "(1731)" or "(4th c.)"."""
     text = " ".join(_PAREN.findall(name))
