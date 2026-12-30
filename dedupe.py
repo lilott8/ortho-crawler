@@ -43,7 +43,7 @@ _GENERIC = frozenset("""
     abbot abbess igumen monk nun hermit ascetic anchorite hesychast confessor unmercenary
     wonderworker wonder worker thaumaturgus enlightener equal king queen prince princess
     tsar emperor empress right believing rt blv first church biblical figure century
-    archangel elder hierarch fool christ passion bearer new newly younger neomartyr """.split())
+    archangel archdeacon elder hierarch fool christ passion bearer new newly younger neomartyr """.split())
 # These do tell two apart: "George the New" is somebody other than George.
 _NEWER = re.compile(r"(?i)\b(?:new|younger|neo-?martyr)\b")
 # A commemoration of something that happened, not another name for the person.
@@ -96,13 +96,33 @@ class Name(NamedTuple):
     epithets: FrozenSet[str]        # folded words that say which one
 
 
-def _is_group(name: str, people: Iterable[str] = ()) -> bool:
+# "among the Saints" and "Equal-to-the-Apostles" are said of one person.
+_HONOUR = re.compile(r"(?i)\b(?:among the saints|equal[- ]to[- ]the[- ]apostles)\b")
+
+
+def _join_roles(text: str) -> str:
+    """Without the "and" between two things one person was: "Wonderworker and Bishop"."""
+    def role(m: re.Match) -> str:
+        before, after = (_WORD.findall(x) for x in (text[:m.end(1)], text[m.start(2):]))
+        named = len(after) > 1 and after[1][0].isupper() and after[1].lower() not in _GENERIC
+        if (m[1].lower() in _GENERIC and m[2].lower() in _GENERIC and
+                (not named or all(w.lower() in _GENERIC for w in before))):
+            return f"{m[1]} {m[2]}"
+        return m[0]
+    # "..., Wonderworker, and founder of a monastery"
+    text = re.sub(r", and (?=[a-z]+ of\b)|, and\s*$", ", ", text)
+    return re.sub(r"(\w+) (?:and|&) (?!his |her |the )(\w+)", role, text)
+
+
+def is_group(name: str, people: Iterable[str] = ()) -> bool:
     """Several people. "Shanghai and San Francisco" joins places, so an "and" after
     "of" or "in" only counts before a first name from ``people``."""
-    text = _SEVENTY.sub("", _PAREN.sub("", name))
+    text = _join_roles(_HONOUR.sub("", _SEVENTY.sub("", _PAREN.sub("", name))))
     if (_PLURAL.search(text) or re.search(r"(?i)(?: and |& ?)(?:his|her)\b", text)
             or re.search(r"(?i)(?: and |& ?)(?:st|saint|martyr)\b", text.split(",")[0])):
         return True
+    if re.search(r"& [A-Z]", text):
+        return True     # "Nathaniel of Nitria & Pinouphrios of Egypt"
     main = text.split(",")[0]
     if any(fold_first(w) in people for w in re.findall(r" and ([^\W\d_]{4,})", main)):
         return True     # "Paul of Thebes and John Calabytes"
@@ -199,7 +219,7 @@ def build_saints(rows: Iterable[dict], articles: Dict[str, Tuple[str, str]],
             about={fold(w) for w in _WORD.findall(about)},
             about_years=[int(y) for y in re.findall(r"\b\d{3,4}\b", about)],
             years=[y for y in map(_years, [name] + others) if y],
-            group=_is_group(name, people), event=bool(_EVENT.search(name)),
+            group=is_group(name, people), event=bool(_EVENT.search(name)),
             newer=bool(_NEWER.search(name)),
             titled=_strip_honorifics(name) != name or bool(
                 re.search(r"(?i)\b(?:apostle|prophet|martyr|saint|seventy)\b", name)),

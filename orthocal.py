@@ -61,6 +61,7 @@ _RUBRIC_RE = re.compile(
     r"|begin(?:ning)?\b"
     r"|(?:fore|after)feast\b"
     r"|eve\s+of\b|church\s+new\s+year\b"
+    r"|sunday\b|what\s+happened\b"      # notes, not days that honour somebody
     r"|leavetaking\b"
     r"|apodosis\b)")
 
@@ -69,9 +70,11 @@ _RUBRIC_RE = re.compile(
 # (they nest) to produce a short display form.
 _HONORIFIC_RE = re.compile(
     r"^(?:st\.?|saint|holy|the\s+venerable|venerable|ven\.?"
+    r"|(?:our\s+)?father\s+among\s+the\s+saints"
     r"|our\s+(?:most\s+)?(?:holy|righteous|venerable|blessed)\s+(?:father|mother)"
     r"|blessed|bl\.?|rt\.?\s*blv\.?|right[-\s]believing|righteous"
-    r"|hieromartyr|greatmartyr|great[-\s]?martyr|virgin[-\s]?martyr"
+    r"|(?:father\s+)?and\b|passion[-\s]?bearer|new\s+hieromartyr"
+    r"|great\s+new\s+martyr|hieromartyr|greatmartyr|great[-\s]?martyr|virgin[-\s]?martyr"
     r"|new[-\s]?martyrs?|monk[-\s]?martyrs?|martyrs?"
     r"|prophet|apostles?|equal[-\s]to[-\s]the[-\s]apostles"
     r"|hierarch|archbishop|bishop|patriarch|metr\.?|metropolitan|abbot"
@@ -103,7 +106,7 @@ def clean_commemoration(name: str) -> str:
     storing a duplicate alias).
     """
     cleaned = _strip_honorifics(_PAREN_RE.sub("", name or "").strip())
-    cleaned = re.sub(r"\s+", " ", cleaned).strip(" ,.;:")
+    cleaned = re.sub(r"^the ", "", re.sub(r"\s+", " ", cleaned).strip(" ,.;:"))
     if not cleaned or cleaned == (name or "").strip():
         return ""
     return cleaned
@@ -161,6 +164,8 @@ def _demo() -> None:
     assert is_rubric("Begin Dormition Fast")
     assert is_rubric("Forefeast of Nativity")
     assert is_rubric("Eve of Nativity") and is_rubric("Church New Year")
+    assert is_rubric("What Happened to Valentine's Day?")
+    assert is_rubric("Sunday before Theophany is read on this day")
     assert not is_rubric("Eve, the First Woman")
     assert not is_rubric("Synaxis of Archangel Gabriel")
     assert not is_rubric("Trans. Rel. Boris and Gleb")
@@ -173,6 +178,13 @@ def _demo() -> None:
         "St Athanasius the Great, Patr. of Alexandria": "Athanasius the Great, Patr. of Alexandria",
         "Ven. Alypius the Stylite": "Alypius the Stylite",
         "Prophet Jeremiah": "Jeremiah",
+        "Holy and Right-believing the Empress Irene": "Empress Irene",
+        "Holy Prince and Passion-Bearer Peter Yaropolk (1086)": "Peter Yaropolk",
+        "Holy Father and New Hieromartyr Gregory of Neapolis": "Gregory of Neapolis",
+        "Holy Great New Martyr Constantine of Hydra": "Constantine of Hydra",
+        "Our Father among the Saints Basil the Great (379).": "Basil the Great",
+        "Our Father among the Saints, Nikolai (Nicholas), Archbishop and Enlightener of Japan (1912)":
+            "Nikolai, Archbishop and Enlightener of Japan",
         "Virgin Martyr Glyceria": "Glyceria",
         "Rt. Blv. Dimitry Donskoy": "Dimitry Donskoy",
         "Hieromartyr Euthymius of Sardis": "Euthymius of Sardis",

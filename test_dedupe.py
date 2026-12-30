@@ -14,7 +14,7 @@ import curation
 import dedupe
 import main
 from config import Corrections, DatabaseConfig, SaintsConfig
-from dedupe import _is_group, _years, build_saints, fetch_articles, fold, plan
+from dedupe import is_group, _years, build_saints, fetch_articles, fold, plan
 from http_client import HttpConfig, HttpError
 from storage import create_storage
 
@@ -140,15 +140,31 @@ def test_human_decisions():
 def test_reading_names():
     assert fold("Nikephoros") == fold("Nicephorus") and fold("Dimitry") == fold("Demetrius")
     assert fold("Thessaloniki") == fold("Thessalonica")
-    assert _is_group("Unmercenaries Cyrus and John") and _is_group("John & George, Patriarchs")
-    assert _is_group("Ven. Isaac, Dalmatius, Faustus")
-    assert not _is_group("Innocent of America and Alaska", {"john"})
-    assert not _is_group("John of Shanghai and San Francisco", {"san"})
+    assert is_group("Unmercenaries Cyrus and John") and is_group("John & George, Patriarchs")
+    assert is_group("Ven. Isaac, Dalmatius, Faustus")
+    assert not is_group("Innocent of America and Alaska", {"john"})
+    assert not is_group("John of Shanghai and San Francisco", {"san"})
     assert apart(("Paul of Thebes", ["01-15"], "Q1"), ("John Calybite", ["01-15"], "Q2"),
                  ("Ven. Paul of Thebes and John Calabytes", ["01-15"]))
-    assert _is_group("Apostle Aquila of the Seventy and St Priscilla")
-    assert not _is_group("St Macrina, sister of St Basil the Great and St Gregory of Nyssa")
-    assert not _is_group("John of Shanghai and San Francisco")
+    assert is_group("Apostle Aquila of the Seventy and St Priscilla")
+    assert not is_group("St Macrina, sister of St Basil the Great and St Gregory of Nyssa")
+    assert not is_group("John of Shanghai and San Francisco")
+    for one in ("Our Father among the Saints Nectarius (Nektarios), bishop of Pentapolis",
+                "Holy Myrrhbearer Mary Magdalene, Equal-to-the-Apostles",
+                "Holy Protomartyr Thecla, Equal to the Apostles (1st c.)",
+                "Our Holy Father Nahum of Ochrid, Wonderworker and Enlightener of the Slavs (ca. 900)",
+                "Monk Martyr and Confessor Stephen the New", "Holy Martyr and Archdeacon Euplus of Catania",
+                "Athanasios the Hieromartyr & Bishop of Tarsus",
+                "Nectarius, bishop of Pentapolis, Wonderworker, and founder of the Monastery on Aegina",
+                "Mariamne, Sister of Apostle Philip, and Equal to the Apostles"):
+        assert not is_group(one), one
+    for several in ("SS Constantine and Helen, Equals-to-the-Apostles",
+                    "Hieromartyr Clement and Martyr Agathangel", "Holy and Righteous Abraham and Lot",
+                    "Nathaniel of Nitria & Pinouphrios of Egypt, the Righteous",
+                    "Theophanes the Confessor and Martyr Peter", "Felix the Hieromartyr & Eusebius the Deacon",
+                    "Athanasia the Martyr & her 3 daughters", "Hieromartyr Januarius and Companions",
+                    "Holy Apostles Archippus, Philemon and Onesimus"):
+        assert is_group(several), several
     assert _years("Saint Meletios the Younger (1095-1124)") == (1095, 1124)
     assert _years("St X (4th c.)") == (300, 400) and _years("St X (6th c. BC)") is None
     assert _years("Saint Porphyrios (1991) (Nov. 19 OC)") == (1991, 1991)

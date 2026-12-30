@@ -1,0 +1,206 @@
+"""Self-check for building the data set's records. Offline.
+Run: ./.venv/bin/python test_dataset_build.py
+"""
+
+from __future__ import annotations
+
+import asyncio
+import os
+import tempfile
+
+import dataset
+from config import DatabaseConfig
+from dataset_build import build, names_one_person, occasion_of
+from saint_ledger import Claim, SaintLedger
+from storage import create_storage
+
+
+def test_one_person():
+    for title, one in (
+            ("Holy Martyr Pionius (250)", True), ("Theneva of Glasgow", True),
+            ("Holy Hieromartyr Lucian, Presbyter of the Church of Antioch (312)", True),
+            ("St Macrina, sister of St Basil the Great and St Gregory of Nyssa", True),
+            ("Blessed Augustine, bishop of Hippo (430), and his mother Monica (387)", False),
+            ("Anatolios & Protoleon the Martyrs converted by the martyrdom of St. George", False),
+            ("Sash of the Theotokos", False), ("Nativity of Christ", False), ("Tikhvin Icon", False),
+            ("Translation of the relics of St. Nectarius the Wonderworker, Bishop of Pentopolis", False),
+            ("Commemoration of the canonization (1970) of St Herman of Alaska (1837)", False),
+            ("Dedication of the Temple of the Holy Great Martyr George in Lydda", False),
+            ("Sunday before Theophany is read on this day", False),
+            ("853 Martyrs of Thrace who were drowned", False), ("Seven Hieromartyrs of Cherson", False),
+            ("The Two Soldiers martyred with Saint Longinus", False),
+            ("What Happened to Valentine's Day?", False),
+            ("Our Father among the Saints Basil the Great (379).", True),
+            # He may not be glorified, and a glorified one is already there without "Repose".
+            ("Repose of Fr Georges Florovsky (1979) (July 29 OC)", False),
+            ("Repose Ven. Herman of Alaska, Wonderworker of All America", False)):
+        assert names_one_person(title) is one, title
+    assert not names_one_person("Paul of Thebes and John Calabytes", {"iohn"})
+
+
+def test_occasion():
+    for title, want in (
+            ("Sash of the Theotokos", "object"), ("The Placing of the Precious Robe of the Lord in Moscow (1625)", "object"),
+            ("Exaltation (Elevation) of the Precious Cross", "object"), ("Veneration of Chains of Apostle Peter", "object"),
+            ("Trans. Rel. Theodore Stratelates", "relics_moved"), ("Transl. Relics of St John Chrysostom", "relics_moved"),
+            ("The Translation of the Relics of Dionysios of Zakynthos, Bishop of Aegina", "relics_moved"),
+            ("Unc. Rel. Ven. Seraphim of Sarov", "relics_found"),
+            ("1st and 2nd Finding Honorable Head of St John the Baptist", "relics_found"),
+            ("Miracle of Archangel Michael at Colossae", "miracle"), ("Synaxis of Archangel Gabriel", "synaxis"),
+            ("The Synaxis of the Icon of the Mother of God of Prusa", "icon"), ("Tikhvin Icon", "icon"),
+            ("Nativity of St John the Baptist", "birth"), ("Conception of St John the Baptist", "conception"),
+            ("Commemoration of the canonization (1970) of St Herman of Alaska (1837)", "glorification"),
+            ("Dedication of the Temple of the Holy Great Martyr George in Lydda", "church_dedication"),
+            ("Commemoration of the First Ecumenical Council (325)", "other"),
+            ("Beheading of St John the Baptist", "repose"),
+            ("Dormition Righteous Anna, Mother of Theotokos", "repose"),
+            ("Repose of Ven. Sergius of Radonezh", "repose"), ("Commemoration of the Vladimir Icon of the Most Holy Mother of God", "icon"),
+            ("Holy Martyrs Hypatius and Andrew, Confessors of the Holy Icons (8th c.)", "unspecified"),
+            ("Holy Martyr Pionius (250)", "unspecified")):
+        assert occasion_of(title) == want, (title, occasion_of(title))
+
+
+WIKI = '"Nicholas", Wikipedia (en.wikipedia.org), CC-BY-SA-4.0, https://en.wikipedia.org/wiki/Saint_Nicholas'
+
+
+def example():
+    """(saints, claims, bios, decisions): one of everything."""
+    def saint(id, name, qid=None, merged_into=None):
+        return {"id": id, "canonical_name": name, "qid": qid, "merged_into": merged_into}
+
+    def claim(saint_id, name, field, value, source):
+        return {"saint_id": saint_id, "claimed_as": name, "field": field, "value": value,
+                "source": source, "observed_at": "2026-12-20 10:00:00"}
+    nicholas = "St Nicholas the Wonderworker, Abp. of Myra in Lycia"
+    saints = [saint(1, "Saint Nicholas", "Q1"), saint(2, nicholas, merged_into=1),
+              saint(3, "Holy Martyr Pionius (250)"), saint(4, "Nativity of Christ"),
+              saint(5, "Boris and Gleb", "Q5"), saint(6, "Michael (archangel)", "Q6"),
+              saint(7, "A Town", "Q7"), saint(8, "Undecided", "Q8"), saint(9, "miracle"),
+              saint(11, "What Happened to Valentine's Day?"),
+              saint(12, "Paul of Thebes and John Calabytes"), saint(13, "John of Damascus"),
+              saint(10, "Seen Only In A List", merged_into=1)]
+    claims = [
+        claim(1, "Saint Nicholas", "alt_names", "Nikolaos", "wikipedia"),
+        claim(1, "Saint Nicholas", "alt_names", "Saint Nicholas", "wikipedia"),
+        claim(1, "Saint Nicholas", "feast_day", "12-19", "wikipedia"),
+        claim(1, "Saint Nicholas", "bio", "He was bishop.", "wikipedia"),
+        claim(1, nicholas, "feast_day", "12-06", "orthocal_slavic"),
+        claim(1, nicholas, "feast_day", "12-06", "orthocal_greek"),
+        claim(1, nicholas, "alt_names", "Nicholas the Wonderworker, Abp. of Myra in Lycia", "orthocal_slavic"),
+        claim(1, "Saint Nicholas", "feast_day", "05-09", "curated"),
+        claim(1, "Saint Nicholas", "feast_day", "12-06", "curated"),
+        claim(3, "Holy Martyr Pionius (250)", "feast_day", "03-11", "orthocal_greek"),
+        claim(4, "Nativity of Christ", "feast_day", "12-25", "orthocal_slavic"),
+        claim(5, "Boris and Gleb", "feast_day", "07-24", "orthocal_slavic"),
+        claim(6, "Michael (archangel)", "feast_day", "11-08", "orthocal_slavic"),
+        claim(11, "What Happened to Valentine's Day?", "feast_day", "02-14", "orthocal_greek"),
+        claim(12, "Paul of Thebes and John Calabytes", "feast_day", "01-15", "orthocal_greek"),
+        claim(7, "A Town", "feast_day", "01-01", "orthocal_slavic"),
+        claim(8, "Undecided", "feast_day", "02-02", "wikipedia")]
+    bios = [{"id": 1, "bio_text": "He was bishop.", "bio_license": "CC-BY-SA-4.0", "bio_attribution": WIKI},
+            {"id": 5, "bio_text": "Brothers.", "bio_license": "CC-BY-SA-4.0", "bio_attribution": None},
+            {"id": 8, "bio_text": None, "bio_license": None, "bio_attribution": None}]
+    decisions = {"saint:Q1": {"status": "approved", "name": "Nicholas of Myra"},
+                 "saint:Q7": {"status": "rejected", "name": "A Town"},
+                 "feast:Q1": {"days": ["12-06", "05-09"], "remove": ["12-19"]},
+                 "feast:Q8": {"days": ["02-03"]}}
+    return saints, claims, bios, decisions
+
+
+def load(records):
+    conn = dataset.create(os.path.join(tempfile.mkdtemp(), "t.db"))
+    for r in records:
+        dataset.add(conn, r)
+    dataset.check(conn)
+    return conn
+
+
+def test_build():
+    built = build(*example(), [])
+    conn = load(built.records)
+    got = conn.execute("SELECT name, kind, scope FROM saint ORDER BY id").fetchall()
+    assert got == [("Nicholas of Myra", "person", "confirmed"), ("Boris and Gleb", "group", "confirmed"),
+                   ("Michael (archangel)", "angel", "confirmed"), ("Undecided", "person", "candidate"),
+                   ("Pionius", "person", "confirmed")], got
+    assert [x["id"] for x in built.new_ids] == [f"s{n:06d}" for n in range(1, 6)]
+    assert built.new_ids[0]["keys"][0] == "Q1" and "Saint Nicholas" in built.new_ids[0]["keys"]
+
+    nicholas = dataset.flat(conn, "s000001")
+    assert [(f["day"], f["kept_by"], f["occasion"]) for f in nicholas["feasts"]] == [
+        ("05-09", "eastern_orthodox", "unspecified"),
+        ("12-06", "greek_tradition, slavic_tradition", "unspecified")], nicholas["feasts"]
+    assert {n["text"] for n in nicholas["names"]} == {
+        "Nikolaos", "Saint Nicholas", "Nicholas the Wonderworker, Abp. of Myra in Lycia"}
+    assert conn.execute("SELECT scheme, value FROM external_id WHERE saint = 's000001' ORDER BY 1"
+                        ).fetchall() == [("app", "saint:Q1"), ("wikidata", "Q1")]
+
+    def evidence(fact):
+        return set(conn.execute("SELECT source, locator, retrieved FROM evidence WHERE fact = ?", (fact,)))
+    entry = conn.execute("SELECT id FROM commemoration WHERE title LIKE 'St Nicholas%'").fetchone()[0]
+    assert len(entry) == 14 and entry.startswith("c-")
+    assert evidence(f"observance:{entry}:slavic_tradition:12-06") == {
+        ("orthocal.info", "https://orthocal.info/api/slavic/gregorian/2024/12/6/", "2026-12-20")}
+    assert evidence("name:s000001:Nikolaos") == {
+        ("wikidata", "https://www.wikidata.org/wiki/Q1", "2026-12-20")}
+    ruled, = conn.execute("SELECT o.fact, status FROM observance o JOIN fact ON fact.id = o.fact "
+                          "WHERE church = 'eastern_orthodox'").fetchall()
+    assert ruled[1] == "accepted" and evidence(ruled[0]) == {("decisions", "feast:Q1", "2026-12-20")}
+    text, = conn.execute("SELECT fact, saint, body, license, attribution FROM text").fetchall()
+    assert text[0] == "text:s000001:life:en:wikipedia_en" and text[4] == WIKI
+    assert evidence(text[0]) == {("wikipedia_en", "https://en.wikipedia.org/wiki/Saint_Nicholas", "2026-12-20")}
+
+    # An event has a day but no saint; so does an entry whose saint was rejected.
+    assert built.report["unlinked"] == ["A Town", "Nativity of Christ", "Paul of Thebes and John Calabytes"]
+    assert conn.execute("SELECT count(*) FROM commemoration WHERE title = 'Nativity of Christ'").fetchone()[0]
+    assert built.report["no_church"] == ["Undecided: 02-02"], built.report["no_church"]
+
+
+def test_build_again():
+    saints, claims, bios, decisions = example()
+    first = build(saints, claims, bios, decisions, [])
+    # The database is rebuilt: other row numbers, another order.
+    for r in saints + bios:
+        r["id"] += 50
+        if r.get("merged_into"):
+            r["merged_into"] += 50
+    for c in claims:
+        c["saint_id"] += 50
+    second = build(saints[::-1], claims[::-1], bios[::-1], decisions, first.new_ids)
+    assert not second.new_ids
+    assert second.records == first.records and second.report == first.report
+
+    # Pionius turns out to be Nicholas: his id stays, pointing on.
+    next(s for s in saints if s["id"] == 53)["merged_into"] = 51
+    next(c for c in claims if c["value"] == "03-11")["saint_id"] = 51
+    third = build(saints, claims, bios, decisions, first.new_ids)
+    conn = load(third.records)
+    assert conn.execute("SELECT merged_into FROM saint WHERE id = 's000005'").fetchall() == [("s000001",)]
+    assert len(dataset.flat(conn, "s000001")["feasts"]) == 3
+
+
+def test_claims_query():
+    async def go():
+        db = await create_storage(DatabaseConfig(
+            backend="sqlite", path=os.path.join(tempfile.mkdtemp(), "t.db")))
+        try:
+            await db.apply_schema()
+            main = await db.upsert_saint_by_qid("Q1", "Saint Nicholas")
+            other = await db.upsert_saint("St Nicholas the Wonderworker")
+            src = await db.upsert_source("orthocal_slavic", "MIT", None, False)
+            ledger = SaintLedger(db)
+            await ledger.contribute(other, src.source_id, 150, feast_day=Claim(["12-06"]))
+            await ledger.merge("St Nicholas the Wonderworker", main)
+            row, = await db.dataset_claims()
+            assert str(row.pop("observed_at"))[:2] == "20"
+            assert row == {"saint_id": main, "claimed_as": "St Nicholas the Wonderworker",
+                           "field": "feast_day", "value": "12-06", "source": "orthocal_slavic"}
+        finally:
+            await db.close()
+    asyncio.run(go())
+
+
+if __name__ == "__main__":
+    for name, test in list(globals().items()):
+        if name.startswith("test_"):
+            test()
+    print("dataset build self-check OK")
