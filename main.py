@@ -188,7 +188,10 @@ async def run_saints(config, db) -> None:
                                        sc.wikipedia_weight, lic, attr)
                     stats.bio += 1
                     # Only what `curate` would offer: an identity and a servable bio.
-                    if lic and rec.facts:
+                    # A row keeps its first QID if Wikidata's changes later; a decision
+                    # under the new one would match nothing.
+                    if (lic and rec.facts
+                            and await db.get_saint_id_by_qid(rec.qid) == saint_id):
                         verdict = classify(rec.facts.types, rec.facts.marked,
                                            f"{rec.bio_text} {rec.description or ''}")
                         key = curation.saint_key(rec.qid)

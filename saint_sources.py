@@ -162,6 +162,7 @@ _SKIP_PREFIXES = ("Category:", "File:", "Template:", "Help:", "Portal:",
 async def fetch_saint_names(cfg: SaintsConfig, http: _HttpJson) -> AsyncIterator[Tuple[str, str]]:
     """Yield (canonical_name, display_name) pairs from the configured list articles."""
     emitted = 0
+    seen: set = set()      # shared: the lists overlap
     for page_title in cfg.wikipedia_articles:
         try:
             data = await http.get(WIKIPEDIA_API_URL, {
@@ -181,7 +182,6 @@ async def fetch_saint_names(cfg: SaintsConfig, http: _HttpJson) -> AsyncIterator
                         data["error"].get("info", "no such page"))
             continue
         wikitext = data.get("parse", {}).get("wikitext", "")
-        seen: set = set()
         for target, display in _WIKILINK_RE.findall(wikitext):
             if emitted >= cfg.max_records:
                 break
