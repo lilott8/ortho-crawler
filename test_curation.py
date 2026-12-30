@@ -4,18 +4,22 @@ Run: ./.venv/bin/python test_curation.py
 
 from __future__ import annotations
 
+import contextlib
 import http.client
+import io
 import json
 import logging
 import os
 import sqlite3
 import tempfile
 import threading
+from types import SimpleNamespace
 
 from PIL import Image
 
 import curation
 import export
+import main
 from curate import build_items, build_pairs, make_server
 from dedupe import build_saints, plan
 
@@ -52,6 +56,9 @@ def test_file_without_final_newline():
             fh.write('{"key": "feast:Q1", "days": ["02-29"]}')      # typed by hand
         curation.append(path, {"feast:Q2": {"remove": ["05-11"]}})
         assert set(curation.load(path)) == {"feast:Q1", "feast:Q2"}
+        with open(path, "a", encoding="utf-8") as fh:
+            fh.write('\n# {"key": "feast:Q3", "days": []}\n')
+        assert set(curation.load(path)) == {"feast:Q1", "feast:Q2"}, "comments decide nothing"
 
 
 def test_damaged_line_is_named():
@@ -87,6 +94,44 @@ def test_damaged_line_is_named():
             assert not os.path.exists(path)
         else:
             raise AssertionError("a bad decision must be refused")
+
+
+def test_corrections_from_decisions():
+    decisions = {
+        "feast:Q1": {"days": ["04-28"], "remove": ["05-11"]}, "feast:Q2": {"remove": ["01-17"]},
+        "qid:Foo": {"qid": "Q3"}, "owiki:Bar: a title": {"qid": "none"}, "orthocal:Baz": {"qid": "Q4"},
+        "saint:Q9": {"status": "approved", "name": "x"}}
+    c = curation.corrections(decisions)
+    assert c.feast == {"Q1": ["04-28"]} and c.feast_remove == {"Q1": ["05-11"], "Q2": ["01-17"]}
+    assert (c.saint_qid, c.owiki_qid, c.orthocal_qid) == (
+        {"Foo": "Q3"}, {"Bar: a title": "none"}, {"Baz": "Q4"})
+    with tempfile.TemporaryDirectory() as d:
+        path = os.path.join(d, "d.jsonl")
+        cfg = SimpleNamespace(saints=SimpleNamespace(curation_path=path), corrections=None)
+        curation.append(path, decisions)
+        main._read_decisions(cfg)
+        assert cfg.corrections == c
+        curation.append(path, {"feast:Q2": {"remove": ["01-18"]}})
+        main._read_decisions(cfg)
+        assert cfg.corrections.feast_remove["Q2"] == ["01-18"], "each pass reads it again"
+        cfg.saints.curation_path = None
+        main._read_decisions(cfg)       # wiki, icons, notify: no decisions needed
+
+
+def test_review_prints_lines_to_paste():
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out):
+        main._print_worklist(['A "b"'], ["Title"], [("One", "Two")],
+                             [("N", "Q1", ["01-01"], ["01-02"])], [("M", "Q2", "01-14", "01-01", "X")])
+    lines = [x for x in out.getvalue().splitlines() if x.startswith('# {"key"')]
+    keys = [json.loads(x[2:].split("   # ")[0])["key"] for x in lines]
+    assert keys == ['qid:A "b"', "owiki:Title", curation.pair_key("One", "Two"),
+                    "feast:Q1", "feast:Q2"]
+    with tempfile.TemporaryDirectory() as d:
+        path = os.path.join(d, "d.jsonl")
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(out.getvalue())
+        assert curation.load(path) == {}, "pasting the worklist decides nothing"
 
 
 def test_page():
@@ -238,6 +283,8 @@ if __name__ == "__main__":
     test_decisions_file()
     test_file_without_final_newline()
     test_damaged_line_is_named()
+    test_corrections_from_decisions()
+    test_review_prints_lines_to_paste()
     test_page()
     test_pairs()
     test_export()

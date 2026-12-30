@@ -111,7 +111,7 @@ continuously-running process, and `icons`/`all` additionally take
 # Read-only coverage report (saints with bios/feast days, needs-review, icons):
 ./.venv/bin/python main.py stats --config scraper.conf
 
-# Read-only worklist: HOCON correction stubs for the needs-review pile:
+# Read-only worklist: lines for `decisions.jsonl` for the needs-review pile:
 ./.venv/bin/python main.py review --config scraper.conf
 
 # Everything in one supervised process (wiki, saints, calendar, dedupe, icons,
@@ -147,8 +147,8 @@ specifically Orthodox ones. Icons are always decided by hand.
   everything already decided.
 - **To check automatic decisions**, show "Approved" or "Rejected" in `curate`; they come
   first and are labelled. A decision, yours or automatic, is never changed by a later run;
-  to have the rule decide again, delete its entry.
-- **`curation.json`** holds the decisions. Commit it: the database can be rebuilt from
+  to have the rule decide again, delete its lines.
+- **`decisions.jsonl`** holds the decisions. Commit it: the database can be rebuilt from
   its sources, the decisions can't. Items are keyed by Wikidata id or a hash of the
   icon's address, never by row id.
 - **To check possible duplicates**, choose "Possible duplicates" in `curate`. "To decide"
@@ -530,30 +530,30 @@ the first run (of `dedupe`, `review` or `curate`) takes a few minutes.
 Automation can't resolve everything: some saints get no Wikidata QID from
 Wikipedia (needs-review), Wikidata sometimes lacks a feast day, and an
 OrthodoxWiki page title occasionally matches no saint. You patch the **high-value
-few** with a declarative `corrections { }` block in the config (version control is
-the audit trail), applied on every run:
+few** in **`decisions.jsonl`**, next to the approvals made in `curate`. It has one
+decision per line, is read at the start of every run, and Git keeps its history:
 
-- **`saint_qid`** (`{ name, qid }`) — give a needs-review saint a QID; it's
-  rescued *and* its Wikidata facts load on the same run.
-- **`feast`** (`{ qid, days, remove }`) — `days` curates feast day(s), applied at
-  top weight so the curated date sorts first (added to, not replacing, any
-  others). `remove` suppresses specific wrong date(s) contributed by *other*
-  sources (e.g. a bad Wikidata feast claim) — `feast_day` is a union field, so
-  nothing else can make a bad date disappear.
-- **`owiki_qid`** (`{ title, qid }`) — map an OrthodoxWiki page straight to a QID. Use
-  `qid = "none"` for a page that belongs to no saint.
-- **`orthocal_qid`** (`{ name, qid }`) — declare that an orthocal commemoration
-  string *is* a saint you already have. The string becomes another name of that saint.
-- **`same_saint`**, **`different_saints`** (`["name or QID", "name or QID"]`) — join two
-  saints, or keep them apart for good. The same as deciding the pair in `curate`.
+```json
+{"key": "feast:Q2469151", "days": ["12-13"], "remove": ["12-26"], "note": "Herman of Alaska"}
+```
 
-Run **`review`** to get the worklist: it prints ready-to-edit HOCON
-correction stubs (`{ name = "…", qid = "" }`) for the needs-review pile,
-unmatched OrthodoxWiki pages, pairs that may be one saint, and saints whose
+| Key | Fields | What it does |
+|---|---|---|
+| `saint:<QID>`, `icon:<hash>` | `status`: `approved` or `rejected`, `name` (icons: `saints`) | What the app gets. Made in `curate`, or by `saints` (`"auto": true`). |
+| `pair:<hash>` | `status`: `same` or `different`, `pair`: two names or QIDs | Joins two saints, or keeps them apart for good. Made in `curate`. |
+| `feast:<QID>` | `days`, `remove` | `days` are listed first, added to any others. `remove` drops wrong dates that came from *other* sources; nothing else can. |
+| `qid:<display name>` | `qid` | Gives a needs-review saint a QID; its Wikidata facts load on the same run. |
+| `owiki:<page title>` | `qid`, or `"none"` | Maps an OrthodoxWiki page to a saint, or to nobody. |
+| `orthocal:<commemoration>` | `qid` | Says a calendar entry *is* a saint you already have. It becomes another name of that saint. |
+
+Any decision can have a `note`. To change one, edit its line or add another below:
+the last line for a key wins. A line that can't be right (an unknown key, February 30)
+stops the run and is named. Lines starting with `#` are ignored.
+
+Run **`review`** to get the worklist: it prints lines to fill in for the needs-review
+pile, unmatched OrthodoxWiki pages, pairs that may be one saint, saints whose
 orthocal and Wikidata feast days disagree completely, and dates that may be Julian
-observance (13 days late) — capped to keep you
-focused on the few that matter. Fill in the QIDs, paste into your `.conf`,
-re-run.
+observance (13 days late) — capped to keep you focused on the few that matter.
 
 ### Visibility (`stats`)
 
@@ -572,7 +572,7 @@ the quick answer to "what do we actually have, and where are the gaps."
 | [`dedupe.py`](dedupe.py) | Finds different names of one saint. |
 | [`curate.py`](curate.py), [`curate.html`](curate.html) | The local approval page. |
 | [`saint_rule.py`](saint_rule.py) | Decides clear-cut saints automatically. |
-| [`curation.py`](curation.py) | Reads and writes `curation.json`; makes the permanent ids. |
+| [`curation.py`](curation.py) | Reads, checks and adds to `decisions.jsonl`; makes the permanent ids. |
 | [`export.py`](export.py) | Writes the approved catalog and its images for the Android app. |
 | [`config.py`](config.py) | HOCON loading + duration parsing into typed dataclasses. |
 | [`mediawiki.py`](mediawiki.py) | Async MediaWiki API client (category enumeration, content fetch). |
@@ -583,7 +583,7 @@ the quick answer to "what do we actually have, and where are the gaps."
 | [`db_driver.py`](db_driver.py) | What a database driver must provide. |
 | [`storage_postgres.py`](storage_postgres.py) | PostgreSQL driver (asyncpg). |
 | [`storage_sqlite.py`](storage_sqlite.py) | SQLite driver (aiosqlite) and its migrations. |
-| [`saint_ledger.py`](saint_ledger.py) | Saint claims, operator corrections, and the served saint columns. |
+| [`saint_ledger.py`](saint_ledger.py) | Saint claims, corrections, and the served saint columns. |
 | [`content_store.py`](content_store.py) | Downloaded files on disk, named by their hash, with credit sidecars. |
 | [`scraper.py`](scraper.py) | Discovery + crawl orchestration (wiki). |
 | [`license_gate.py`](license_gate.py) | Per-record, fail-closed license verification gate. |

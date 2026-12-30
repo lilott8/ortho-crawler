@@ -13,7 +13,7 @@ from types import SimpleNamespace
 import curation
 import dedupe
 import main
-from config import Corrections, DatabaseConfig, SaintsConfig, load_config
+from config import Corrections, DatabaseConfig, SaintsConfig
 from dedupe import _is_group, _years, build_saints, fetch_articles, fold, plan
 from http_client import HttpConfig, HttpError
 from storage import create_storage
@@ -164,10 +164,18 @@ def test_command_joins_splits_and_obeys_corrections():
             for name in ("Jason of Thessolonica", "Somebody Else"):
                 await db.upsert_saint(name)
 
-            async def visible(dry_run=False, curation_path=None, **corrections):
+            path = os.path.join(tempfile.mkdtemp(), "d.jsonl")
+
+            async def visible(dry_run=False, same=(), different=()):
+                if os.path.exists(path):
+                    os.remove(path)
+                curation.append(path, {
+                    curation.pair_key(*pair): {"status": status, "pair": list(pair)}
+                    for status, pairs in ((curation.SAME, same), (curation.DIFFERENT, different))
+                    for pair in pairs})
                 cfg = SimpleNamespace(
                     scraper=SimpleNamespace(user_agent="t", http=HttpConfig()),
-                    saints=SaintsConfig(curation_path=curation_path), corrections=Corrections(**corrections))
+                    saints=SaintsConfig(curation_path=path), corrections=Corrections())
                 await main.run_dedupe(cfg, db, dry_run=dry_run)
                 return {s["canonical_name"] for s in await db.all_saint_names()}
 
@@ -176,18 +184,14 @@ def test_command_joins_splits_and_obeys_corrections():
             assert await visible(dry_run=True) == everyone, "a dry run changes nothing"
             assert await visible() == joined
             assert await visible() == joined, "running again is safe"
-            assert await visible(different_saints=[("Q1", "Jason of Thessolonica")]) == everyone
-            assert await visible(same_saint=[("Somebody Else", "Q1"), ("No One", "Q1")]) == {
+            assert await visible(different=[("Q1", "Jason of Thessolonica")]) == everyone
+            assert await visible(same=[("Somebody Else", "Q1"), ("No One", "Q1")]) == {
                 "Jason of Thessalonica"}
-            # Decided on the curate page: the same pair key in both directions.
-            path = os.path.join(tempfile.mkdtemp(), "c.json")
-            for status, want in ((curation.DIFFERENT, everyone), (curation.SAME, joined)):
-                curation.append(path, {curation.pair_key("Q1", "Jason of Thessolonica"): {
-                    "status": status, "pair": ["Jason of Thessolonica", "Q1"]}})
-                assert await visible(curation_path=path,
-                                     different_saints=[("Q1", "Somebody Else")]) == want
-            assert await visible(same_saint=[("Somebody Else", "Q1")]) == {
-                "Jason of Thessalonica"}
+            # The pair works in both directions.
+            assert await visible(different=[("Jason of Thessolonica", "Q1"),
+                                            ("Q1", "Somebody Else")]) == everyone
+            assert await visible(same=[("Jason of Thessolonica", "Q1")]) == joined
+            assert await visible(same=[("Somebody Else", "Q1")]) == {"Jason of Thessalonica"}
             # Wikidata turns out to know the merged one separately.
             await db.upsert_saint_by_qid("Q2", "Somebody Else")
             assert await visible() == joined
@@ -231,24 +235,6 @@ def test_wikipedia_lookup():
     assert "Fails Often" not in db.saved, "a failure is asked again next time"
     # Http is None: everything must come from what was saved.
     assert asyncio.run(fetch_articles(["St Basil the great (379)", "St Peter"], None, db)) == found
-
-
-def test_corrections_load():
-    path = os.path.join(tempfile.mkdtemp(), "t.conf")
-
-    def load(pairs):
-        with open("scraper.conf") as src, open(path, "w") as fh:
-            text = src.read()
-            assert "different_saints = []" in text
-            fh.write(text.replace("different_saints = []", f"different_saints = {pairs}"))
-        return load_config(path).corrections
-    assert load('[["A, of B", "Q1"]]').different_saints == [("A, of B", "Q1")]
-    try:
-        load('[["A"]]')
-    except ValueError:
-        pass
-    else:
-        raise AssertionError("half a pair must be refused")
 
 
 if __name__ == "__main__":

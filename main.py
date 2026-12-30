@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import json
 import logging
 import sys
 import time
@@ -43,7 +44,7 @@ from orthocal import (ORTHOCAL_ATTRIBUTION, ORTHOCAL_LICENSE,
 
 log = logging.getLogger("ortho_scraper")
 
-# Cap on stubs emitted by `review` (enforces "high-value few" curation).
+# Cap on lines of each kind printed by `review` (enforces "high-value few" curation).
 REVIEW_CAP = 50
 
 
@@ -120,8 +121,6 @@ async def run_saints(config, db) -> None:
         log.warning("saints.enabled is false in the config; nothing to ingest.")
         return
     corr = config.corrections
-    if sc.curation_path:
-        curation.load(sc.curation_path)      # a damaged file stops us now, not after the crawl
     verdicts, unclear = {}, set()            # automatic decisions; keys left to `curate`
 
     # Wikipedia is a blanket CC BY-SA source (no per-item licensing); register it
@@ -536,7 +535,7 @@ async def _log_calendar_summary(db, stats: CalendarRunStats) -> None:
              "(%d row(s) merged)", stats.created, stats.updated, stats.attached,
              stats.merged)
     log.info("  Claims    : %d feast, %d alias", stats.feast_claims, stats.alias_claims)
-    log.info("  Review    : %d feast divergence(s) — run `review` for stubs",
+    log.info("  Review    : %d feast divergence(s) — run `review` to see them",
              len(divergences))
     if stats.missing:
         log.warning("  Drift     : %d orthocal saint(s) did not reappear this run "
@@ -545,10 +544,9 @@ async def _log_calendar_summary(db, stats: CalendarRunStats) -> None:
     log.info("=" * 64)
 
 
-def _decided_pairs(config, status, configured) -> list:
-    """The pairs from the config plus those decided on the `curate` page."""
+def _decided_pairs(config, status) -> list:
     path = config.saints.curation_path
-    return configured + (curation.pairs(curation.load(path), status) if path else [])
+    return curation.pairs(curation.load(path), status) if path else []
 
 
 async def _plan_dedupe(config, db):
@@ -558,15 +556,14 @@ async def _plan_dedupe(config, db):
     async with _open_http(config, config.saints.rate_limit) as http:
         articles = await dedupe.fetch_articles(names, http, db)
     saints = dedupe.build_saints(rows, articles, _decided_pairs(
-        config, curation.DIFFERENT, config.corrections.different_saints))
+        config, curation.DIFFERENT))
     return dedupe.plan(saints), saints
 
 
 async def run_dedupe(config, db, dry_run: bool = False) -> str:
-    """Join the different names of one saint (see dedupe.py). Undoable: a pair in
-    ``corrections.different_saints``, or marked different in `curate`, is split again."""
-    corr = config.corrections
-    ledger = SaintLedger(db, corr)
+    """Join the different names of one saint (see dedupe.py). Undoable: a pair
+    decided to be different is split again."""
+    ledger = SaintLedger(db, config.corrections)
     rows = await db.all_saint_names(include_merged=True)
     by_id = {r["id"]: r for r in rows}
     find = {k: r for r in rows for k in (r["qid"], r["canonical_name"]) if k}
@@ -580,14 +577,14 @@ async def run_dedupe(config, db, dry_run: bool = False) -> str:
     # A saint that got its own QID since it was merged is somebody in his own right,
     # until the evidence says otherwise again.
     split = [r for r in rows if r["merged_into"] and r["qid"]]
-    for a, b in _decided_pairs(config, curation.DIFFERENT, corr.different_saints):
+    for a, b in _decided_pairs(config, curation.DIFFERENT):
         if a in find and b in find and main_of(find[a]) is main_of(find[b]):
             split += [r for r in (find[a], find[b]) if r["merged_into"]]
     for row in split:
         main[row["id"]] = row["id"]
     split = list(dict.fromkeys(r["canonical_name"] for r in split))
     join = []
-    for a, b in _decided_pairs(config, curation.SAME, corr.same_saint):
+    for a, b in _decided_pairs(config, curation.SAME):
         if a not in find or b not in find:
             log.warning("[dedupe] %r + %r not joined: no saint called %r.",
                         a, b, a if a not in find else b)
@@ -647,10 +644,9 @@ async def run_stats(config, db) -> None:
 
 
 async def run_review(config, db) -> None:
-    """Read-only worklist: emit HOCON correction stubs for the needs-review pile.
-
-    The operator fills in the QIDs and pastes the block into their `.conf`; the
-    next run applies them. Capped to enforce high-value-few curation.
+    """Read-only worklist: print lines for decisions.jsonl for what automation
+    couldn't resolve. Somebody fills them in; the next run applies them. Capped to
+    enforce high-value-few curation.
     """
     c = await db.coverage()
     names = await db.needs_review_saints(REVIEW_CAP)
@@ -677,9 +673,8 @@ async def run_review(config, db) -> None:
              "showing up to %d of each below.",
              c["saints_needs_review"], len(unmatched), len(candidates),
              len(divergences), len(suspects), REVIEW_CAP)
-    _print_correction_stubs(names, unmatched[:REVIEW_CAP],
-                            candidates, divergences[:REVIEW_CAP],
-                            suspects[:REVIEW_CAP])
+    _print_worklist(names, unmatched[:REVIEW_CAP], candidates,
+                    divergences[:REVIEW_CAP], suspects[:REVIEW_CAP])
     if config.saints.curation_path:
         thin = _thin_saints(saints, curation.load(config.saints.curation_path))
         print(f"\n# {len(thin)} approved saint(s) with little to read (characters):")
@@ -695,50 +690,40 @@ def _thin_saints(saints, decisions) -> list:
                   == curation.APPROVED)
 
 
-def _print_correction_stubs(saint_names, owiki_titles,
-                            possible_duplicates=(), divergences=(), suspects=()) -> None:
+def _print_worklist(saint_names, owiki_titles, possible_duplicates=(), divergences=(),
+                    suspects=()) -> None:
     # ponytail: print (not log) on purpose — this block is the command's product,
-    # meant to be copy-pasted into a .conf; log timestamps would corrupt it.
-    def esc(s):
-        return s.replace('"', '\\"')
-    print("\n# --- review worklist: fill in qid = \"Q…\" and paste into scraper.conf ---")
-    print("corrections {")
+    # meant to be copy-pasted into decisions.jsonl; log timestamps would corrupt it.
+    # Every line is commented out: pasting the block must not decide anything.
+    def line(key, note="", **fields):
+        print("# " + json.dumps({"key": key, **fields}, ensure_ascii=False)
+              + (f"   # {note}" if note else ""))
+    print("\n# --- review worklist: paste a line into decisions.jsonl, fill it in, and")
+    print("# --- remove the '# ' before it and any comment after it ---")
     if saint_names:
-        print("  saint_qid = [")
+        print("\n# Saints without a Wikidata id:")
         for n in saint_names:
-            print(f'    {{ name = "{esc(n)}", qid = "" }}')
-        print("  ]")
+            line(f"qid:{n}", qid="")
     if owiki_titles:
-        print("  owiki_qid = [")
+        print('\n# OrthodoxWiki pages that match no saint ("none" if it is about nobody):')
         for t in owiki_titles:
-            print(f'    {{ title = "{esc(t)}", qid = "" }}')
-        print("  ]")
+            line(f"owiki:{t}", qid="")
     if possible_duplicates:
-        # Commented out on purpose: pasting the block must not decide anything.
-        print("  # May be one saint. Decide them in `curate`, or copy each pair into the")
-        print("  # list where it belongs:")
-        print("  #   same_saint = [ ... ]   or   different_saints = [ ... ]")
-        for name, other in possible_duplicates:
-            print(f'  #   ["{esc(name)}", "{esc(other)}"]')
-    if divergences or suspects:
-        # A union field can only gain values, so a wrong P841 date needs an
-        # explicit `remove`. Left blank: emitting a prefilled remove list would
-        # delete another source's claim on paste, sight unseen.
-        print("  # Saints whose orthocal and other-source feast days fully disagree.")
-        print("  # Fill `days` with the correct date(s) and `remove` with the wrong")
-        print("  # ones; a union field cannot drop a value any other way.")
-        print("  feast = [")
+        print("\n# May be one saint. Easier to decide in `curate`; here, same or different:")
+        for pair in possible_duplicates:
+            line(curation.pair_key(*pair), status="", pair=list(pair))
+    if divergences:
+        # Left blank: a prefilled remove list would delete another source's claim
+        # on paste, sight unseen.
+        print("\n# Feast days on which orthocal and the other sources fully disagree. Put the")
+        print("# correct ones in days and the wrong ones in remove:")
         for name, qid, oc_days, other_days in divergences:
-            print(f'    {{ qid = "{esc(qid)}", days = [], remove = [] }}'
-                  f'   # {name}: orthocal {oc_days} vs {other_days}')
-        if suspects:
-            print("    # May be Julian observance, 13 days late. If so, `remove` the first and")
-            print("    # put the second in `days`; if not, put the first in `days` to confirm it.")
+            line(f"feast:{qid}", f"{name}: orthocal {oc_days} vs {other_days}", days=[], remove=[])
+    if suspects:
+        print("\n# May be Julian observance, 13 days late. If so, remove the first and put the")
+        print("# second in days; if not, put the first in days to confirm it:")
         for name, qid, day, earlier, who in suspects:
-            print(f'    {{ qid = "{esc(qid)}", days = [], remove = [] }}'
-                  f'   # {name}: {day}, or {earlier} with {who}')
-        print("  ]")
-    print("}")
+            line(f"feast:{qid}", f"{name}: {day}, or {earlier} with {who}", days=[], remove=[])
 
 
 # The loopable ingest subcommands (as opposed to the read-only stats/review
@@ -755,7 +740,15 @@ _ALL_SEQUENCE = ["wiki", "saints", "calendar", "dedupe", "icons", "notify"]
 _THEN_DEDUPE = ("saints", "calendar")
 
 
+def _read_decisions(config) -> None:
+    """Take the corrections from the decisions file. Done at the start of every pass:
+    a loop picks up new ones, and a damaged file stops us before the crawl."""
+    if config.saints.curation_path:
+        config.corrections = curation.corrections(curation.load(config.saints.curation_path))
+
+
 async def run_once(config, modes: list) -> None:
+    _read_decisions(config)
     db = await create_storage(config.database)
     try:
         await db.apply_schema()
@@ -766,6 +759,7 @@ async def run_once(config, modes: list) -> None:
 
 
 async def run_readonly(config, func) -> None:
+    _read_decisions(config)
     db = await create_storage(config.database)
     try:
         await db.apply_schema()
@@ -825,6 +819,7 @@ def main_curate(args) -> int:
     async def load(apply=False):
         config = load_config(args.config)
         config.saints.curation_path = args.curation
+        _read_decisions(config)
         db = await create_storage(config.database)
         try:
             await db.apply_schema()
@@ -858,10 +853,10 @@ def _build_parser() -> argparse.ArgumentParser:
                           help="Run continuously, sleeping this long between passes "
                                "(e.g. '6h', '30 minutes'). Default: run once and exit.")
 
-    # Shared by the commands that read or add to the approve/reject decisions.
+    # Shared by the commands that read or add to the decisions.
     decisions = argparse.ArgumentParser(add_help=False)
-    decisions.add_argument("--curation", default="curation.json", metavar="PATH",
-                           help="Approve/reject decisions (default: curation.json).")
+    decisions.add_argument("--curation", default="decisions.jsonl", metavar="PATH",
+                           help="Every decision made by a person (default: decisions.jsonl).")
 
     sub.add_parser("wiki", parents=[loopable],
                    help="OrthodoxWiki category scraper (default crawl).")
@@ -879,7 +874,7 @@ def _build_parser() -> argparse.ArgumentParser:
                         "feast/description) + OrthodoxWiki enrichment. Approves or "
                         "rejects clear cases in the --curation file.")
 
-    sub.add_parser("enrich", parents=[loopable],
+    sub.add_parser("enrich", parents=[loopable, decisions],
                    help="OrthodoxWiki enrichment only, skipping the Wikipedia ingest "
                         "phase — reuses saints/pages already in the DB.")
 
@@ -902,7 +897,7 @@ def _build_parser() -> argparse.ArgumentParser:
                         "needs-review, icons linked/orphan, claims).")
 
     sub.add_parser("review", parents=[common, decisions],
-                   help="Read-only worklist: HOCON correction stubs for the "
+                   help="Read-only worklist: lines for decisions.jsonl for the "
                         "needs-review pile, and approved saints with little text.")
 
     all_p = sub.add_parser("all", parents=[loopable, decisions],

@@ -17,6 +17,8 @@ import re
 from datetime import date
 from typing import Dict, List, Tuple
 
+from config import Corrections
+
 APPROVED = "approved"
 REJECTED = "rejected"
 # Decisions on two names (``pair_key``), obeyed by ``dedupe``.
@@ -119,6 +121,8 @@ def load(path: str) -> Dict[str, dict]:
     decisions = {}
     with open(path, encoding="utf-8") as fh:
         for n, line in enumerate(fh, 1):
+            if not line.strip() or line.startswith("#"):
+                continue
             try:
                 decision = json.loads(line)
                 if not isinstance(decision, dict):
@@ -129,6 +133,21 @@ def load(path: str) -> Dict[str, dict]:
                 raise ValueError(f"{path}, line {n}: {exc}") from exc
             decisions[key] = decision
     return decisions
+
+
+def corrections(decisions: Dict[str, dict]) -> Corrections:
+    """What the decisions say about the sources: ids and feast days."""
+    found = Corrections()
+    ids = {"qid": found.saint_qid, "owiki": found.owiki_qid, "orthocal": found.orthocal_qid}
+    for key, d in decisions.items():
+        kind, _, ident = key.partition(":")
+        if kind in ids:
+            ids[kind][ident] = d["qid"]
+        elif kind == "feast":
+            for field, days in ((found.feast, d.get("days")), (found.feast_remove, d.get("remove"))):
+                if days:
+                    field[ident] = days
+    return found
 
 
 def append(path: str, entries: Dict[str, dict]) -> int:

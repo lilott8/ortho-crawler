@@ -162,7 +162,7 @@ class SaintLedger:
         if self._curated_id is None:
             state = await self._db.upsert_source(
                 name="curated", base_license="curated", attribution_template=None,
-                requires_per_item_check=False, notes="Operator corrections (config).")
+                requires_per_item_check=False, notes="Corrections made by a person (decisions.jsonl).")
             self._curated_id = state.source_id
         return self._curated_id
 
