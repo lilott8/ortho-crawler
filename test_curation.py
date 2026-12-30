@@ -20,6 +20,7 @@ from curate import build_items, make_server
 
 def saint(id, qid, name="Name", **kw):
     return {"id": id, "qid": qid, "canonical_name": name, "feast_day": '["12-06"]',
+            "alt_names": '["Wonderworker"]',
             "bio_text": "Bio.", "bio_license": "CC-BY-SA-4.0",
             "bio_attribution": f'"{name}", Wikipedia', **kw}
 
@@ -50,6 +51,7 @@ def test_page():
                         [icon(1, "http://x/a", None)], [{"icon_id": 1, "saint_id": 1}])
     i = curation.icon_key("http://x/a")
     assert [x["key"] for x in items] == ["saint:Q1", i]
+    assert items[0]["alt_names"] == ["Wonderworker"], "searchable by other names"
     assert items[1]["suggested"] == ["saint:Q1"]
     with tempfile.TemporaryDirectory() as d:
         path = os.path.join(d, "c.json")

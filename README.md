@@ -139,6 +139,8 @@ specifically Orthodox ones. Icons are always decided by hand.
 ./.venv/bin/python main.py export --output app.db
 ```
 
+- **To find someone**, search by name in `curate`; it covers other names too, and
+  everything already decided.
 - **To check automatic decisions**, show "Approved" or "Rejected" in `curate`; they come
   first and are labelled. A decision, yours or automatic, is never changed by a later run;
   to have the rule decide again, delete its entry.

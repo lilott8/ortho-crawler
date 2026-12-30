@@ -32,6 +32,7 @@ def build_items(saints: List[dict], icons: List[dict], links: List[dict]) -> Lis
             continue
         key = key_by_id[s["id"]] = curation.saint_key(s["qid"])
         items.append({"key": key, "kind": "saint", "name": s["canonical_name"],
+                      "alt_names": json.loads(s["alt_names"] or "[]"),
                       "text": s["bio_text"], "feast_days": json.loads(s["feast_day"] or "[]"),
                       "credit": s["bio_attribution"]})
     suggested = {}

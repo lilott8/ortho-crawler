@@ -11,6 +11,7 @@
   img { display: block; max-width: 100%; max-height: 55vh; margin: 12px auto; }
   label { display: block; margin-top: 12px; font-weight: 600; }
   input, select { font: inherit; padding: 6px; }
+  #find { flex: 1; min-width: 140px; }
   #name, #pick { width: 100%; box-sizing: border-box; }
   #text { white-space: pre-wrap; }
   #credit { font-size: 13px; opacity: .75; overflow-wrap: anywhere; }
@@ -28,6 +29,7 @@
     <option value="todo">To decide</option><option value="approved">Approved</option>
     <option value="rejected">Rejected</option>
   </select>
+  <input id="find" type="search" aria-label="Search by name" placeholder="Search by name">
   <span id="count" role="status"></span>
 </header>
 <main id="item">
@@ -60,9 +62,20 @@ let items = [], decisions = {}, queue = [], at = 0, linked = [], busy = false;
 const nameOf = key => decisions[key]?.name ?? items.find(i => i.key === key)?.name ?? key;
 const approvedSaints = () => items.filter(i => i.kind === "saint" && decisions[i.key]?.status === "approved");
 
+const statusOf = i => decisions[i.key]?.status ?? "todo";
+// "José" and "jose" are the same search.
+const fold = s => s.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase();
+
 function refill() {
-  queue = items.filter(i => i.kind === $("kind").value &&
-    (decisions[i.key]?.status ?? "todo") === $("show").value);
+  // A search looks through everything, whatever has been decided.
+  const words = fold($("find").value).split(/\s+/).filter(Boolean);
+  $("show").disabled = words.length > 0;
+  queue = items.filter(i => {
+    if (i.kind !== $("kind").value) return false;
+    if (!words.length) return statusOf(i) === $("show").value;
+    const names = fold([i.name, nameOf(i.key), ...(i.alt_names ?? [])].join(" "));
+    return words.every(w => names.includes(w));
+  });
   // Automatic decisions first: those are the ones nobody has looked at.
   queue.sort((a, b) => !!decisions[b.key]?.auto - !!decisions[a.key]?.auto);
   at = 0;
@@ -76,7 +89,9 @@ function render() {
   $("done").hidden = !!item;
   for (const id of ["approve", "reject", "skip"]) $(id).disabled = !item;
   $("back").disabled = at === 0;
-  $("count").textContent = item ? `${at + 1} of ${queue.length}` : "";
+  const label = { todo: "to decide", approved: "approved", rejected: "rejected" };
+  $("count").textContent = item ? `${at + 1} of ${queue.length} · ${label[statusOf(item)]}` : "";
+  $("done").textContent = $("find").value.trim() ? "No names match." : "Nothing left here.";
   if (!item) return;
   const saved = decisions[item.key], icon = item.kind === "icon";
   $("auto").hidden = !saved?.auto;
@@ -122,14 +137,14 @@ async function decide(status) {
   if (!item || busy) return;
   if (item.kind === "icon" && status === "approved" && !addPicked()) return;
   busy = true;
+  const from = queue;
   const entry = { status, name: $("name").value };
   if (item.kind === "icon") entry.saints = linked;
   try {
     const r = await fetch("/decide", { method: "POST", body: JSON.stringify({ key: item.key, ...entry }) });
     if (!r.ok) throw new Error((await r.json()).error || r.status);
     decisions[item.key] = entry;
-    at++;
-    render();
+    if (queue === from) { at++; render(); }   // unless the list changed while saving
   } catch (e) {
     $("error").textContent = "Not saved: " + e.message;
   } finally { busy = false; }
@@ -140,6 +155,7 @@ $("reject").onclick = () => decide("rejected");
 $("skip").onclick = () => { if (queue[at] && !busy) { at++; render(); } };
 $("back").onclick = () => { if (at > 0 && !busy) { at--; render(); } };
 $("kind").onchange = $("show").onchange = refill;
+$("find").oninput = refill;
 $("pick").onkeydown = e => { if (e.key === "Enter") { e.preventDefault(); addPicked(); } };
 addEventListener("keydown", e => {
   if (e.target.matches("input, select") || e.metaKey || e.ctrlKey || e.altKey || e.repeat) return;
