@@ -167,6 +167,7 @@ def test_export():
         # Q3 and the second icon are undecided; the SVG can't be read.
         assert [e["id"] for e in entries] == ["saint:Q1", k[0]]
         assert entries[0]["name"] == "Corrected" and entries[0]["feast_days"] == "12-06"
+        assert entries[0]["alt_names"] == "Wonderworker" and entries[1]["alt_names"] == ""
         assert "by-sa/4.0" in entries[0]["credit"]
         assert entries[1]["body"] == "" and "Source: https://page" in entries[1]["credit"]
         assert links == [(k[0], "saint:Q1")]

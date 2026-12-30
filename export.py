@@ -30,6 +30,7 @@ CREATE TABLE entries (
     id         TEXT PRIMARY KEY,
     category   TEXT NOT NULL,
     name       TEXT NOT NULL,
+    alt_names  TEXT NOT NULL,   -- one per line, for search; '' when none
     body       TEXT NOT NULL,
     feast_days TEXT NOT NULL,   -- comma-separated MM-DD, '' when none
     image      TEXT,            -- file name in the images folder; icons only
@@ -106,6 +107,7 @@ def build(saints: List[dict], icons: List[dict], decisions: Dict[str, dict],
             continue
         entries.append({
             "id": key, "category": "saint", "name": decisions[key]["name"],
+            "alt_names": "\n".join(json.loads(s["alt_names"] or "[]")),
             "body": s["bio_text"], "feast_days": ",".join(json.loads(s["feast_day"] or "[]")),
             "image": None, "credit": _saint_credit(s)})
     saint_ids = {e["id"] for e in entries}
@@ -123,7 +125,7 @@ def build(saints: List[dict], icons: List[dict], decisions: Dict[str, dict],
                         key, i["title"])
             continue
         entries.append({
-            "id": key, "category": "icon", "name": decisions[key]["name"],
+            "id": key, "category": "icon", "name": decisions[key]["name"], "alt_names": "",
             "body": "" if _has_page(i) else i["description"] or "", "feast_days": "", "image": image,
             "credit": _icon_credit(i)})
         links += [(key, s) for s in dict.fromkeys(decisions[key]["saints"]) if s in saint_ids]
@@ -151,7 +153,7 @@ def write(entries: List[dict], links: List[Tuple[str, str]], path: str) -> None:
     try:
         conn.executescript(_SCHEMA)
         conn.executemany(
-            "INSERT INTO entries VALUES (:id, :category, :name, :body, :feast_days, "
+            "INSERT INTO entries VALUES (:id, :category, :name, :alt_names, :body, :feast_days, "
             ":image, :credit)", entries)
         conn.executemany("INSERT INTO icon_saints VALUES (?, ?)", links)
         conn.commit()
