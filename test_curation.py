@@ -32,20 +32,61 @@ def icon(id, uri, path, **kw):
             "attribution": "Museum", "local_path": path, **kw}
 
 
-def test_file():
+def test_decisions_file():
     with tempfile.TemporaryDirectory() as d:
-        path = os.path.join(d, "c.json")
+        path = os.path.join(d, "d.jsonl")
+        yes, no = ({"status": x, "name": "Ж"} for x in ("approved", "rejected"))
         assert curation.load(path) == {}
-        curation.save(path, {"saint:Q1": {"status": "approved", "name": "Ж"}})
-        assert curation.load(path)["saint:Q1"]["name"] == "Ж"
-        with open(path, "w") as fh:
-            fh.write("{ damaged")
+        assert curation.append(path, {"saint:Q1": yes}) == 1
+        assert curation.append(path, {"saint:Q1": yes}) == 0, "no line for no change"
+        curation.append(path, {"saint:Q1": no})
+        assert curation.load(path) == {"saint:Q1": no}, "the last line wins"
+        with open(path, encoding="utf-8") as fh:
+            assert len(fh.readlines()) == 2, "history stays"
+
+
+def test_file_without_final_newline():
+    with tempfile.TemporaryDirectory() as d:
+        path = os.path.join(d, "d.jsonl")
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write('{"key": "feast:Q1", "days": ["02-29"]}')      # typed by hand
+        curation.append(path, {"feast:Q2": {"remove": ["05-11"]}})
+        assert set(curation.load(path)) == {"feast:Q1", "feast:Q2"}
+
+
+def test_damaged_line_is_named():
+    good = '{"key": "owiki:Mary", "qid": "none", "note": "about the name"}\n'
+    with tempfile.TemporaryDirectory() as d:
+        path = os.path.join(d, "d.jsonl")
+        for bad in ('{"key": "saint:Q1", "sta', '[1]', '{"status": "approved"}',
+                    '{"key": "sant:Q1", "status": "approved", "name": "x"}',
+                    '{"key": "saint:Q1", "status": "maybe", "name": "x"}',
+                    '{"key": "saint:Q1", "status": "approved"}',
+                    '{"key": "icon:abc", "status": "approved", "name": "x"}',
+                    '{"key": "feast:Q1", "days": ["02-30"]}', '{"key": "feast:Q1"}',
+                    '{"key": "feast:Q1", "days": "02-20"}', '{"key": "feast:Nicholas", "days": []}',
+                    '{"key": "qid:Foo", "qid": "none"}', '{"key": "orthocal:Foo", "qid": ""}',
+                    '{"key": "pair:000000000000", "status": "same", "pair": ["a", "b"]}',
+                    '{"key": "pair:000000000000", "status": "same", "pair": ["a"]}'):
+            with open(path, "w", encoding="utf-8") as fh:
+                fh.write(good + bad)
+            for use in (curation.load, lambda p: curation.append(p, {"feast:Q2": {"days": ["01-01"]}})):
+                try:
+                    use(path)
+                except ValueError as exc:
+                    assert "line 2" in str(exc), (bad, exc)
+                else:
+                    raise AssertionError(f"must be refused: {bad}")
+            with open(path, encoding="utf-8") as fh:
+                assert fh.read() == good + bad, "a damaged file is left as it is"
+        # A bad new decision must not reach the file either.
+        os.remove(path)
         try:
-            curation.load(path)
+            curation.append(path, {"feast:Q2": {"days": ["13-01"]}})
         except ValueError:
-            pass
+            assert not os.path.exists(path)
         else:
-            raise AssertionError("a damaged file must stop the run")
+            raise AssertionError("a bad decision must be refused")
 
 
 def test_page():
@@ -58,7 +99,7 @@ def test_page():
     with tempfile.TemporaryDirectory() as d:
         path = os.path.join(d, "c.json")
         # A decision about something no longer in the database is kept.
-        curation.save(path, {"saint:Q99": {"status": "approved", "name": "Gone"}})
+        curation.append(path, {"saint:Q99": {"status": "approved", "name": "Gone"}})
         server = make_server(items, path, 0)
         port = server.server_address[1]
         threading.Thread(target=server.serve_forever, daemon=True).start()
@@ -82,7 +123,7 @@ def test_page():
         saved = curation.load(path)
         assert saved[i] == {"status": "approved", "name": "Nicholas", "saints": ["saint:Q1"]}
         assert "saint:Q99" in saved
-        curation.save(path, {**saved, "saint:Q98": {"status": "approved", "name": "Outside"}})
+        curation.append(path, {**saved, "saint:Q98": {"status": "approved", "name": "Outside"}})
         assert call("POST", "/decide", ok)[0] == 200
         assert "saint:Q98" in curation.load(path), "edits made outside the page survive"
         server.shutdown()
@@ -194,7 +235,9 @@ def test_export():
 
 
 if __name__ == "__main__":
-    test_file()
+    test_decisions_file()
+    test_file_without_final_newline()
+    test_damaged_line_is_named()
     test_page()
     test_pairs()
     test_export()

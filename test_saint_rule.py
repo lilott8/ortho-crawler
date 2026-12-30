@@ -48,7 +48,7 @@ def test_hand_decisions_win():
     with tempfile.TemporaryDirectory() as d:
         path = os.path.join(d, "c.json")
         hand = {"status": NO, "name": "By hand"}
-        curation.save(path, {"saint:Q1": hand})
+        curation.append(path, {"saint:Q1": hand})
         new = {"saint:Q1": {"status": YES, "name": "x"}, "saint:Q2": {"status": YES, "name": "Two"}}
         assert curation.add_auto(path, new) == 1
         want = {"saint:Q1": hand, "saint:Q2": {"status": YES, "name": "Two", "auto": True}}

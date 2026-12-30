@@ -1,6 +1,7 @@
-"""The approve/reject decisions for the app's catalog, kept in ``curation.json``.
+"""Every decision made by a person, one line each in ``decisions.jsonl``.
 
-The ones ``saints`` makes by itself (``saint_rule``) carry ``"auto": true``.
+What to approve for the app, which names are one saint, and corrections of the
+sources. The ones ``saints`` makes by itself (``saint_rule``) carry ``"auto": true``.
 
 The file is committed and lives outside the database on purpose: the database can
 be rebuilt from its sources, the decisions can't. Items are keyed by something
@@ -12,6 +13,8 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
+from datetime import date
 from typing import Dict, List, Tuple
 
 APPROVED = "approved"
@@ -39,16 +42,114 @@ def pairs(decisions: Dict[str, dict], status: str) -> List[Tuple[str, str]]:
             if k.startswith("pair:") and d["status"] == status]
 
 
+def _status(*allowed):
+    def check(ident: str, d: dict) -> None:
+        if d.get("status") not in allowed:
+            raise ValueError(f"status must be {' or '.join(allowed)}")
+    return check
+
+
+def _check_item(ident: str, d: dict) -> None:
+    _status(APPROVED, REJECTED)(ident, d)
+    if not (isinstance(d.get("name"), str) and d["name"].strip()):
+        raise ValueError("a name is needed")
+
+
+def _check_icon(ident: str, d: dict) -> None:
+    _check_item(ident, d)
+    if d["status"] == APPROVED and not isinstance(d.get("saints"), list):
+        raise ValueError("an approved icon needs its list of saints")
+
+
+def _check_pair(ident: str, d: dict) -> None:
+    _status(SAME, DIFFERENT)(ident, d)
+    pair = d.get("pair")
+    if not (isinstance(pair, list) and len(pair) == 2 and all(isinstance(p, str) for p in pair)):
+        raise ValueError("a pair is two saints")
+    if pair_key(*pair) != f"pair:{ident}":
+        raise ValueError(f"the key of this pair is {pair_key(*pair)}")
+
+
+def _is_day(value) -> bool:
+    try:
+        # 2000 was a leap year: February 29 is a feast day.
+        return isinstance(value, str) and f"{date.fromisoformat(f'2000-{value}'):%m-%d}" == value
+    except ValueError:
+        return False
+
+
+def _check_feast(ident: str, d: dict) -> None:
+    if not _QID.fullmatch(ident):
+        raise ValueError("a feast needs the saint's Wikidata id")
+    lists = [d[k] for k in ("days", "remove") if k in d]
+    if not any(lists):
+        raise ValueError("a feast needs days or remove")
+    for days in lists:
+        if not (isinstance(days, list) and all(map(_is_day, days))):
+            raise ValueError(f"not a list of MM-DD days: {days!r}")
+
+
+def _check_qid(*also):
+    def check(ident: str, d: dict) -> None:
+        qid = d.get("qid")
+        if not (isinstance(qid, str) and (_QID.fullmatch(qid) or qid in also)):
+            raise ValueError(f"not a Wikidata id: {qid!r}")
+    return check
+
+
+_QID = re.compile(r"Q[1-9]\d*")
+# What each kind of decision must say. The key is "<kind>:<what it is about>".
+_KINDS = {"saint": _check_item, "icon": _check_icon, "pair": _check_pair, "feast": _check_feast,
+          "qid": _check_qid(), "owiki": _check_qid("none"), "orthocal": _check_qid()}
+
+
+def _check(key, decision) -> None:
+    kind, _, ident = key.partition(":") if isinstance(key, str) else ("", "", "")
+    if kind not in _KINDS or not ident:
+        raise ValueError(f"unknown kind of decision: {key!r}")
+    _KINDS[kind](ident, decision)
+
+
 def load(path: str) -> Dict[str, dict]:
-    """All decisions by key. A missing file is a first run; a damaged one raises,
-    so a later save can never replace real decisions with an empty set."""
+    """All decisions by key; the last line for a key wins. A missing file is a first
+    run. A damaged or impossible line raises: skipping it would quietly bring back
+    what somebody corrected."""
     if not os.path.exists(path):
         return {}
+    decisions = {}
     with open(path, encoding="utf-8") as fh:
-        decisions = json.load(fh)
-    if not isinstance(decisions, dict):
-        raise ValueError(f"{path} is not a JSON object")
+        for n, line in enumerate(fh, 1):
+            try:
+                decision = json.loads(line)
+                if not isinstance(decision, dict):
+                    raise ValueError("not a JSON object")
+                key = decision.pop("key", None)
+                _check(key, decision)
+            except ValueError as exc:
+                raise ValueError(f"{path}, line {n}: {exc}") from exc
+            decisions[key] = decision
     return decisions
+
+
+def append(path: str, entries: Dict[str, dict]) -> int:
+    """Add a line for each decision that is new or changed; return how many. Lines
+    already there are never touched, so a crash can't cost an earlier decision."""
+    current = load(path)
+    new = {k: v for k, v in entries.items() if current.get(k) != v}
+    for key, decision in new.items():
+        _check(key, decision)
+    if new:
+        text = "".join(json.dumps({"key": k, **v}, ensure_ascii=False) + "\n"
+                       for k, v in new.items())
+        with open(path, "ab+") as fh:
+            if fh.tell():
+                fh.seek(-1, os.SEEK_END)
+                if fh.read(1) != b"\n":          # edited by hand
+                    text = "\n" + text
+            fh.write(text.encode("utf-8"))
+            fh.flush()
+            os.fsync(fh.fileno())
+    return len(new)
 
 
 def add_auto(path: str, new: Dict[str, dict]) -> int:
@@ -56,15 +157,4 @@ def add_auto(path: str, new: Dict[str, dict]) -> int:
     existing entry is never changed: hand decisions win, and an automatic one can't
     flip by itself while its id is in use in people's apps."""
     current = load(path)
-    added = {k: {**v, "auto": True} for k, v in new.items() if k not in current}
-    if added:
-        save(path, {**current, **added})
-    return len(added)
-
-
-def save(path: str, decisions: Dict[str, dict]) -> None:
-    tmp = path + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as fh:
-        json.dump(decisions, fh, indent=1, ensure_ascii=False, sort_keys=True)
-        fh.write("\n")
-    os.replace(tmp, path)
+    return append(path, {k: {**v, "auto": True} for k, v in new.items() if k not in current})

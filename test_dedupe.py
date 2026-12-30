@@ -182,7 +182,7 @@ def test_command_joins_splits_and_obeys_corrections():
             # Decided on the curate page: the same pair key in both directions.
             path = os.path.join(tempfile.mkdtemp(), "c.json")
             for status, want in ((curation.DIFFERENT, everyone), (curation.SAME, joined)):
-                curation.save(path, {curation.pair_key("Q1", "Jason of Thessolonica"): {
+                curation.append(path, {curation.pair_key("Q1", "Jason of Thessolonica"): {
                     "status": status, "pair": ["Jason of Thessolonica", "Q1"]}})
                 assert await visible(curation_path=path,
                                      different_saints=[("Q1", "Somebody Else")]) == want
