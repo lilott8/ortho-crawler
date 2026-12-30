@@ -28,7 +28,7 @@ _BEINGS = frozenset({
     "Q10648343",   # duo
     "Q178342",     # archangel
 })
-_SAINTLY = re.compile(r"\b(saints?|(hiero|proto|neo)?martyrs?|venerated|canoni[sz]ed|glorified)\b",
+_SAINTLY = re.compile(r"\b(saints?(?! petersburg)|(hiero|proto|neo)?martyrs?|venerated|canoni[sz]ed|glorified)\b",
                       re.IGNORECASE)
 
 

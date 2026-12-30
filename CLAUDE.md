@@ -89,8 +89,9 @@ Flat module layout; the crawl pipeline lives in `scraper.py`.
 - `curate.py` + `curate.html` + `curation.py` — the `curate` subcommand: a page on
   127.0.0.1 for approving saints and icons, saving to the committed `curation.json`.
   Ids (`saint:<QID>`, `icon:<sha1 of uri>`) are saved in people's apps; never change them.
-  It also decides pairs of names (`pair:<hash>`, status `same`/`different`); the page only
-  saves the answer, `main.run_dedupe` applies it together with `corrections`.
+  It also decides pairs of names (`pair:<hash>`, status `same`/`different`); its Apply
+  button runs `main.run_dedupe`, which obeys them together with `corrections`. This is the
+  one page for every review task: add to it rather than starting another service.
 - `saint_rule.py` — `run_saints` approves/rejects clear cases into `curation.json` with
   `"auto": true`, only for keys with no entry (hand decisions always win, nothing flips).
   A failed Wikidata lookup (`facts is None`) must never count as "not a saint".

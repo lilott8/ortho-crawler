@@ -1,8 +1,8 @@
 """Local approval page for the app's catalog (the ``curate`` subcommand).
 
-Shows one saint, icon or pair of names that may be one saint at a time and writes each decision to ``curation.json``
-straight away. Reads the catalog once at startup and never changes it: ``dedupe``
-applies what was decided about pairs.
+Shows one saint, icon or pair of names that may be one saint at a time and writes each
+decision to ``curation.json`` straight away. The catalog itself only changes when asked
+to apply the decided pairs, which runs ``dedupe``.
 """
 
 from __future__ import annotations
@@ -13,7 +13,7 @@ import mimetypes
 import os
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from typing import List
+from typing import Callable, List, Optional, Tuple
 
 import curation
 import dedupe
@@ -34,6 +34,7 @@ def build_items(saints: List[dict], icons: List[dict], links: List[dict]) -> Lis
             continue
         key = key_by_id[s["id"]] = curation.saint_key(s["qid"])
         items.append({"key": key, "kind": "saint", "name": s["canonical_name"],
+                      "alt_names": json.loads(s["alt_names"] or "[]"),
                       "text": s["bio_text"], "feast_days": json.loads(s["feast_day"] or "[]"),
                       "credit": s["bio_attribution"]})
     suggested = {}
@@ -95,10 +96,16 @@ def build_pairs(plan, saints, rows: List[dict], claims: List[dict],
                   ("Same feast" in p["why"]) + ("Wikipedia" in p["why"]))
 
 
-def make_server(items: List[dict], decisions_path: str, port: int) -> ThreadingHTTPServer:
+# Runs ``dedupe``; returns the items as they are afterwards, and what it did.
+Apply = Callable[[], Tuple[List[dict], str]]
+
+
+def make_server(items: List[dict], decisions_path: str, port: int,
+                apply: Optional[Apply] = None) -> ThreadingHTTPServer:
     decisions = curation.load(decisions_path)
     by_key = {i["key"]: i for i in items}
     lock = threading.Lock()
+    applying = threading.Lock()
 
     class Handler(BaseHTTPRequestHandler):
         def _reply(self, status: int, body: bytes, ctype: str = "application/json") -> None:
@@ -139,7 +146,23 @@ def make_server(items: List[dict], decisions_path: str, port: int) -> ThreadingH
                                        or "application/octet-stream")
             self._reply(404, b"{}")
 
+        def _apply(self) -> None:
+            nonlocal items, by_key
+            if not applying.acquire(blocking=False):
+                return self._reply(409, b'{"error": "already running"}')
+            try:
+                items, message = apply()
+                by_key = {i["key"]: i for i in items}
+            except Exception as exc:  # noqa: BLE001 - tell the page, keep serving
+                log.exception("Applying the decisions failed")
+                return self._reply(500, json.dumps({"error": str(exc)}).encode("utf-8"))
+            finally:
+                applying.release()
+            self._reply(200, json.dumps({"message": message}).encode("utf-8"))
+
         def do_POST(self):
+            if self._local() and self.path == "/apply" and apply:
+                return self._apply()
             if not self._local() or self.path != "/decide":
                 return self._reply(403, b"{}")
             try:
@@ -184,8 +207,8 @@ async def load_items(db: Storage) -> List[dict]:
                        await db.export_icon_saints())
 
 
-def serve(items: List[dict], decisions_path: str, port: int) -> None:
-    server = make_server(items, decisions_path, port)
+def serve(items: List[dict], decisions_path: str, port: int, apply: Apply) -> None:
+    server = make_server(items, decisions_path, port, apply)
     log.info("Open http://127.0.0.1:%d — decisions are saved to %s. Ctrl-C stops.",
              port, os.path.abspath(decisions_path))
     server.serve_forever()

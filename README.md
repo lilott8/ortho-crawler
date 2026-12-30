@@ -136,13 +136,15 @@ ship with the next export even if nobody has looked at them.** The rule finds sa
 specifically Orthodox ones. Icons are always decided by hand.
 
 ```sh
-# 1. Decide the remaining saints, then icons, at http://127.0.0.1:8765
+# 1. Decide saints, icons and possible duplicates, all at http://127.0.0.1:8765
 ./.venv/bin/python main.py curate
 
 # 2. Write the app's database and the resized images
 ./.venv/bin/python main.py export --output app.db
 ```
 
+- **To find someone**, search by name in `curate`; it covers other names too, and
+  everything already decided.
 - **To check automatic decisions**, show "Approved" or "Rejected" in `curate`; they come
   first and are labelled. A decision, yours or automatic, is never changed by a later run;
   to have the rule decide again, delete its entry.
@@ -151,8 +153,8 @@ specifically Orthodox ones. Icons are always decided by hand.
   icon's address, never by row id.
 - **To check possible duplicates**, choose "Possible duplicates" in `curate`. "To decide"
   has the pairs `dedupe` wasn't sure about; "Joined automatically" has the ones it joins by
-  itself, weakest evidence first. Answer "Same person" or "Different people", then run
-  `dedupe` to apply it. Your answer always wins, and can undo a join.
+  itself, weakest evidence first. Answer "Same person" or "Different people", then press
+  "Apply to the database" (the same as running `dedupe`). Your answer always wins, and can undo a join.
 - **`app.db`** holds approved text, icon-saint links and credits. In the app's repo, run
   `python3 tools/import_catalog.py path/to/app.db`.
 - **`published/icons/`** holds the images (WebP, 1200 px). Commit it; the "Icon images"

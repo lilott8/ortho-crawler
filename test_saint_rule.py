@@ -24,6 +24,7 @@ def test_rule():
     assert classify(["Q5"], False, "She is venerated in Kiev.") == YES
     assert classify(["Q5"], False, "King of Judea.") is None
     assert classify(["Q5"], False, "Born in Saintes.") is None, "whole words only"
+    assert classify(["Q5"], False, "He founded Saint Petersburg.") is None
     assert classify(["Q51621"], True, "") is None, "not a person, but has a feast"
     assert classify([], False, "A way of life.") == NO
     assert classify([], False, "An early martyr.") is None, "untyped, but may be a saint"

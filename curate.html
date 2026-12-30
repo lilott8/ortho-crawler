@@ -11,6 +11,7 @@
   img { display: block; max-width: 100%; max-height: 55vh; margin: 12px auto; }
   label { display: block; margin-top: 12px; font-weight: 600; }
   input, select { font: inherit; padding: 6px; }
+  #find { flex: 1; min-width: 140px; }
   #name, #pick { width: 100%; box-sizing: border-box; }
   #text { white-space: pre-wrap; }
   #credit { font-size: 13px; opacity: .75; overflow-wrap: anywhere; }
@@ -33,14 +34,19 @@
   </select>
   <select id="show" aria-label="Which ones">
   </select>
+  <input id="find" type="search" aria-label="Search by name" placeholder="Search by name">
   <span id="count" role="status"></span>
 </header>
 <main>
 <div id="pair">
   <p><strong id="why"></strong> <span id="state"></span></p>
   <div id="sides"></div>
-  <p>Your answers take effect the next time <code>dedupe</code> runs.</p>
 </div>
+<p id="applying" hidden>
+  <button id="apply">Apply to the database</button>
+  <span id="applied" role="status">Joins the pairs marked the same and those joined automatically,
+    and separates those marked different.</span>
+</p>
 <div id="item">
   <img id="image" alt="">
   <label for="name">Name shown in the app</label>
@@ -86,11 +92,24 @@ function pickKind() {
   $("reject").textContent = kind.reject[1];
   $("approve").textContent = kind.approve[1];
   document.body.classList.toggle("pair", $("kind").value === "pair");
+  $("applying").hidden = $("kind").value !== "pair";
   refill();
 }
 
+// "José" and "jose" are the same search.
+const fold = s => s.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase();
+
 function refill() {
-  queue = items.filter(i => i.kind === $("kind").value && statusOf(i) === $("show").value);
+  // A search looks through everything, whatever has been decided.
+  const words = fold($("find").value).split(/\s+/).filter(Boolean);
+  $("show").disabled = words.length > 0;
+  queue = items.filter(i => {
+    if (i.kind !== $("kind").value) return false;
+    if (!words.length) return statusOf(i) === $("show").value;
+    const names = fold([i.name, nameOf(i.key), ...(i.alt_names ?? []),
+      ...(i.sides ?? []).flatMap(s => s.other_names)].join(" "));
+    return words.every(w => names.includes(w));
+  });
   // Automatic decisions first: those are the ones nobody has looked at.
   queue.sort((a, b) => !!decisions[b.key]?.auto - !!decisions[a.key]?.auto);
   at = 0;
@@ -105,7 +124,8 @@ function render() {
   $("done").hidden = !!item;
   for (const id of ["approve", "reject", "skip"]) $(id).disabled = !item;
   $("back").disabled = at === 0;
-  $("count").textContent = item ? `${at + 1} of ${queue.length}` : "";
+  $("count").textContent = item ? `${at + 1} of ${queue.length} · ${KINDS[item.kind].show[statusOf(item)]}` : "";
+  $("done").textContent = $("find").value.trim() ? "No names match." : "Nothing left here.";
   if (!item) return;
   if (item.kind === "pair") { renderPair(item); scrollTo(0, 0); return; }
   const saved = decisions[item.key], icon = item.kind === "icon";
@@ -133,7 +153,7 @@ function renderPair(item) {
   const status = statusOf(item);
   $("why").textContent = item.why;
   $("state").textContent = item.joined ? "Already joined."
-    : status === "auto" ? "Will be joined when dedupe runs, unless you say they differ." : "";
+    : status === "auto" ? "Will be joined when you apply, unless you say they differ." : "";
   $("sides").replaceChildren(...item.sides.map(s => {
     const box = el("section", ""), link = el("a", s.qid ? "Wikipedia" : "Search the web");
     link.href = s.qid ? "https://www.wikidata.org/wiki/Special:GoToLinkedPage/enwiki/" + s.qid
@@ -175,30 +195,53 @@ async function decide(button) {
   if (!item || busy) return;
   if (item.kind === "icon" && button === "approve" && !addPicked()) return;
   busy = true;
+  const from = queue;
   const entry = { status, name: $("name").value };
   if (item.kind === "icon") entry.saints = linked;
   try {
     const r = await fetch("/decide", { method: "POST", body: JSON.stringify({ key: item.key, ...entry }) });
     if (!r.ok) throw new Error((await r.json()).error || r.status);
     decisions[item.key] = entry;
-    at++;
-    render();
+    if (queue === from) { at++; render(); }   // unless the list changed while saving
   } catch (e) {
     $("error").textContent = "Not saved: " + e.message;
   } finally { busy = false; }
 }
 
+async function load() {
+  const r = await fetch("/data");
+  if (!r.ok) throw new Error(r.status);
+  ({ items, decisions } = await r.json());
+}
+
+async function apply() {
+  if (busy) return;
+  busy = $("apply").disabled = true;
+  $("applied").textContent = "Applying… the first time can take a few minutes.";
+  try {
+    const r = await fetch("/apply", { method: "POST" }), reply = await r.json();
+    if (!r.ok) throw new Error(reply.error || r.status);
+    await load();
+    $("applied").textContent = reply.message;
+    refill();
+  } catch (e) {
+    $("applied").textContent = "Not applied: " + e.message;
+  } finally { busy = $("apply").disabled = false; }
+}
+
+$("apply").onclick = apply;
 $("approve").onclick = () => decide("approve");
 $("reject").onclick = () => decide("reject");
 $("skip").onclick = () => { if (queue[at] && !busy) { at++; render(); } };
 $("back").onclick = () => { if (at > 0 && !busy) { at--; render(); } };
 $("kind").onchange = pickKind;
 $("show").onchange = refill;
+$("find").oninput = refill;
 $("pick").onkeydown = e => { if (e.key === "Enter") { e.preventDefault(); addPicked(); } };
 addEventListener("keydown", e => {
   if (e.target.matches("input, select") || e.metaKey || e.ctrlKey || e.altKey || e.repeat) return;
   ({ a: $("approve"), r: $("reject"), s: $("skip") })[e.key.toLowerCase()]?.click();
 });
-fetch("/data").then(r => r.json()).then(d => { items = d.items; decisions = d.decisions; pickKind(); });
+load().then(pickKind);
 </script>
 </html>

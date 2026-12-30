@@ -166,7 +166,10 @@ async def run_saints(config, db) -> None:
                     claims["bio"] = Claim([rec.bio_text], lic, attr)
                     stats.bio += 1
                     # Only what `curate` would offer: an identity and a servable bio.
-                    if lic and rec.facts:
+                    # A row keeps its first QID if Wikidata's changes later; a decision
+                    # under the new one would match nothing.
+                    if (lic and rec.facts
+                            and await db.get_saint_id_by_qid(rec.qid) == saint_id):
                         verdict = classify(rec.facts.types, rec.facts.marked,
                                            f"{rec.intro} {rec.description or ''}")
                         key = curation.saint_key(rec.qid)
@@ -522,7 +525,7 @@ async def _plan_dedupe(config, db):
     return dedupe.plan(saints), saints
 
 
-async def run_dedupe(config, db, dry_run: bool = False) -> None:
+async def run_dedupe(config, db, dry_run: bool = False) -> str:
     """Join the different names of one saint (see dedupe.py). Undoable: a pair in
     ``corrections.different_saints``, or marked different in `curate`, is split again."""
     corr = config.corrections
@@ -577,9 +580,10 @@ async def run_dedupe(config, db, dry_run: bool = False) -> None:
         for name, winner in plan.merges:
             await ledger.merge(name, find[winner]["id"])
             log.info("[dedupe] %s -> %s", name, winner)
-    log.info("[dedupe] %s%d name(s) joined to their saint, %d split, %d pair(s) unclear "
-             "(decide them in `curate`).", "Would have: " if dry_run else "",
-             len(join) + len(plan.merges), len(split), len(plan.unsure))
+    summary = (f"{len(join) + len(plan.merges)} name(s) joined to their saint, "
+               f"{len(split)} split, {len(plan.unsure)} pair(s) unclear")
+    log.info("[dedupe] %s%s (decide them in `curate`).", "Would have: " if dry_run else "", summary)
+    return summary
 
 
 async def run_stats(config, db) -> None:
@@ -771,19 +775,21 @@ async def main_export_async(args) -> int:
 
 def main_curate(args) -> int:
     """Not async: the page is served from the main thread once items are read."""
-    async def load():
+    async def load(apply=False):
         config = load_config(args.config)
         config.saints.curation_path = args.curation
         db = await create_storage(config.database)
         try:
             await db.apply_schema()
+            done = f"Done: {await run_dedupe(config, db)}." if apply else ""
             plan, saints = await _plan_dedupe(config, db)
             return await load_items(db) + build_pairs(
                 plan, saints, await db.all_saint_names(include_merged=True),
-                await db.feast_day_claims(), curation.load(args.curation))
+                await db.feast_day_claims(), curation.load(args.curation)), done
         finally:
             await db.close()
-    serve(asyncio.run(load()), args.curation, args.port)
+    serve(asyncio.run(load())[0], args.curation, args.port,
+          lambda: asyncio.run(load(apply=True)))
     return 0
 
 
@@ -862,8 +868,8 @@ def _build_parser() -> argparse.ArgumentParser:
 
     curate = sub.add_parser(
         "curate", parents=[common, decisions],
-        help="Open a local page to approve saints and icons for the app, and to "
-             "decide which names are one saint.")
+        help="Open the local page to approve saints and icons for the app, and to "
+             "decide and join names that are one saint.")
     curate.add_argument("--port", type=int, default=8765)
 
     export = sub.add_parser(

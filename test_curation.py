@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import http.client
 import json
+import logging
 import os
 import sqlite3
 import tempfile
@@ -21,6 +22,7 @@ from dedupe import build_saints, plan
 
 def saint(id, qid, name="Name", **kw):
     return {"id": id, "qid": qid, "canonical_name": name, "feast_day": '["12-06"]',
+            "alt_names": '["Wonderworker"]',
             "bio_text": "Bio.", "bio_license": "CC-BY-SA-4.0",
             "bio_attribution": f'"{name}", Wikipedia', **kw}
 
@@ -51,6 +53,7 @@ def test_page():
                         [icon(1, "http://x/a", None)], [{"icon_id": 1, "saint_id": 1}])
     i = curation.icon_key("http://x/a")
     assert [x["key"] for x in items] == ["saint:Q1", i]
+    assert items[0]["alt_names"] == ["Wonderworker"], "searchable by other names"
     assert items[1]["suggested"] == ["saint:Q1"]
     with tempfile.TemporaryDirectory() as d:
         path = os.path.join(d, "c.json")
@@ -108,18 +111,36 @@ def test_pairs():
     assert {i["key"] for i in items} > set(ruled), "a decided pair can be looked up again"
     with tempfile.TemporaryDirectory() as d:
         path = os.path.join(d, "c.json")
-        server = make_server(items, path, 0)
+        results = [([unclear], "1 joined"), RuntimeError("no database")]
+
+        def apply():
+            result = results.pop(0)
+            if isinstance(result, Exception):
+                raise result
+            return result
+        server = make_server(items, path, 0, apply)
         port = server.server_address[1]
         threading.Thread(target=server.serve_forever, daemon=True).start()
 
-        def decide(status):
+        def call(method, url, body=None, **headers):
             c = http.client.HTTPConnection("127.0.0.1", port)
-            c.request("POST", "/decide", json.dumps({"key": unclear["key"], "status": status}))
-            return c.getresponse().status
+            c.request(method, url, body, headers)
+            r = c.getresponse()
+            return r.status, json.loads(r.read())
+
+        def decide(status):
+            return call("POST", "/decide", json.dumps({"key": unclear["key"], "status": status}))[0]
         assert decide("approved") == 400, "a pair is the same or different, not approved"
         assert decide("same") == 200
         assert curation.pairs(curation.load(path), curation.SAME) == [
             ("Mark, Bishop of Ephesus", "Q1")]
+        assert call("POST", "/apply", Origin="http://evil.example")[0] == 403 and len(results) == 2
+        assert call("POST", "/apply") == (200, {"message": "1 joined"})
+        assert [i["key"] for i in call("GET", "/data")[1]["items"]] == [unclear["key"]], "reloaded"
+        logging.disable(logging.CRITICAL)
+        assert call("POST", "/apply") == (500, {"error": "no database"})
+        logging.disable(logging.NOTSET)
+        assert decide("different") == 200, "still works after a failure"
         server.shutdown()
         server.server_close()
 
