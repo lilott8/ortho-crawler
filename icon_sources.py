@@ -7,7 +7,7 @@ the verdict to the gate (fail-closed). They also never assume an image is
 servable; the pipeline only materializes images the gate approves.
 
 All outbound HTTP goes through the shared :class:`~ratelimit.RateLimiter` (same
-politeness contract as the wiki scraper) via :class:`_HttpJson`.
+politeness contract as the wiki scraper) via :class:`~http_client.Http`.
 
 Sources (see PRD §2):
   * ``met_api``   — Met Open Access REST API (public domain per-object).
@@ -32,10 +32,8 @@ import re
 from dataclasses import dataclass, field
 from typing import AsyncIterator, Dict, List, Optional
 
-import aiohttp
-
 from config import IconSourceConfig
-from ratelimit import RateLimiter
+from http_client import Http, HttpError
 
 log = logging.getLogger("ortho_scraper.icon_sources")
 
@@ -95,62 +93,6 @@ class RawRecord:
     raw: dict = field(default_factory=dict)
 
 
-# Longest we'll sit out a 429, in seconds; Wikipedia asks for up to a minute.
-MAX_RETRY_AFTER = 120
-
-
-class _HttpJson:
-    """Minimal rate-limited, retried JSON GET helper shared by adapters."""
-
-    def __init__(self, session: aiohttp.ClientSession, limiter: RateLimiter,
-                 max_retries: int = 3, retry_backoff: float = 1.0):
-        self._session = session
-        self._limiter = limiter
-        self._max_retries = max_retries
-        self._retry_backoff = retry_backoff
-
-    async def get(self, url: str, params: Optional[dict] = None) -> dict:
-        import random
-        attempt = 0
-        while True:
-            attempt += 1
-            try:
-                async with self._limiter:
-                    async with self._session.get(url, params=params) as resp:
-                        if resp.status >= 500:
-                            raise aiohttp.ClientResponseError(
-                                resp.request_info, resp.history, status=resp.status,
-                                message=f"server error {resp.status}")
-                        resp.raise_for_status()
-                        # Met sometimes returns text/json; don't enforce content-type.
-                        return await resp.json(content_type=None)
-            except aiohttp.ClientResponseError as exc:
-                # 4xx is permanent (404 deleted object, 403, ...) — retrying is
-                # pointless; let the caller skip it. Only 5xx and 429 (slow down,
-                # which says nothing about the object) fall through to retry.
-                if exc.status < 500 and exc.status != 429:
-                    raise
-                if attempt > self._max_retries:
-                    log.warning("GET %s failed after %d attempts: %s", url, attempt, exc)
-                    raise
-                delay = self._retry_backoff * (2 ** (attempt - 1))
-                wait = (exc.headers or {}).get("Retry-After", "")
-                if exc.status == 429 and wait.isdigit():
-                    delay = max(delay, min(int(wait), MAX_RETRY_AFTER))
-                delay += random.uniform(0, 1)
-                log.debug("Transient error on %s (%s); retry %d/%d in %.1fs",
-                          url, exc, attempt, self._max_retries, delay)
-                await asyncio.sleep(delay)
-            except (aiohttp.ClientError, asyncio.TimeoutError) as exc:
-                if attempt > self._max_retries:
-                    log.warning("GET %s failed after %d attempts: %s", url, attempt, exc)
-                    raise
-                delay = self._retry_backoff * (2 ** (attempt - 1)) + random.uniform(0, 1)
-                log.debug("Transient error on %s (%s); retry %d/%d in %.1fs",
-                          url, exc, attempt, self._max_retries, delay)
-                await asyncio.sleep(delay)
-
-
 class SourceAdapter(abc.ABC):
     """Yields normalized records for one source."""
 
@@ -170,7 +112,7 @@ class MetAdapter(SourceAdapter):
 
     name = "met_api"
 
-    def __init__(self, cfg: IconSourceConfig, http: _HttpJson):
+    def __init__(self, cfg: IconSourceConfig, http: Http):
         self._cfg = cfg
         self._http = http
 
@@ -181,7 +123,7 @@ class MetAdapter(SourceAdapter):
         for query in queries:
             if emitted >= self._cfg.max_objects:
                 break
-            data = await self._http.get(MET_SEARCH_URL,
+            data = await self._http.get_json(MET_SEARCH_URL,
                                         {"q": query, "hasImages": "true"})
             object_ids = data.get("objectIDs") or []
             log.info("[met_api] query %r -> %d object(s).", query, len(object_ids))
@@ -192,8 +134,8 @@ class MetAdapter(SourceAdapter):
                     continue
                 seen.add(oid)
                 try:
-                    obj = await self._http.get(MET_OBJECT_URL.format(id=oid))
-                except aiohttp.ClientError as exc:
+                    obj = await self._http.get_json(MET_OBJECT_URL.format(id=oid))
+                except HttpError as exc:
                     # One bad/deleted object (e.g. 404) shouldn't kill the crawl.
                     log.debug("[met_api] skipping object %s: %s", oid, exc)
                     continue
@@ -228,7 +170,7 @@ class WikimediaAdapter(SourceAdapter):
 
     name = "wikimedia"
 
-    def __init__(self, cfg: IconSourceConfig, http: _HttpJson):
+    def __init__(self, cfg: IconSourceConfig, http: Http):
         self._cfg = cfg
         self._http = http
 
@@ -253,7 +195,7 @@ class WikimediaAdapter(SourceAdapter):
                     "iiprop": "url|extmetadata|mime",
                     **cont,
                 }
-                data = await self._http.get(COMMONS_API_URL, params)
+                data = await self._http.get_json(COMMONS_API_URL, params)
                 pages = data.get("query", {}).get("pages", [])
                 for page in pages:
                     if emitted >= self._cfg.max_files:
@@ -307,7 +249,7 @@ class WikipediaCategoryAdapter(SourceAdapter):
 
     name = "wikipedia"
 
-    def __init__(self, cfg: IconSourceConfig, http: _HttpJson):
+    def __init__(self, cfg: IconSourceConfig, http: Http):
         self._cfg = cfg
         self._http = http
 
@@ -324,7 +266,7 @@ class WikipediaCategoryAdapter(SourceAdapter):
             if emitted >= self._cfg.max_files:
                 break
             batch = file_titles[i:i + 50]
-            data = await self._http.get(WIKIPEDIA_API_URL, {
+            data = await self._http.get_json(WIKIPEDIA_API_URL, {
                 "action": "query", "format": "json", "formatversion": "2",
                 "titles": "|".join(batch),
                 "prop": "imageinfo", "iiprop": "url|mime|extmetadata",
@@ -363,7 +305,7 @@ class WikipediaCategoryAdapter(SourceAdapter):
         """BFS the category: collect article lead images, recurse subcats to depth."""
         cont: Dict[str, str] = {}
         while len(lead) < self._cfg.max_files:
-            data = await self._http.get(WIKIPEDIA_API_URL, {
+            data = await self._http.get_json(WIKIPEDIA_API_URL, {
                 "action": "query", "format": "json", "formatversion": "2",
                 "generator": "categorymembers", "gcmtitle": category,
                 "gcmtype": "page", "gcmlimit": "50",
@@ -385,7 +327,7 @@ class WikipediaCategoryAdapter(SourceAdapter):
             return
         subcont: Dict[str, str] = {}
         while True:
-            data = await self._http.get(WIKIPEDIA_API_URL, {
+            data = await self._http.get_json(WIKIPEDIA_API_URL, {
                 "action": "query", "format": "json", "formatversion": "2",
                 "list": "categorymembers", "cmtitle": category,
                 "cmtype": "subcat", "cmlimit": "50", **subcont,
@@ -418,7 +360,7 @@ class WikiArtAdapter(SourceAdapter):
 
     name = "wikiart"
 
-    def __init__(self, cfg: IconSourceConfig, http: _HttpJson):
+    def __init__(self, cfg: IconSourceConfig, http: Http):
         self._cfg = cfg
         self._http = http
 
@@ -435,7 +377,7 @@ class WikiArtAdapter(SourceAdapter):
                 params = {"term": term, "json": "2", "authSessionKey": self._cfg.api_key}
                 if token:
                     params["paginationToken"] = token
-                data = await self._http.get(WIKIART_SEARCH_URL, params)
+                data = await self._http.get_json(WIKIART_SEARCH_URL, params)
                 items = data.get("data") or []
                 for it in items:
                     if emitted >= self._cfg.max_objects:
@@ -565,7 +507,7 @@ class OpenverseAdapter(SourceAdapter):
 
     name = "openverse"
 
-    def __init__(self, cfg: IconSourceConfig, http: _HttpJson):
+    def __init__(self, cfg: IconSourceConfig, http: Http):
         self._cfg = cfg
         self._http = http
 
@@ -590,10 +532,10 @@ class OpenverseAdapter(SourceAdapter):
                 if license_param:
                     params["license"] = license_param
                 try:
-                    data = await self._http.get(OPENVERSE_SEARCH_URL, params)
-                except aiohttp.ClientError as exc:
+                    data = await self._http.get_json(OPENVERSE_SEARCH_URL, params)
+                except HttpError as exc:
                     # Permanent (4xx) or retry-exhausted (5xx, already warned by
-                    # _HttpJson): skip the rest of this term, not the whole crawl.
+                    # Http): skip the rest of this term, not the whole crawl.
                     log.warning("[openverse] query %r page %d failed: %s", term, page, exc)
                     break
                 results = data.get("results") or []
@@ -642,7 +584,7 @@ def _strip_html(value: Optional[str]) -> Optional[str]:
 
 
 def build_adapters(sources: Dict[str, IconSourceConfig],
-                   http_for: Dict[str, _HttpJson]) -> List[SourceAdapter]:
+                   http_for: Dict[str, Http]) -> List[SourceAdapter]:
     """Instantiate the enabled adapters in a stable order.
 
     ``http_for`` maps a source name to its own rate-limited HTTP client (each

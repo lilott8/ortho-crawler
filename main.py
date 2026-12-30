@@ -17,8 +17,6 @@ import sys
 import time
 from dataclasses import dataclass, field
 
-import aiohttp
-
 import curation
 from config import load_config, parse_duration, select_policy
 from storage import create_storage
@@ -28,7 +26,7 @@ from ratelimit import RateLimiter, TokenBucket
 from scraper import Scraper
 from icon_pipeline import IconPipeline
 from notifications import run_daily_notifications
-from icon_sources import _HttpJson
+from http_client import Http, open_http, open_session
 from curate import load_items, serve
 from export import run_export
 from saint_rule import classify
@@ -70,23 +68,12 @@ class SaintRunStats:
 async def run_wiki(config, db) -> None:
     """One pass of the OrthodoxWiki category scraper."""
     s = config.scraper
-    timeout = aiohttp.ClientTimeout(total=s.http.timeout)
-    headers = {"User-Agent": s.user_agent}
-    limiter = RateLimiter(
-        requests_per_second=s.rate_limit.requests_per_second,
-        burst=s.rate_limit.burst,
-        max_concurrency=s.rate_limit.max_concurrency,
-    )
-    async with aiohttp.ClientSession(timeout=timeout, headers=headers) as session:
-        client = MediaWikiClient(
-            session=session,
-            api_url=s.api_url,
-            limiter=limiter,
-            max_retries=s.http.max_retries,
-            retry_backoff=s.http.retry_backoff,
-        )
-        scraper = Scraper(config, client, db)
-        await scraper.run()
+    async with _open_http(config, s.rate_limit) as http:
+        await Scraper(config, MediaWikiClient(http, s.api_url), db).run()
+
+
+def _open_http(config, rate_limit):
+    return open_http(config.scraper.user_agent, config.scraper.http, _limiter(rate_limit))
 
 
 async def run_icons(config, db) -> None:
@@ -95,24 +82,18 @@ async def run_icons(config, db) -> None:
     if not ic.enabled:
         log.warning("icons.enabled is false in the config; nothing to ingest.")
         return
-    timeout = aiohttp.ClientTimeout(total=ic.http.timeout)
     # Reuse the wiki scraper's User-Agent for a polite, identifying contact.
-    headers = {"User-Agent": config.scraper.user_agent}
-    # One limiter per source so a tight budget (WikiArt 400/hr) never throttles
-    # the others; a multi-bucket limiter enforces requests/sec AND requests/hour.
-    source_limiters = {name: _build_limiter(sc) for name, sc in ic.sources.items()}
-    default_limiter = _build_limiter_from(ic.rate_limit, 0)
-    async with aiohttp.ClientSession(timeout=timeout, headers=headers) as session:
-        pipeline = IconPipeline(config, session, db).with_limiters(
-            source_limiters, default_limiter)
-        await pipeline.run()
+    async with open_session(config.scraper.user_agent, ic.http) as session:
+        def http(limiter):
+            return Http(session, limiter, ic.http.max_retries, ic.http.retry_backoff)
+        # One limiter per source so a tight budget (WikiArt 400/hr) never throttles
+        # the others; a multi-bucket limiter enforces requests/sec AND requests/hour.
+        source_http = {name: http(_limiter(sc.rate_limit, sc.hourly_cap))
+                       for name, sc in ic.sources.items()}
+        await IconPipeline(config, db, http(_limiter(ic.rate_limit)), source_http).run()
 
 
-def _build_limiter(sc) -> RateLimiter:
-    return _build_limiter_from(sc.rate_limit, sc.hourly_cap)
-
-
-def _build_limiter_from(rl, hourly_cap: int) -> RateLimiter:
+def _limiter(rl, hourly_cap: int = 0) -> RateLimiter:
     buckets = [TokenBucket(rl.requests_per_second, rl.burst)]
     if hourly_cap > 0:
         # Second bucket: ~cap/3600 per second, capacity = the hourly cap itself.
@@ -139,10 +120,6 @@ async def run_saints(config, db) -> None:
     if sc.curation_path:
         curation.load(sc.curation_path)      # a damaged file stops us now, not after the crawl
     verdicts, unclear = {}, set()            # automatic decisions; keys left to `curate`
-    headers = {"User-Agent": config.scraper.user_agent}
-    rl = sc.rate_limit
-    limiter = RateLimiter(requests_per_second=rl.requests_per_second, burst=rl.burst,
-                          max_concurrency=rl.max_concurrency)
 
     # Wikipedia is a blanket CC BY-SA source (no per-item licensing); register it
     # so bio claims carry a source_id.
@@ -163,9 +140,8 @@ async def run_saints(config, db) -> None:
              len(corr.saint_qid), len(corr.feast), len(corr.owiki_qid))
     log.info("=" * 64)
 
-    async with aiohttp.ClientSession(headers=headers) as session:
-        async for rec in fetch_saint_records(sc, session, limiter,
-                                             qid_overrides=corr.saint_qid):
+    async with _open_http(config, sc.rate_limit) as http:
+        async for rec in fetch_saint_records(sc, http, qid_overrides=corr.saint_qid):
             stats.seen += 1
             try:
                 if rec.qid:
@@ -272,15 +248,10 @@ async def _enrich_from_orthodoxwiki(config, db, stats=None) -> None:
     log.info("[saints] OrthodoxWiki enrichment: matching %d crawled page(s)...",
              len(pages))
 
-    headers = {"User-Agent": config.scraper.user_agent}
-    rl = sc.rate_limit
-    limiter = RateLimiter(requests_per_second=rl.requests_per_second, burst=rl.burst,
-                          max_concurrency=rl.max_concurrency)
     matched = by_override = by_name = by_qid = 0
     total = len(pages)
     started = time.monotonic()
-    async with aiohttp.ClientSession(headers=headers) as session:
-        http = _HttpJson(session, limiter)
+    async with _open_http(config, sc.rate_limit) as http:
         for i, p in enumerate(pages, 1):
             via, saint_id = "override", qid_index.get(corr.owiki_qid.get(p["title"], ""))
             if saint_id is None:
@@ -368,10 +339,6 @@ async def run_calendar(config, db) -> None:
         return
     corr = config.corrections
     ledger = SaintLedger(db, corr)
-    headers = {"User-Agent": config.scraper.user_agent}
-    rl = oc.rate_limit
-    limiter = RateLimiter(requests_per_second=rl.requests_per_second, burst=rl.burst,
-                          max_concurrency=rl.max_concurrency)
     stats = CalendarRunStats()
 
     log.info("=" * 64)
@@ -388,8 +355,7 @@ async def run_calendar(config, db) -> None:
     prior_orthocal = {r["canonical_name"] for r in prior if is_orthocal_source(r["source"])}
 
     per_tradition = {}
-    async with aiohttp.ClientSession(headers=headers) as session:
-        http = _HttpJson(session, limiter)
+    async with _open_http(config, oc.rate_limit) as http:
         for tradition in oc.traditions:
             src = await db.upsert_source(
                 name=source_name(tradition), base_license=ORTHOCAL_LICENSE,

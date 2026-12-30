@@ -11,10 +11,7 @@ import tempfile
 from collections import Counter
 
 import curation
-import icon_sources
 import saint_sources
-from icon_sources import _HttpJson
-from ratelimit import RateLimiter
 from saint_rule import classify
 
 FIXTURE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "test_saint_rule.json")
@@ -64,7 +61,7 @@ class FakeHttp:
     def __init__(self, reply):
         self.reply = reply
 
-    async def get(self, url, params=None):
+    async def get_json(self, url, params=None):
         return self.reply
 
 
@@ -78,44 +75,9 @@ async def test_facts():
     assert await saint_sources.fetch_wikidata_facts("Q1", FakeHttp({"error": {}})) is None
 
 
-async def test_429_waits():
-    """Too many requests means wait as told, not skip the saint."""
-    from aiohttp import ClientSession, web
-    hits, waits = [], []
-
-    async def handler(request):
-        hits.append(1)
-        if len(hits) == 1:
-            return web.Response(status=429, headers={"Retry-After": "7"})
-        return web.json_response({"ok": True})
-
-    async def no_sleep(seconds):
-        waits.append(seconds)
-
-    app = web.Application()
-    app.router.add_get("/", handler)
-    runner = web.AppRunner(app)
-    await runner.setup()
-    site = web.TCPSite(runner, "127.0.0.1", 0)
-    await site.start()
-    port = site._server.sockets[0].getsockname()[1]
-    real = icon_sources.asyncio
-    icon_sources.asyncio = type("A", (), {"sleep": staticmethod(no_sleep),
-                                          "TimeoutError": asyncio.TimeoutError})
-    try:
-        async with ClientSession() as session:
-            http = _HttpJson(session, RateLimiter(100, 10))
-            assert await http.get(f"http://127.0.0.1:{port}/") == {"ok": True}
-    finally:
-        icon_sources.asyncio = real
-        await runner.cleanup()
-    assert len(waits) == 1 and 7 <= waits[0] <= 8, waits
-
-
 if __name__ == "__main__":
     test_rule()
     test_replay()
     test_hand_decisions_win()
     asyncio.run(test_facts())
-    asyncio.run(test_429_waits())
     print("saint rule self-check OK")

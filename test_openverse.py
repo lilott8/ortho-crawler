@@ -1,6 +1,6 @@
 """Self-check for the Openverse icon source (gate + adapter pagination/dedup).
 
-Offline (no network): fakes _HttpJson.get to drive OpenverseAdapter.records()
+Offline (no network): fakes Http.get_json to drive OpenverseAdapter.records()
 and exercises license_gate's approve/quarantine paths.
 Run: ./.venv/bin/python test_openverse.py
 """
@@ -17,10 +17,10 @@ from license_gate import APPROVED, QUARANTINED, LicenseGate, Source
 
 class _FakeHttp:
     def __init__(self, pages):
-        self._pages = pages  # list of response dicts, one per get() call
+        self._pages = pages  # list of response dicts, one per call
         self.calls = []
 
-    async def get(self, url, params=None):
+    async def get_json(self, url, params=None):
         self.calls.append(params)
         return self._pages.pop(0)
 

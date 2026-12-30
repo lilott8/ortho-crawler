@@ -7,17 +7,10 @@ structured data (page ids, revisions, wikitext, categories).
 
 from __future__ import annotations
 
-import asyncio
-import logging
-import random
 from dataclasses import dataclass, field
 from typing import AsyncIterator, Dict, List, Optional
 
-import aiohttp
-
-from ratelimit import RateLimiter
-
-log = logging.getLogger("ortho_scraper.mediawiki")
+from http_client import Http, HttpStats
 
 # MediaWiki allows up to 50 titles/ids per query for normal users.
 BATCH_SIZE = 50
@@ -90,69 +83,29 @@ def classify_media(mime: Optional[str], title: str = "") -> str:
     return "other"
 
 
-@dataclass
-class ClientStats:
-    """Cumulative HTTP counters for run reporting."""
-    api_requests: int = 0       # successful API queries
-    http_attempts: int = 0      # total GET attempts (API + downloads, incl. retries)
-    retries: int = 0            # retried attempts
-    downloads: int = 0          # successful file downloads
-    download_bytes: int = 0     # bytes of media downloaded
+def _is_passing(data: dict) -> bool:
+    """MediaWiki answers 200 with an ``error`` object. These ones go away by
+    themselves (usually the old backend's database); the rest are about the request."""
+    code = (data.get("error") or {}).get("code", "")
+    return code in ("maxlag", "ratelimited", "readonly") or code.startswith("internal_api_error")
 
 
 class MediaWikiClient:
-    def __init__(
-        self,
-        session: aiohttp.ClientSession,
-        api_url: str,
-        limiter: RateLimiter,
-        max_retries: int = 3,
-        retry_backoff: float = 1.0,
-    ):
-        self._session = session
+    def __init__(self, http: Http, api_url: str):
+        self._http = http
         self._api_url = api_url
-        self._limiter = limiter
-        self._max_retries = max_retries
-        self._retry_backoff = retry_backoff
-        self.stats = ClientStats()
 
-    def _backoff(self, attempt: int) -> float:
-        """Exponential backoff with jitter to avoid synchronized retries."""
-        base = self._retry_backoff * (2 ** (attempt - 1))
-        return base + random.uniform(0, base)
+    @property
+    def stats(self) -> HttpStats:
+        return self._http.stats
 
     async def _get(self, params: dict) -> dict:
-        """Issue a rate-limited GET against the API with retries."""
-        params = {**params, "format": "json", "formatversion": "2"}
-        attempt = 0
-        while True:
-            attempt += 1
-            self.stats.http_attempts += 1
-            try:
-                async with self._limiter:
-                    async with self._session.get(self._api_url, params=params) as resp:
-                        if resp.status >= 500:
-                            raise aiohttp.ClientResponseError(
-                                resp.request_info, resp.history, status=resp.status,
-                                message=f"server error {resp.status}",
-                            )
-                        resp.raise_for_status()
-                        data = await resp.json()
-                if "error" in data:
-                    raise RuntimeError(f"API error: {data['error']}")
-                self.stats.api_requests += 1
-                return data
-            except (aiohttp.ClientError, asyncio.TimeoutError, RuntimeError) as exc:
-                if attempt > self._max_retries:
-                    log.warning("API request failed after %d attempts: %s", attempt, exc)
-                    raise
-                self.stats.retries += 1
-                delay = self._backoff(attempt)
-                # Transient (usually 502/503 from the old backend); retried
-                # quietly. The aggregate retry count is in the run summary.
-                log.debug("Transient API error (%s); retry %d/%d in %.1fs",
-                          exc, attempt, self._max_retries, delay)
-                await asyncio.sleep(delay)
+        data = await self._http.get_json(
+            self._api_url, {**params, "format": "json", "formatversion": "2"},
+            retry_if=_is_passing)
+        if "error" in data:
+            raise RuntimeError(f"API error: {data['error']}")
+        return data
 
     async def iter_category_members(self, category: str) -> AsyncIterator[CategoryMember]:
         """Yield all pages and subcategories that are members of a category."""
@@ -389,30 +342,4 @@ class MediaWikiClient:
         return result
 
     async def download_file(self, url: str) -> bytes:
-        """Fetch raw file bytes, rate-limited and retried like API calls."""
-        attempt = 0
-        while True:
-            attempt += 1
-            self.stats.http_attempts += 1
-            try:
-                async with self._limiter:
-                    async with self._session.get(url) as resp:
-                        if resp.status >= 500:
-                            raise aiohttp.ClientResponseError(
-                                resp.request_info, resp.history, status=resp.status,
-                                message=f"server error {resp.status}",
-                            )
-                        resp.raise_for_status()
-                        data = await resp.read()
-                self.stats.downloads += 1
-                self.stats.download_bytes += len(data)
-                return data
-            except (aiohttp.ClientError, asyncio.TimeoutError) as exc:
-                if attempt > self._max_retries:
-                    log.warning("Download failed after %d attempts: %s", attempt, exc)
-                    raise
-                self.stats.retries += 1
-                delay = self._backoff(attempt)
-                log.debug("Transient download error (%s); retry %d/%d in %.1fs",
-                          exc, attempt, self._max_retries, delay)
-                await asyncio.sleep(delay)
+        return (await self._http.get_bytes(url)).data

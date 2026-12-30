@@ -1,0 +1,143 @@
+"""Self-check for the one HTTP module, against a real local server. No internet.
+Run: ./.venv/bin/python test_http_client.py
+"""
+
+from __future__ import annotations
+
+import asyncio
+import os
+from contextlib import asynccontextmanager
+
+import aiohttp
+from aiohttp import web
+
+from http_client import Http, HttpError
+from mediawiki import MediaWikiClient
+from ratelimit import RateLimiter
+
+
+@asynccontextmanager
+async def serving(*replies, timeout=5):
+    """Yields (http, url, requests, waits). Each request gets the next reply; the
+    last one repeats. Waits between tries are recorded, not slept."""
+    requests, waits = [], []
+
+    async def handler(request):
+        requests.append(request)
+        reply = replies[min(len(requests), len(replies)) - 1]
+        if reply == "hang":
+            await asyncio.sleep(1)
+            return web.Response()
+        status, body, headers = (list(reply) + ["", {}])[:3] if len(reply) < 3 else reply
+        return web.Response(status=status, text=body, headers=headers)
+
+    async def record(seconds):
+        waits.append(seconds)
+
+    app = web.Application()
+    app.router.add_get("/", handler)
+    runner = web.AppRunner(app)
+    await runner.setup()
+    site = web.TCPSite(runner, "127.0.0.1", 0)
+    await site.start()
+    port = site._server.sockets[0].getsockname()[1]
+    session = aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=timeout))
+    try:
+        yield (Http(session, RateLimiter(1000, 100), max_retries=2, sleep=record),
+               f"http://127.0.0.1:{port}/", requests, waits)
+    finally:
+        await session.close()
+        await runner.cleanup()
+
+
+async def failure(coro):
+    try:
+        await coro
+    except HttpError as exc:
+        return exc
+    raise AssertionError("expected an HttpError")
+
+
+async def test_server_errors_are_retried():
+    async with serving((502,), (503,), (200, '{"ok": 1}')) as (http, url, requests, waits):
+        assert await http.get_json(url) == {"ok": 1}
+        assert len(requests) == 3 and 1 <= waits[0] <= 2 <= waits[1] <= 4, waits
+        s = http.stats
+        assert (s.http_attempts, s.retries, s.api_requests) == (3, 2, 1)
+
+
+async def test_client_errors_are_final():
+    for fetch in ("get_json", "get_bytes"):
+        async with serving((404,)) as (http, url, requests, waits):
+            exc = await failure(getattr(http, fetch)(url))
+            assert exc.status == 404 and not exc.transient and len(requests) == 1
+
+
+async def test_exhausted_errors_are_transient():
+    async with serving((500,)) as (http, url, requests, waits):
+        exc = await failure(http.get_bytes(url))
+        assert exc.transient and exc.status == 500 and len(requests) == 3
+    async with serving("hang", timeout=0.05) as (http, url, requests, waits):
+        exc = await failure(http.get_json(url))
+        assert exc.transient and exc.status is None and len(waits) == 2
+
+
+async def test_429_waits_as_told():
+    async with serving((429, "", {"Retry-After": "7"}), (200, "{}")) as (http, url, _, waits):
+        assert await http.get_json(url) == {}
+        assert len(waits) == 1 and 7 <= waits[0] <= 14, waits
+
+
+async def test_broken_json_is_retried():
+    async with serving((200, "<html>busy"), (200, "{}")) as (http, url, requests, _):
+        assert await http.get_json(url) == {} and len(requests) == 2
+
+
+async def test_secrets_stay_out_of_errors():
+    async with serving((403,)) as (http, url, _, _w):
+        assert "hunter2" not in str(await failure(http.get_json(url, {"key": "hunter2"})))
+
+
+async def test_conditional_bytes():
+    async with serving((200, "img", {"ETag": '"v1"'}), (304,)) as (http, url, requests, _):
+        first = await http.get_bytes(url)
+        assert (first.data, first.etag) == (b"img", '"v1"')
+        again = await http.get_bytes(url, etag=first.etag)
+        assert again.data is None and again.etag == '"v1"'
+        assert requests[1].headers["If-None-Match"] == '"v1"'
+        assert http.stats.downloads == 1 and http.stats.download_bytes == 3
+
+
+async def test_mediawiki_error_bodies():
+    """MediaWiki reports failures as 200: a passing one is retried, a real one isn't."""
+    busy = '{"error": {"code": "internal_api_error_DBQueryError"}}'
+    async with serving((200, busy), (200, "{}")) as (http, url, requests, _):
+        assert await MediaWikiClient(http, url).check_existing([1]) == set()
+        assert len(requests) == 2
+    async with serving((200, '{"error": {"code": "badtitle"}}')) as (http, url, requests, _):
+        try:
+            await MediaWikiClient(http, url).check_existing([1])
+        except RuntimeError as exc:
+            assert "badtitle" in str(exc) and len(requests) == 1
+        else:
+            raise AssertionError("an API error must surface")
+
+
+def test_no_http_outside_the_module():
+    here = os.path.dirname(os.path.abspath(__file__))
+    offenders = []
+    for name in sorted(os.listdir(here)):
+        if name.endswith(".py") and name != "http_client.py" and not name.startswith("test_"):
+            with open(os.path.join(here, name), encoding="utf-8") as fh:
+                if "aiohttp" in fh.read().replace('"aiohttp"', ""):
+                    offenders.append(name)
+    assert not offenders, f"{offenders} use aiohttp directly; go through http_client.Http"
+
+
+if __name__ == "__main__":
+    for name, test in list(globals().items()):
+        if name.startswith("test_"):
+            result = test()
+            if result is not None:
+                asyncio.run(result)
+    print("http client self-check OK")

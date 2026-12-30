@@ -17,7 +17,7 @@ Flow per source:
         if newly approved AND the saint already has followers:
             write a one-off new_icon_added event (picked up by the notify job)
 
-All HTTP is rate-limited through the shared :class:`~ratelimit.RateLimiter`.
+All HTTP goes through :class:`~http_client.Http`.
 """
 
 from __future__ import annotations
@@ -33,11 +33,10 @@ from datetime import datetime, timezone
 from typing import Dict, Optional
 from urllib.parse import urlparse
 
-import aiohttp
-
 from config import Config, select_policy
 from content_store import content_path, read_bytes, write_bytes, write_sidecar
-from icon_sources import RawRecord, _HttpJson, build_adapters
+from http_client import Http, HttpError
+from icon_sources import RawRecord, build_adapters
 from license_gate import APPROVED, GateResult, LicenseGate, QUARANTINED, REJECTED, Source
 from saint_sources import resolve_qid
 from storage import IconRow, Storage
@@ -65,44 +64,25 @@ class IconRunStats:
 
 
 class IconPipeline:
-    def __init__(self, config: Config, session: aiohttp.ClientSession, db: Storage):
+    def __init__(self, config: Config, db: Storage, http: Http,
+                 source_http: Dict[str, Http]):
+        """``source_http`` has one client per source, so a tight budget doesn't
+        throttle the others; ``http`` is for shared calls (Wikidata)."""
         self._cfg = config.icons
         self._policies = config.license_policies
-        self._session = session
         self._db = db
         self._gate = LicenseGate()
-        # Limiters are injected via with_limiters(): one per source (so a tight
-        # budget doesn't throttle the others) plus a default for shared calls
-        # (resolve_qid → Wikidata). _limiter is the *active* source limiter, set
-        # at the start of each source's _ingest and used for image downloads.
-        self._limiter = None
-        self._default_limiter = None
-        self._source_limiters: Dict[str, object] = {}
-        self._http: Optional[_HttpJson] = None          # default (resolve_qid)
-        self._source_http: Dict[str, _HttpJson] = {}
+        self._http = http
+        self._source_http = source_http
         self._saint_cache: Dict[str, int] = {}
         self._pending: set = set()                       # in-flight fan-out tasks
         self._stats = IconRunStats()
-
-    def with_limiters(self, source_limiters: Dict[str, object],
-                      default_limiter) -> "IconPipeline":
-        h = self._cfg.http
-        self._source_limiters = source_limiters
-        self._default_limiter = default_limiter
-        self._http = _HttpJson(self._session, default_limiter, h.max_retries, h.retry_backoff)
-        self._source_http = {
-            name: _HttpJson(self._session, lim, h.max_retries, h.retry_backoff)
-            for name, lim in source_limiters.items()
-        }
-        return self
 
     async def run(self) -> None:
         icfg = self._cfg
         if not icfg.enabled:
             log.warning("icons.enabled is false; nothing to ingest.")
             return
-        if self._http is None:
-            raise RuntimeError("IconPipeline.with_limiters() must be called before run().")
 
         self._stats = IconRunStats()
         log.info("=" * 64)
@@ -137,7 +117,11 @@ class IconPipeline:
             return
 
         for adapter in adapters:
-            await self._ingest(adapter, source_objs[adapter.name], source_ids[adapter.name])
+            try:
+                await self._ingest(adapter, source_objs[adapter.name],
+                                   source_ids[adapter.name])
+            except HttpError as exc:      # one source being down must not stop the rest
+                log.warning("Source %r stopped early: %s", adapter.name, exc)
 
         # Drain in-flight new_icon_added fan-out tasks before we summarize/return,
         # so none are cancelled at shutdown and their exceptions surface.
@@ -148,9 +132,6 @@ class IconPipeline:
 
     async def _ingest(self, adapter, source: Source, source_id: int) -> None:
         log.info("Source %r: ingesting...", adapter.name)
-        # Use this source's own limiter for image downloads (its API calls already
-        # do, via the per-source _HttpJson inside the adapter).
-        self._limiter = self._source_limiters.get(adapter.name) or self._default_limiter
         n = 0
         async for record in adapter.records():
             n += 1
@@ -312,7 +293,9 @@ class IconPipeline:
                 ext = os.path.splitext(record.local_source_path)[1].lower()
                 etag = None
             elif record.image_url:
-                data, etag = await self._download(record.image_url, prior.get("etag"))
+                http = self._source_http.get(record.source, self._http)
+                got = await http.get_bytes(record.image_url, prior.get("etag"))
+                data, etag = got.data, got.etag
                 if data is None:                      # 304 Not Modified — unchanged
                     self._stats.image_deduped += 1
                     return prior.get("local_path"), prior.get("sha1"), prior.get("etag")
@@ -339,18 +322,6 @@ class IconPipeline:
             self._stats.image_downloaded += 1
         await self._write_sidecar(dest, record, result)
         return dest, sha1, etag
-
-    async def _download(self, url: str, prior_etag: Optional[str] = None):
-        """Download bytes, returning ``(data, etag)``. With a prior etag, sends a
-        conditional GET; a 304 returns ``(None, prior_etag)`` (caller reuses)."""
-        headers = {"If-None-Match": prior_etag} if prior_etag else {}
-        async with self._limiter:
-            async with self._session.get(url, headers=headers) as resp:
-                if resp.status == 304:
-                    return None, prior_etag
-                resp.raise_for_status()
-                data = await resp.read()
-                return data, resp.headers.get("ETag")
 
     async def _write_sidecar(self, dest: str, record: RawRecord, result: GateResult) -> None:
         payload = {

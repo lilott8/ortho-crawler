@@ -9,17 +9,13 @@ source, not a per-record signal worth threading through a gate.
 
 from __future__ import annotations
 
-import asyncio
 import logging
 import re
 from dataclasses import dataclass, field
 from typing import AsyncIterator, List, Optional, Tuple
 
-import aiohttp
-
 from config import SaintsConfig
-from icon_sources import _HttpJson
-from ratelimit import RateLimiter
+from http_client import Http, HttpError
 
 log = logging.getLogger("ortho_scraper.saint_sources")
 
@@ -34,14 +30,14 @@ WIKIPEDIA_LICENSE = "CC-BY-SA-4.0"
 async def resolve_qid(label: str, http) -> Optional[str]:
     """Resolve a free-text saint label to a Wikidata QID (identity anchor).
 
-    ``http`` is any object exposing ``async get(url, params) -> dict`` (e.g.
-    ``icon_sources._HttpJson``), so this is shared by the icon pipeline. Returns
+    ``http`` is any object exposing ``async get_json(url, params) -> dict`` (e.g.
+    ``http_client.Http``), so this is shared by the icon pipeline. Returns
     None when there's no confident hit — the caller treats that as needs-review.
     """
     label = (label or "").strip()
     if not label:
         return None
-    data = await http.get(WIKIDATA_API_URL, {
+    data = await http.get_json(WIKIDATA_API_URL, {
         "action": "wbsearchentities", "search": label, "language": "en",
         "format": "json", "limit": 1, "type": "item"})
     hits = data.get("search") or []
@@ -71,12 +67,12 @@ def _parse_month_day(label: str):
     return None
 
 
-async def _wbget(qid: str, props: str, http: _HttpJson):
+async def _wbget(qid: str, props: str, http: Http):
     try:
-        data = await http.get(WIKIDATA_API_URL, {
+        data = await http.get_json(WIKIDATA_API_URL, {
             "action": "wbgetentities", "ids": qid, "props": props,
             "languages": "en", "format": "json"})
-    except (aiohttp.ClientError, asyncio.TimeoutError) as exc:
+    except HttpError as exc:
         log.debug("[saints] wbgetentities(%s, %s) failed: %s", qid, props, exc)
         return None
     if "error" in data:
@@ -100,7 +96,7 @@ def _claim_ids(entity: dict, prop: str) -> List[str]:
     return list(dict.fromkeys(v["id"] for v in values if v.get("id")))
 
 
-async def fetch_wikidata_facts(qid: str, http: _HttpJson) -> Optional[WikidataFacts]:
+async def fetch_wikidata_facts(qid: str, http: Http) -> Optional[WikidataFacts]:
     """Everything we use about a saint QID — one wbgetentities call.
 
     Aliases feed the multi-valued ``alt_names`` field; every P841 value (a saint
@@ -124,7 +120,7 @@ async def fetch_wikidata_facts(qid: str, http: _HttpJson) -> Optional[WikidataFa
                          bool(feast_qids or _claim_ids(ent, _WD_P411_STATUS)))
 
 
-async def resolve_feast_md(day_qid: str, http: _HttpJson, cache: dict):
+async def resolve_feast_md(day_qid: str, http: Http, cache: dict):
     """Resolve a calendar-day item QID to MM-DD, memoized per run (many saints
     share the same feast day)."""
     if day_qid in cache:
@@ -159,19 +155,19 @@ _SKIP_PREFIXES = ("Category:", "File:", "Template:", "Help:", "Portal:",
                    "Wikipedia:", "Talk:", "List of")
 
 
-async def fetch_saint_names(cfg: SaintsConfig, http: _HttpJson) -> AsyncIterator[Tuple[str, str]]:
+async def fetch_saint_names(cfg: SaintsConfig, http: Http) -> AsyncIterator[Tuple[str, str]]:
     """Yield (canonical_name, display_name) pairs from the configured list articles."""
     emitted = 0
     for page_title in cfg.wikipedia_articles:
         try:
-            data = await http.get(WIKIPEDIA_API_URL, {
+            data = await http.get_json(WIKIPEDIA_API_URL, {
                 "action": "parse",
                 "page": page_title,
                 "prop": "wikitext",
                 "format": "json",
                 "formatversion": "2",
             })
-        except (aiohttp.ClientError, asyncio.TimeoutError) as exc:
+        except HttpError as exc:
             # One bad/missing article shouldn't sink the others.
             log.warning("[saints] skipping %r: %s", page_title, exc)
             continue
@@ -194,8 +190,7 @@ async def fetch_saint_names(cfg: SaintsConfig, http: _HttpJson) -> AsyncIterator
         log.info("[saints] %r -> %d name(s) so far.", page_title, emitted)
 
 
-async def fetch_saint_records(cfg: SaintsConfig, session: aiohttp.ClientSession,
-                              limiter: RateLimiter,
+async def fetch_saint_records(cfg: SaintsConfig, http: Http,
                               qid_overrides: Optional[dict] = None) -> AsyncIterator[SaintRecord]:
     """Yield per-saint records (QID + licensed bio) for the configured roster.
 
@@ -205,11 +200,10 @@ async def fetch_saint_records(cfg: SaintsConfig, session: aiohttp.ClientSession,
     a ``qid_overrides`` correction (display title -> QID) supplies one.
     """
     qid_overrides = qid_overrides or {}
-    http = _HttpJson(session, limiter)
     feast_cache: dict = {}    # day-item QID -> MM-DD, shared across the roster
     async for target, _display in fetch_saint_names(cfg, http):
         try:
-            data = await http.get(WIKIPEDIA_API_URL, {
+            data = await http.get_json(WIKIPEDIA_API_URL, {
                 "action": "query",
                 "prop": "extracts|pageprops",
                 "titles": target,
@@ -220,7 +214,7 @@ async def fetch_saint_records(cfg: SaintsConfig, session: aiohttp.ClientSession,
                 "format": "json",
                 "formatversion": "2",
             })
-        except (aiohttp.ClientError, asyncio.TimeoutError) as exc:
+        except HttpError as exc:
             log.warning("[saints] skipping %r: %s", target, exc)
             continue
         if "error" in data:  # missing page returns 200 + error object, not a 4xx

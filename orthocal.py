@@ -168,7 +168,7 @@ async def fetch_tradition_year(http, year: int, tradition: str) -> Dict[str, Set
     for month in range(1, 13):
         url = f"{API_BASE}/{tradition}/gregorian/{year}/{month}/"
         try:
-            days = await http.get(url)
+            days = await http.get_json(url)
         except Exception as exc:  # noqa: BLE001 - one bad month must not sink the run
             log.warning("[calendar] %s %d-%02d fetch failed, skipping: %s",
                         tradition, year, month, exc)
