@@ -20,8 +20,9 @@ from icon_pipeline import IconPipeline, IconRunStats
 from icon_sources import RawRecord
 from saint_sources import (_parse_month_day, build_name_index,
                            clean_wikitext_lead, normalize_name)
-from storage import reduce_claims, materialized_saint_columns
-from storage_sqlite import SqliteStorage
+from saint_ledger import (Claim, SaintLedger, materialized_saint_columns,
+                          reduce_claims)
+from storage import create_storage
 
 
 def test_reducer_pure():
@@ -56,7 +57,7 @@ def test_multi_valued_reducer():
 
 async def test_storage():
     tmp = os.path.join(tempfile.mkdtemp(), "t.db")
-    db = await SqliteStorage.connect(DatabaseConfig(backend="sqlite", path=tmp))
+    db = await create_storage(DatabaseConfig(backend="sqlite", path=tmp))
     await db.apply_schema()
 
     wiki = await db.upsert_source("wikipedia", "CC-BY-SA-4.0", None, False)
@@ -67,12 +68,12 @@ async def test_storage():
     assert await db.upsert_saint_by_qid("Q43216", "John Chrysostom") == sid
 
     # Licensed bio materializes; an unlicensed higher-weight bio does NOT win.
-    await db.add_claim(sid, "bio", "Archbishop of Constantinople...", wiki.source_id,
-                       100, "CC-BY-SA-4.0", "\"John Chrysostom\", Wikipedia")
-    await db.add_claim(sid, "bio", "scraped junk", sketch.source_id,
-                       999, None, None)
-    await db.add_claim(sid, "feast_day", "11-13", wiki.source_id, 100, None, None)
-    await db.recompute_saint(sid)
+    await SaintLedger(db).contribute(
+        sid, wiki.source_id, 100, bio=Claim(["Archbishop of Constantinople..."], "CC-BY-SA-4.0", "\"John Chrysostom\", Wikipedia"))
+    await SaintLedger(db).contribute(
+        sid, sketch.source_id, 999, bio=Claim(["scraped junk"]))
+    await SaintLedger(db).contribute(
+        sid, wiki.source_id, 100, feast_day=Claim(["11-13"]))
 
     row = await _saint(db, sid)
     assert row["bio_text"].startswith("Archbishop"), row["bio_text"]
@@ -81,8 +82,8 @@ async def test_storage():
     assert json.loads(row["feast_day"]) == ["11-13"]   # fact, multi-valued JSON array
 
     # Withdraw the license on the winning bio -> slot clears (fail closed).
-    await db.add_claim(sid, "bio", "Archbishop...", wiki.source_id, 100, None, None)
-    await db.recompute_saint(sid)
+    await SaintLedger(db).contribute(
+        sid, wiki.source_id, 100, bio=Claim(["Archbishop..."]))
     row = await _saint(db, sid)
     assert row["bio_text"] is None and row["bio_license"] is None, row["bio_text"]
 
@@ -115,7 +116,7 @@ def test_policy_specificity():
 
 async def test_coverage():
     tmp = os.path.join(tempfile.mkdtemp(), "c.db")
-    db = await SqliteStorage.connect(DatabaseConfig(backend="sqlite", path=tmp))
+    db = await create_storage(DatabaseConfig(backend="sqlite", path=tmp))
     await db.apply_schema()
     await db.upsert_saint_by_qid("Q1", "Resolved Saint")     # has qid
     await db.upsert_saint("Unresolved Saint")                # qid NULL -> needs-review
@@ -136,7 +137,7 @@ async def test_icon_saint_linkage():
     icon_pipeline.resolve_qid = fake_resolve
     try:
         tmp = os.path.join(tempfile.mkdtemp(), "i.db")
-        db = await SqliteStorage.connect(DatabaseConfig(backend="sqlite", path=tmp))
+        db = await create_storage(DatabaseConfig(backend="sqlite", path=tmp))
         await db.apply_schema()
         # Bypass __init__ (which needs a full Config) — wire only what we test.
         # Icons link only to an already-seeded saint — create it first.
@@ -167,27 +168,25 @@ async def test_multi_valued_storage():
     """set_claims for a multi-valued field: union materializes; shrinking the set
     removes values; emptying it clears the column (all via re-ingest)."""
     tmp = os.path.join(tempfile.mkdtemp(), "m.db")
-    db = await SqliteStorage.connect(DatabaseConfig(backend="sqlite", path=tmp))
+    db = await create_storage(DatabaseConfig(backend="sqlite", path=tmp))
     await db.apply_schema()
-    assert await db._unique_covers_value("saint_claims")   # fresh schema is multi-valued
     src = await db.upsert_source("wikipedia", "CC-BY-SA-4.0", None, False)
     sid = await db.upsert_saint_by_qid("Q43216", "John Chrysostom")
 
-    await db.set_claims(sid, "alt_names", ["Chrysostom", "Golden Mouth"],
-                        src.source_id, 100, None, None)
-    await db.recompute_saint(sid)
+    await SaintLedger(db).contribute(
+        sid, src.source_id, 100, alt_names=Claim(["Chrysostom", "Golden Mouth"]))
     row = await _saint(db, sid)
     assert json.loads(row["alt_names"]) == ["Chrysostom", "Golden Mouth"], row["alt_names"]
 
     # Re-ingest a smaller set: the dropped alias must disappear.
-    await db.set_claims(sid, "alt_names", ["Chrysostom"], src.source_id, 100, None, None)
-    await db.recompute_saint(sid)
+    await SaintLedger(db).contribute(
+        sid, src.source_id, 100, alt_names=Claim(["Chrysostom"]))
     row = await _saint(db, sid)
     assert json.loads(row["alt_names"]) == ["Chrysostom"], row["alt_names"]
 
     # Empty set clears the column entirely.
-    await db.set_claims(sid, "alt_names", [], src.source_id, 100, None, None)
-    await db.recompute_saint(sid)
+    await SaintLedger(db).contribute(
+        sid, src.source_id, 100, alt_names=Claim([]))
     row = await _saint(db, sid)
     assert row["alt_names"] is None, row["alt_names"]
     await db.close()
@@ -213,12 +212,12 @@ async def test_multi_feast_storage():
     """feast_day is multi-valued: several dates materialize as a JSON array, and
     sync_recurring_events expands them into one event per date."""
     tmp = os.path.join(tempfile.mkdtemp(), "f.db")
-    db = await SqliteStorage.connect(DatabaseConfig(backend="sqlite", path=tmp))
+    db = await create_storage(DatabaseConfig(backend="sqlite", path=tmp))
     await db.apply_schema()
     src = await db.upsert_source("wikipedia", "CC-BY-SA-4.0", None, False)
     sid = await db.upsert_saint_by_qid("Q1", "Twice-Feasted Saint")
-    await db.set_claims(sid, "feast_day", ["11-13", "01-27"], src.source_id, 100, None, None)
-    await db.recompute_saint(sid)
+    await SaintLedger(db).contribute(
+        sid, src.source_id, 100, feast_day=Claim(["11-13", "01-27"]))
     row = await _saint(db, sid)
     assert json.loads(row["feast_day"]) == ["11-13", "01-27"], row["feast_day"]
 
@@ -244,15 +243,15 @@ async def test_orthodoxwiki_enrichment():
     """OrthodoxWiki bio is a lower-weight enrichment claim: it sits in the ledger
     behind Wikipedia, and only wins the bio slot if Wikipedia's is withdrawn."""
     tmp = os.path.join(tempfile.mkdtemp(), "e.db")
-    db = await SqliteStorage.connect(DatabaseConfig(backend="sqlite", path=tmp))
+    db = await create_storage(DatabaseConfig(backend="sqlite", path=tmp))
     await db.apply_schema()
     wiki = await db.upsert_source("wikipedia", "CC-BY-SA-4.0", None, False)
     owiki = await db.upsert_source("orthodoxwiki", "CC-BY-SA-2.5", None, False)
     sid = await db.upsert_saint_by_qid("Q43216", "John Chrysostom")
-    await db.set_claims(sid, "alt_names", ["Chrysostom"], wiki.source_id, 100, None, None)
-    await db.add_claim(sid, "bio", "Wikipedia bio.", wiki.source_id, 100,
-                       "CC-BY-SA-4.0", "wp")
-    await db.recompute_saint(sid)
+    await SaintLedger(db).contribute(
+        sid, wiki.source_id, 100, alt_names=Claim(["Chrysostom"]))
+    await SaintLedger(db).contribute(
+        sid, wiki.source_id, 100, bio=Claim(["Wikipedia bio."], "CC-BY-SA-4.0", "wp"))
 
     # The name index (canonical + alias) is how a crawled page finds the saint.
     index = build_name_index(await db.all_saint_names())
@@ -260,15 +259,15 @@ async def test_orthodoxwiki_enrichment():
     assert index.get(normalize_name("Chrysostom")) == sid            # alias match
 
     lead = clean_wikitext_lead("'''John''' was an [[Archbishop]].\n==Life==\nx")
-    await db.add_claim(sid, "bio", lead, owiki.source_id, 50, "CC-BY-SA-2.5", "ow")
-    await db.recompute_saint(sid)
+    await SaintLedger(db).contribute(
+        sid, owiki.source_id, 50, bio=Claim([lead], "CC-BY-SA-2.5", "ow"))
     row = await _saint(db, sid)
     assert row["bio_text"] == "Wikipedia bio.", row["bio_text"]      # WP outranks
     assert row["bio_source_id"] == wiki.source_id
 
     # Withdraw Wikipedia's bio -> OrthodoxWiki's enrichment claim takes over.
-    await db.set_claims(sid, "bio", [], wiki.source_id, 100, None, None)
-    await db.recompute_saint(sid)
+    await SaintLedger(db).contribute(
+        sid, wiki.source_id, 100, bio=Claim([]))
     row = await _saint(db, sid)
     assert row["bio_source_id"] == owiki.source_id, row["bio_source_id"]
     assert "Archbishop" in row["bio_text"], row["bio_text"]
@@ -299,16 +298,16 @@ async def test_orthodoxwiki_qid_match():
     main.resolve_qid = fake_resolve
     try:
         tmp = os.path.join(tempfile.mkdtemp(), "q.db")
-        db = await SqliteStorage.connect(DatabaseConfig(backend="sqlite", path=tmp))
+        db = await create_storage(DatabaseConfig(backend="sqlite", path=tmp))
         await db.apply_schema()
         await db.upsert_source("wikipedia", "CC-BY-SA-4.0", None, False)
         sid = await db.upsert_saint_by_qid("Q43216", "John Chrysostom")
         # A title that won't normalize-match "John Chrysostom" or any alias.
-        await db._conn.execute(
+        await db.driver._conn.execute(
             "INSERT INTO pages (pageid, title, url, namespace, content, attribution, "
             "first_seen, last_seen) VALUES (1, 'Ioannes Chrysostomos', 'http://x', 0, "
             "'He was a [[bishop]].', 'OrthodoxWiki', 't', 't')")
-        await db._conn.commit()
+        await db.driver._conn.commit()
 
         cfg = SimpleNamespace(
             scraper=SimpleNamespace(user_agent="t/0.1 (a@b.c)"),
@@ -316,7 +315,7 @@ async def test_orthodoxwiki_qid_match():
             corrections=Corrections())
         await main._enrich_from_orthodoxwiki(cfg, db)
 
-        async with db._conn.execute(
+        async with db.driver._conn.execute(
             "SELECT s.name FROM saint_claims c JOIN sources s ON s.id = c.source_id "
             "WHERE c.field='bio' AND c.saint_id=?", (sid,)) as cur:
             sources = {r["name"] for r in await cur.fetchall()}
@@ -330,13 +329,12 @@ async def test_description_and_needs_review():
     """description is a core-data fact (servable with no license); the
     needs-review worklist query returns only qid-NULL saints."""
     tmp = os.path.join(tempfile.mkdtemp(), "d.db")
-    db = await SqliteStorage.connect(DatabaseConfig(backend="sqlite", path=tmp))
+    db = await create_storage(DatabaseConfig(backend="sqlite", path=tmp))
     await db.apply_schema()
     src = await db.upsert_source("wikipedia", "CC-BY-SA-4.0", None, False)
     sid = await db.upsert_saint_by_qid("Q1", "Saint One")
-    await db.add_claim(sid, "description", "A church father.", src.source_id,
-                       100, None, None)            # no license -> still served (fact)
-    await db.recompute_saint(sid)
+    await SaintLedger(db).contribute(
+        sid, src.source_id, 100, description=Claim(["A church father."]))            # no license -> still served (fact)
     row = await _saint(db, sid)
     assert row["description"] == "A church father.", row["description"]
 
@@ -350,17 +348,16 @@ async def test_curated_feast_correction():
     """A curated feast correction is applied at CURATED_WEIGHT: its date sorts
     first (authoritative), additively with any Wikipedia feast."""
     from config import Corrections
-    from main import _apply_feast_corrections, SaintRunStats
     tmp = os.path.join(tempfile.mkdtemp(), "cf.db")
-    db = await SqliteStorage.connect(DatabaseConfig(backend="sqlite", path=tmp))
+    db = await create_storage(DatabaseConfig(backend="sqlite", path=tmp))
     await db.apply_schema()
     wiki = await db.upsert_source("wikipedia", "CC-BY-SA-4.0", None, False)
-    curated = await db.upsert_source("curated", "curated", None, False)
     sid = await db.upsert_saint_by_qid("Q1", "Saint One")
-    await db.set_claims(sid, "feast_day", ["05-05"], wiki.source_id, 100, None, None)
+    await SaintLedger(db).contribute(
+        sid, wiki.source_id, 100, feast_day=Claim(["05-05"]))
 
     corr = Corrections(feast={"Q1": ["11-13"]})
-    await _apply_feast_corrections(db, corr, curated.source_id, SaintRunStats())
+    await SaintLedger(db, corr).apply_corrections()
     days = json.loads((await _saint(db, sid))["feast_day"])
     assert days[0] == "11-13", days          # curated first (top weight)
     assert "05-05" in days, days             # additive — Wikipedia date retained
@@ -376,37 +373,38 @@ async def test_merge_saint_by_name_carries_follows():
     where the user already follows both rows.
     """
     tmp = os.path.join(tempfile.mkdtemp(), "merge.db")
-    db = await SqliteStorage.connect(DatabaseConfig(backend="sqlite", path=tmp))
+    db = await create_storage(DatabaseConfig(backend="sqlite", path=tmp))
     await db.apply_schema()
     oc = await db.upsert_source("orthocal_slavic", "MIT", None, False)
     winner = await db.upsert_saint_by_qid("Q237583", "Mary of Egypt")
     loser = await db.upsert_saint("Ven. Mary of Egypt")
     other = await db.upsert_saint("Ven. Alypius the Stylite")
-    await db.set_claims(loser, "feast_day", ["04-01"], oc.source_id, 150, None, None)
+    await SaintLedger(db).contribute(
+        loser, oc.source_id, 150, feast_day=Claim(["04-01"]))
 
-    async with db._conn.execute("INSERT INTO users (id) VALUES (1)"):
+    async with db.driver._conn.execute("INSERT INTO users (id) VALUES (1)"):
         pass
     for uid, target in ((1, loser), (1, winner), (1, other)):
-        async with db._conn.execute(
+        async with db.driver._conn.execute(
                 "INSERT INTO follows (user_id, target_type, target_id) VALUES (?,'saint',?)",
                 (uid, target)):
             pass
-    await db._conn.commit()
+    await db.driver._conn.commit()
 
-    assert await db.merge_saint_by_name("Ven. Mary of Egypt", winner) is True
+    assert await SaintLedger(db).merge("Ven. Mary of Egypt", winner) is True
     # Idempotent: nothing left under that name to merge a second time.
-    assert await db.merge_saint_by_name("Ven. Mary of Egypt", winner) is False
+    assert await SaintLedger(db).merge("Ven. Mary of Egypt", winner) is False
     # Merging a name onto itself is a no-op, not a self-delete.
-    assert await db.merge_saint_by_name("Ven. Alypius the Stylite", other) is False
+    assert await SaintLedger(db).merge("Ven. Alypius the Stylite", other) is False
 
-    async with db._conn.execute(
+    async with db.driver._conn.execute(
             "SELECT target_id FROM follows WHERE target_type='saint' ORDER BY target_id") as cur:
         targets = [r["target_id"] for r in await cur.fetchall()]
     assert targets == sorted([winner, other]), targets   # deduped, none orphaned
-    async with db._conn.execute(
+    async with db.driver._conn.execute(
             "SELECT COUNT(*) AS n FROM saints WHERE id = ?", (loser,)) as cur:
         assert (await cur.fetchone())["n"] == 0
-    async with db._conn.execute(
+    async with db.driver._conn.execute(
             "SELECT COUNT(*) AS n FROM saint_claims WHERE saint_id = ?", (loser,)) as cur:
         assert (await cur.fetchone())["n"] == 0
     await db.close()
@@ -416,12 +414,12 @@ async def test_export_threshold_admits_qidless_with_feast():
     """A calendar saint has no QID but a real feast day, and must still export —
     gating on `qid` alone would leave ~1600 of them stranded server-side."""
     tmp = os.path.join(tempfile.mkdtemp(), "thresh.db")
-    db = await SqliteStorage.connect(DatabaseConfig(backend="sqlite", path=tmp))
+    db = await create_storage(DatabaseConfig(backend="sqlite", path=tmp))
     await db.apply_schema()
     oc = await db.upsert_source("orthocal_greek", "MIT", None, False)
     dated = await db.upsert_saint("Ven. Alypius the Stylite")
-    await db.set_claims(dated, "feast_day", ["11-26"], oc.source_id, 150, None, None)
-    await db.recompute_saint(dated)
+    await SaintLedger(db).contribute(
+        dated, oc.source_id, 150, feast_day=Claim(["11-26"]))
     bare = await db.upsert_saint("A Name And Nothing Else")
 
     ids = {r["id"] for r in await db.export_saints()}
@@ -434,25 +432,23 @@ async def test_feast_correction_remove():
     """A `remove` correction suppresses a specific wrong date contributed by
     another source — the union reducer otherwise can't drop just one value."""
     from config import Corrections
-    from main import _apply_feast_corrections, SaintRunStats
     tmp = os.path.join(tempfile.mkdtemp(), "cfr.db")
-    db = await SqliteStorage.connect(DatabaseConfig(backend="sqlite", path=tmp))
+    db = await create_storage(DatabaseConfig(backend="sqlite", path=tmp))
     await db.apply_schema()
     wiki = await db.upsert_source("wikipedia", "CC-BY-SA-4.0", None, False)
-    curated = await db.upsert_source("curated", "curated", None, False)
     sid = await db.upsert_saint_by_qid("Q1", "Saint One")
     # Wikidata contributed a wrong date alongside a good one.
-    await db.set_claims(sid, "feast_day", ["05-05", "12-25"], wiki.source_id, 100, None, None)
-    await db.recompute_saint(sid)
+    await SaintLedger(db).contribute(
+        sid, wiki.source_id, 100, feast_day=Claim(["05-05", "12-25"]))
 
     corr = Corrections(feast_remove={"Q1": ["12-25"]})
-    await _apply_feast_corrections(db, corr, curated.source_id, SaintRunStats())
+    await SaintLedger(db, corr).apply_corrections()
     days = json.loads((await _saint(db, sid))["feast_day"])
     assert days == ["05-05"], days           # wrong date suppressed, good one kept
 
     # Suppression doesn't touch the curated source's own additions.
     corr2 = Corrections(feast={"Q1": ["11-13"]}, feast_remove={"Q1": ["11-13"]})
-    await _apply_feast_corrections(db, corr2, curated.source_id, SaintRunStats())
+    await SaintLedger(db, corr2).apply_corrections()
     days = json.loads((await _saint(db, sid))["feast_day"])
     assert "11-13" in days, days
     await db.close()
@@ -501,7 +497,7 @@ def test_corrections_config():
 
 
 async def _saint(db, sid):
-    async with db._conn.execute("SELECT * FROM saints WHERE id = ?", (sid,)) as cur:
+    async with db.driver._conn.execute("SELECT * FROM saints WHERE id = ?", (sid,)) as cur:
         return await cur.fetchone()
 
 

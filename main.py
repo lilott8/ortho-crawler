@@ -21,7 +21,8 @@ import aiohttp
 
 import curation
 from config import load_config, parse_duration, select_policy
-from storage import CURATED_WEIGHT, create_storage
+from storage import create_storage
+from saint_ledger import Claim, SaintLedger
 from mediawiki import MediaWikiClient
 from ratelimit import RateLimiter, TokenBucket
 from scraper import Scraper
@@ -128,7 +129,7 @@ async def run_saints(config, db) -> None:
     """One pass of saint ingestion from Wikipedia: identity (QID) + licensed bio.
 
     Each saint resolves to a Wikidata QID and lands a CC BY-SA bio claim in the
-    ledger; ``recompute_saint`` then materializes the servable saints.* columns.
+    ledger, which keeps the servable saints.* columns and corrections in step.
     """
     sc = config.saints
     if not sc.enabled:
@@ -144,14 +145,12 @@ async def run_saints(config, db) -> None:
                           max_concurrency=rl.max_concurrency)
 
     # Wikipedia is a blanket CC BY-SA source (no per-item licensing); register it
-    # so bio claims carry a source_id. `curated` carries operator corrections.
+    # so bio claims carry a source_id.
     src = await db.upsert_source(
         name="wikipedia", base_license=WIKIPEDIA_LICENSE,
         attribution_template=None, requires_per_item_check=False,
         notes="English Wikipedia / Wikidata saint data (text spine).")
-    curated = await db.upsert_source(
-        name="curated", base_license="curated", attribution_template=None,
-        requires_per_item_check=False, notes="Operator corrections (config).")
+    ledger = SaintLedger(db, corr)
 
     # A per-type policy can widen/withhold the bio license (e.g. reject during an
     # enwiki license dispute) without touching code.
@@ -177,6 +176,7 @@ async def run_saints(config, db) -> None:
                 else:
                     stats.needs_review += 1
                     saint_id = await db.upsert_saint(rec.display_name)  # qid stays NULL
+                claims = {}
                 if rec.bio_text:
                     lic, attr = rec.license, rec.attribution
                     if policy and policy.decision == "rejected":
@@ -184,8 +184,7 @@ async def run_saints(config, db) -> None:
                     elif policy and policy.decision == "approved":
                         lic = policy.license or rec.license
                         attr = policy.attribution or rec.attribution
-                    await db.add_claim(saint_id, "bio", rec.bio_text, src.source_id,
-                                       sc.wikipedia_weight, lic, attr)
+                    claims["bio"] = Claim([rec.bio_text], lic, attr)
                     stats.bio += 1
                     # Only what `curate` would offer: an identity and a servable bio.
                     if lic and rec.facts:
@@ -201,17 +200,14 @@ async def run_saints(config, db) -> None:
                     # Replace this source's sets (empty list clears stale values).
                     # alt_names/feast_days/description are core-data facts -> no license
                     # (description carries CC0 for provenance).
-                    await db.set_claims(saint_id, "alt_names", rec.alt_names,
-                                        src.source_id, sc.wikipedia_weight, None, None)
-                    await db.set_claims(saint_id, "feast_day", rec.feast_days,
-                                        src.source_id, sc.wikipedia_weight, None, None)
+                    claims["alt_names"] = Claim(rec.alt_names)
+                    claims["feast_day"] = Claim(rec.feast_days)
                     stats.aliases += len(rec.alt_names)
                     stats.feasts += len(rec.feast_days)
                     if rec.description:
-                        await db.add_claim(saint_id, "description", rec.description,
-                                           src.source_id, sc.wikipedia_weight, "CC0", None)
+                        claims["description"] = Claim([rec.description], "CC0")
                         stats.descriptions += 1
-                await db.recompute_saint(saint_id)
+                await ledger.contribute(saint_id, src.source_id, sc.wikipedia_weight, **claims)
                 log.info("[saints %d] %-40s | qid=%-9s bio=%s feast=%d alias=%d desc=%s%s",
                          stats.seen, rec.display_name[:40], rec.qid or "—",
                          "y" if rec.bio_text else "—", len(rec.feast_days),
@@ -229,7 +225,10 @@ async def run_saints(config, db) -> None:
         stats.auto_decided = curation.add_auto(sc.curation_path, verdicts)
         stats.undecided = len(unclear - curation.load(sc.curation_path).keys())
 
-    await _apply_feast_corrections(db, corr, curated.source_id, stats)
+    stats.feast_corrections, wanted = await ledger.apply_corrections()
+    if wanted:
+        log.info("[saints] applied %d/%d feast correction(s).",
+                 stats.feast_corrections, wanted)
 
     # --- OrthodoxWiki enrichment (no HTTP unless a name-miss needs a QID) -----
     # Match crawled pages to existing saints and emit a lower-weight bio claim.
@@ -238,30 +237,6 @@ async def run_saints(config, db) -> None:
         await _enrich_from_orthodoxwiki(config, db, stats)
 
     await _log_saint_summary(db, stats)
-
-
-async def _apply_feast_corrections(db, corr, curated_source_id, stats) -> None:
-    """Curated feast days win the reducer outright (CURATED_WEIGHT); a `remove`
-    list suppresses specific wrong values contributed by *other* sources (e.g. a
-    bad Wikidata P841 claim) — the union reducer can't otherwise drop one."""
-    qids = set(corr.feast) | set(corr.feast_remove)
-    for qid in qids:
-        saint_id = await db.get_saint_id_by_qid(qid)
-        if saint_id is None:
-            log.warning("[saints] feast correction for QID %s skipped — no such "
-                        "seeded saint.", qid)
-            continue
-        if qid in corr.feast:
-            await db.set_claims(saint_id, "feast_day", corr.feast[qid],
-                                curated_source_id, CURATED_WEIGHT, None, None)
-        if qid in corr.feast_remove:
-            await db.suppress_claim_values(saint_id, "feast_day",
-                                           corr.feast_remove[qid], curated_source_id)
-        await db.recompute_saint(saint_id)
-        stats.feast_corrections += 1
-    if qids:
-        log.info("[saints] applied %d/%d feast correction(s).",
-                 stats.feast_corrections, len(qids))
 
 
 async def _log_saint_summary(db, stats: SaintRunStats) -> None:
@@ -283,6 +258,7 @@ async def _log_saint_summary(db, stats: SaintRunStats) -> None:
 async def _enrich_from_orthodoxwiki(config, db, stats=None) -> None:
     sc = config.saints
     corr = config.corrections
+    ledger = SaintLedger(db, corr)
     owiki = await db.upsert_source(
         name="orthodoxwiki", base_license=ORTHODOXWIKI_LICENSE,
         attribution_template=None, requires_per_item_check=False,
@@ -322,9 +298,9 @@ async def _enrich_from_orthodoxwiki(config, db, stats=None) -> None:
                 lead = clean_wikitext_lead(p["content"])
                 if lead:
                     attribution = p.get("attribution") or f"OrthodoxWiki, {ORTHODOXWIKI_LICENSE}"
-                    await db.add_claim(saint_id, "bio", lead, owiki.source_id,
-                                       sc.orthodoxwiki_weight, ORTHODOXWIKI_LICENSE, attribution)
-                    await db.recompute_saint(saint_id)
+                    await ledger.contribute(
+                        saint_id, owiki.source_id, sc.orthodoxwiki_weight,
+                        bio=Claim([lead], ORTHODOXWIKI_LICENSE, attribution))
                     matched += 1
                     by_override += via == "override"
                     by_name += via == "name"
@@ -391,6 +367,7 @@ async def run_calendar(config, db) -> None:
         log.warning("orthocal.enabled is false in the config; nothing to ingest.")
         return
     corr = config.corrections
+    ledger = SaintLedger(db, corr)
     headers = {"User-Agent": config.scraper.user_agent}
     rl = oc.rate_limit
     limiter = RateLimiter(requests_per_second=rl.requests_per_second, burst=rl.burst,
@@ -431,7 +408,7 @@ async def run_calendar(config, db) -> None:
     total = len(names)
     for i, name in enumerate(names, 1):
         try:
-            saint_id = await _resolve_calendar_saint(db, name, corr, qid_index, stats)
+            saint_id = await _resolve_calendar_saint(db, ledger, name, corr, qid_index, stats)
             if name in existing_names:
                 stats.updated += 1
             else:
@@ -442,14 +419,12 @@ async def run_calendar(config, db) -> None:
                 if not dates:
                     continue
                 # Facts, not prose: no license, servable by the FACT_FIELDS rule.
-                await db.set_claims(saint_id, "feast_day", dates, source_id,
-                                    oc.weight, None, None)
+                claims = {"feast_day": Claim(dates)}
                 stats.feast_claims += len(dates)
                 if alias:
-                    await db.set_claims(saint_id, "alt_names", [alias], source_id,
-                                        oc.weight, None, None)
+                    claims["alt_names"] = Claim([alias])
                     stats.alias_claims += 1
-            await db.recompute_saint(saint_id)
+                await ledger.contribute(saint_id, source_id, oc.weight, **claims)
         except Exception as exc:  # noqa: BLE001 - one bad entry must not sink the run
             log.warning("[calendar] skipping %r after error: %s", name, exc)
         if i % 100 == 0 or i == total:
@@ -465,7 +440,7 @@ async def run_calendar(config, db) -> None:
     await _log_calendar_summary(db, stats)
 
 
-async def _resolve_calendar_saint(db, name, corr, qid_index, stats) -> int:
+async def _resolve_calendar_saint(db, ledger, name, corr, qid_index, stats) -> int:
     """Saint id for a commemoration string: correction first, else verbatim.
 
     A ``corrections.orthocal_qid`` entry is the operator saying "this string is
@@ -481,7 +456,7 @@ async def _resolve_calendar_saint(db, name, corr, qid_index, stats) -> int:
             log.warning("[calendar] orthocal_qid correction %r -> %s skipped — no "
                         "seeded saint has that QID.", name, qid)
         else:
-            if await db.merge_saint_by_name(name, target):
+            if await ledger.merge(name, target):
                 stats.merged += 1
                 log.info("[calendar] merged %r into saint %d (%s).", name, target, qid)
             stats.attached += 1

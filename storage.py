@@ -1,20 +1,19 @@
-"""Storage abstraction with pluggable backends.
+"""Everything the scraper stores, over any supported database.
 
-The scraper talks to a backend-agnostic :class:`Storage` interface. Which
-concrete backend is used (PostgreSQL or SQLite) is decided by
-``database.backend`` in the config file.
+:class:`Storage` holds the queries, written once. What differs between PostgreSQL
+and SQLite lives in the drivers (``db_driver.py``); ``database.backend`` in the
+config picks one. Saint claims are written only by ``saint_ledger.SaintLedger``.
 """
 
 from __future__ import annotations
 
-import abc
-import json
 import os
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from typing import Dict, Iterable, List, Optional, Tuple
 
 from config import DatabaseConfig
+from db_driver import Driver
 from mediawiki import PageContent
 
 _SCHEMA_DIR = os.path.dirname(__file__)
@@ -70,317 +69,7 @@ class IconStoreResult:
     newly_approved: bool             # reached 'approved' for the first time
 
 
-class Storage(abc.ABC):
-    """Interface every storage backend implements."""
-
-    @abc.abstractmethod
-    async def close(self) -> None: ...
-
-    @abc.abstractmethod
-    async def apply_schema(self) -> None: ...
-
-    @abc.abstractmethod
-    async def get_crawl_state(self, pageids: Iterable[int]) -> Dict[int, dict]:
-        """Return {pageid: {"revid", "last_crawled"}} for pages already on file.
-
-        Drives the change-detection crawl decision: a page is re-crawled only if
-        never crawled, or its current lastrevid differs from the stored revid.
-        """
-
-    @abc.abstractmethod
-    async def mark_seen(self, members: List[dict]) -> None:
-        """Upsert minimal rows and bump last_seen / categories for seen pages."""
-
-    @abc.abstractmethod
-    async def store_page(self, page: PageContent, categories: List[str],
-                         media_paths: List[str]) -> None:
-        """Persist freshly crawled content + downloaded media paths; stamp last_crawled."""
-
-    @abc.abstractmethod
-    async def get_unseen_active(self, run_started: datetime) -> List[int]:
-        """Return pageids of active rows not observed since ``run_started``.
-
-        These are candidates that disappeared from the configured categories
-        this run; the caller decides which are truly deleted.
-        """
-
-    @abc.abstractmethod
-    async def mark_removed(self, pageids: List[int], when: datetime) -> None:
-        """Soft-delete: stamp removed_at so the pages are excluded from crawls."""
-
-    @abc.abstractmethod
-    async def store_media(self, record: MediaRecord) -> None:
-        """Upsert a media file's metadata + redistribution level (no bytes)."""
-
-    # --- Icon & Saints data layer -------------------------------------------
-
-    @abc.abstractmethod
-    async def upsert_source(self, name: str, base_license: str,
-                            attribution_template: Optional[str],
-                            requires_per_item_check: bool,
-                            notes: Optional[str] = None) -> SourceState:
-        """Insert or update a source row; report whether base_license changed.
-
-        A changed base_license invalidates cached approvals (gate rule 3); the
-        caller re-flags that source's icons via :meth:`reflag_icons_for_source`.
-        """
-
-    @abc.abstractmethod
-    async def reflag_icons_for_source(self, source_id: int) -> int:
-        """Reset approved icons of a source to pending_license_check; return count."""
-
-    @abc.abstractmethod
-    async def upsert_saint(self, canonical_name: str,
-                           alt_names: Optional[List[str]] = None) -> int:
-        """Resolve a saint by canonical_name, creating it if needed; return its id."""
-
-    @abc.abstractmethod
-    async def get_saint_id_by_qid(self, qid: str) -> Optional[int]:
-        """Existing saint id for this QID, or None — **never creates**. Image
-        producers link to already-seeded saints only (enrichment never seeds)."""
-
-    @abc.abstractmethod
-    async def get_license_override(self, source_name: str,
-                                   source_record_id: str) -> Optional[dict]:
-        """Return a human override row for this record, or None.
-
-        Shape: {decision, license, attribution, reviewer, reason}. Applied by the
-        pipeline around the automated gate so manual decisions stay separate.
-        """
-
-    @abc.abstractmethod
-    async def store_icon(self, row: IconRow) -> IconStoreResult:
-        """Upsert an icon (idempotent by ``(source_id, uri)``, last-write-wins).
-
-        Stamps ``last_crawled`` to now. Returns the row id and whether it reached
-        'approved' for the first time (drives new_icon_added events).
-        """
-
-    @abc.abstractmethod
-    async def get_icon_recrawl_state(self, source_id: int,
-                                     uri: str) -> Optional[dict]:
-        """Recrawl state for an icon, or None if not yet stored.
-
-        Shape: {last_crawled (datetime|None), etag, sha1, local_path}. Drives the
-        recrawl-skip decision (now < last_crawled + recrawl_after) and the
-        conditional GET (If-None-Match on the stored etag).
-        """
-
-    @abc.abstractmethod
-    async def bump_icon_crawled(self, source_id: int, uri: str,
-                                etag: Optional[str] = None) -> None:
-        """Stamp ``last_crawled`` = now (and etag if given) without rewriting the
-        row — the 304 Not Modified path of a conditional recrawl."""
-
-    @abc.abstractmethod
-    async def link_icon_saint(self, icon_id: int, saint_id: int) -> None:
-        """Link an icon to a saint (idempotent). Many-to-many; an icon may have
-        several saints and a saint many icons."""
-
-    @abc.abstractmethod
-    async def linked_saints(self, icon_id: int) -> List[int]:
-        """Saint ids linked to an icon (for new_icon_added fan-out)."""
-
-    @abc.abstractmethod
-    async def link_icon_tags(self, icon_id: int, names: List[str]) -> None:
-        """Upsert tags by name and link them to an icon (idempotent)."""
-
-    @abc.abstractmethod
-    async def link_saint_tags(self, saint_id: int, names: List[str]) -> None:
-        """Upsert tags by name and link them to a saint (idempotent)."""
-
-    @abc.abstractmethod
-    async def count_followers(self, target_type: str, target_id: int) -> int:
-        """Number of users following a saint/icon (for new_icon_added gating)."""
-
-    @abc.abstractmethod
-    async def record_event(self, target_type: str, target_id: int,
-                           event_type: str, event_date: Optional[str]) -> Optional[int]:
-        """Insert an event; return its id, or None if it already existed."""
-
-    @abc.abstractmethod
-    async def sync_recurring_events(self) -> int:
-        """Materialize feast_day/veneration_day events from saints/icons.
-
-        Idempotent; returns the number of newly created events. Lets the
-        notification job fire as soon as feast/veneration dates get populated.
-        """
-
-    @abc.abstractmethod
-    async def due_recurring_events(self, today_md: str) -> List[dict]:
-        """Recurring events (feast/nameday/veneration) whose MM-DD is today."""
-
-    @abc.abstractmethod
-    async def due_new_icon_events(self, today_date: str) -> List[dict]:
-        """one-off new_icon_added events created today (YYYY-MM-DD)."""
-
-    @abc.abstractmethod
-    async def get_followers(self, target_type: str, target_id: int) -> List[int]:
-        """User ids following a target."""
-
-    @abc.abstractmethod
-    async def already_notified(self, user_id: int, event_id: int, day: str) -> bool:
-        """True if this user was already notified of this event on ``day`` (YYYY-MM-DD)."""
-
-    @abc.abstractmethod
-    async def record_notification(self, user_id: int, event_id: int) -> None:
-        """Persist that a notification was dispatched."""
-
-    # --- Saint claims ledger (additive multi-source merge) ------------------
-
-    @abc.abstractmethod
-    async def upsert_saint_by_qid(self, qid: str, display_name: str) -> int:
-        """Resolve a saint by Wikidata QID, creating it if needed; return its id.
-
-        If a name-only saint (qid IS NULL) already exists under ``display_name``,
-        it is adopted by backfilling the qid (the migration/merge path) rather
-        than creating a duplicate.
-        """
-
-    @abc.abstractmethod
-    async def set_claims(self, saint_id: int, field: str, values: List[str],
-                         source_id: int, weight: int,
-                         license: Optional[str], attribution: Optional[str]) -> None:
-        """Replace this source's entire contribution to (saint, field).
-
-        Deletes the source's prior rows for the field, then inserts one row per
-        value — so a re-ingest correctly handles updated *and* removed values, for
-        scalar (one value) and multi-valued (many) fields alike. ``license=None``
-        stores rows for audit but leaves them un-servable for non-fact fields.
-        """
-
-    async def add_claim(self, saint_id: int, field: str, value: str,
-                        source_id: int, weight: int,
-                        license: Optional[str], attribution: Optional[str]) -> None:
-        """Convenience for a single-valued claim — a 1-element :meth:`set_claims`."""
-        await self.set_claims(saint_id, field, [value], source_id, weight,
-                              license, attribution)
-
-    @abc.abstractmethod
-    async def suppress_claim_values(self, saint_id: int, field: str,
-                                    values: List[str], keep_source_id: int) -> None:
-        """Delete matching (saint, field, value) claims from every source except
-        ``keep_source_id``.
-
-        The curated-correction escape hatch for a multi-valued field: unlike
-        :meth:`set_claims` (which only replaces *one* source's contribution),
-        this reaches into other sources' claims to drop a specific wrong value
-        (e.g. a bad Wikidata feast day) that the union reducer would otherwise
-        keep forever.
-        """
-
-    @abc.abstractmethod
-    async def recompute_saint(self, saint_id: int) -> None:
-        """Fold this saint's claims into the materialized saints.* columns.
-
-        Idempotent; re-runnable any time a claim/weight/license changes. Only
-        license-cleared claims (or fact fields) win a servable slot.
-        """
-
-    @abc.abstractmethod
-    async def saint_bio_coverage(self) -> Tuple[int, int]:
-        """(total saints, saints with a servable bio) — coverage at a glance."""
-
-    @abc.abstractmethod
-    async def coverage(self) -> Dict[str, int]:
-        """Cross-pipeline visibility counts for the `--mode stats` report.
-
-        Keys: saints_total, saints_with_bio, saints_with_feast,
-        saints_needs_review, icons_total, icons_approved, icons_linked,
-        icons_orphan, claims_total.
-        """
-
-    @abc.abstractmethod
-    async def all_saint_names(self) -> List[dict]:
-        """Rows of {id, canonical_name, alt_names, qid, feast_day} for building
-        name and QID indexes (OrthodoxWiki enrichment matches crawled pages by
-        name, then QID; the calendar ingest matches commemoration strings)."""
-
-    @abc.abstractmethod
-    async def feast_day_claims(self) -> List[dict]:
-        """Every feast_day claim as {saint_id, canonical_name, source, value}.
-
-        The materialized ``saints.feast_day`` array is a union with the
-        contributing source folded away, so this is the only way to see *which*
-        source claimed a date — needed to spot orthocal/Wikidata divergence and
-        to tell orthocal-created saints from the Wikipedia spine.
-        """
-
-    @abc.abstractmethod
-    async def merge_saint_by_name(self, canonical_name: str, winner_id: int) -> bool:
-        """Merge the saint stored under ``canonical_name`` into ``winner_id``.
-
-        Repoints ``follows``/``icon_saints``/``saint_tags`` at the winner (deduped
-        — the loser and winner may share rows), drops the loser's claims, then
-        deletes the loser. Returns False when there is nothing to merge.
-
-        ``follows.target_id`` is a bare integer with no foreign key (it's
-        polymorphic over saints and icons), so deleting a followed saint would
-        otherwise leave an orphan that ``notifications.py`` silently stops
-        matching — no error, just a user who quietly stops being notified.
-        Repointing is the whole reason this is one atomic method and not a
-        delete.
-        """
-
-    @abc.abstractmethod
-    async def fetch_saint_candidate_pages(self) -> List[dict]:
-        """Active main-namespace crawled pages with content, as
-        {title, content, attribution} — bio-claim candidates for enrichment."""
-
-    @abc.abstractmethod
-    async def needs_review_saints(self, limit: int) -> List[str]:
-        """Up to ``limit`` canonical names of needs-review saints (qid IS NULL),
-        for the `--mode review` worklist."""
-
-    # --- Android export (flattened, licensing-filtered) ----------------------
-
-    @abc.abstractmethod
-    async def export_saints(self) -> List[dict]:
-        """Saints passing the export threshold: {id, canonical_name, qid,
-        description, alt_names, feast_day, bio_text, bio_license,
-        bio_attribution}.
-
-        Threshold: ``qid`` resolved and at least one servable field. Per-row,
-        ``bio_text`` is already nulled out when ``bio_license IS NULL`` — never
-        leak withheld prose past this method.
-        """
-
-    @abc.abstractmethod
-    async def export_icons(self) -> List[dict]:
-        """Approved icons: {id, uri, title, description, license,
-        attribution, local_path}. Threshold: ``crawl_status = 'approved'``."""
-
-    @abc.abstractmethod
-    async def export_icon_saints(self) -> List[dict]:
-        """{icon_id, saint_id} links where both sides pass their export
-        threshold (no dangling references in the flattened output)."""
-
-
-# Fact fields are core data with no licensing contract: a feast date, a short
-# name, or a CC0 Wikidata description can't be license-encumbered, so they are
-# servable without a cleared license. (Prose like `bio` is the opposite contract.)
-FACT_FIELDS = frozenset({"feast_day", "alt_names", "description"})
-
-# Fields whose reducer keeps the whole weight-ordered set (union) instead of one
-# winner. Their value column holds a JSON array.
-MULTI_VALUED_FIELDS = frozenset({"alt_names", "feast_day"})
-
-# How a field maps onto saints.* columns: field -> (value_col,
-# source_col_or_None, license_col_or_None). Multi-valued fields use value_col
-# only (their array carries no single source/license).
-_SAINT_FIELD_COLUMNS = {
-    "bio": ("bio_text", "bio_source_id", "bio_license"),
-    "feast_day": ("feast_day", None, None),
-    "alt_names": ("alt_names", None, None),
-    "description": ("description", None, None),
-}
-
-# Weight for human corrections (the `curated` source). Far above any producer so
-# an explicit operator decision always wins the reducer.
-CURATED_WEIGHT = 1_000_000
-
-# Android export thresholds (docs/cli-export-prd.md). Plain SQL, portable across
-# both backends, so it's defined once here instead of duplicated per backend.
+# Android export thresholds (docs/cli-export-prd.md).
 # Table-qualified: the m2m export queries join saints against icons, which also
 # has a `description` column, so a bare column name would be ambiguous there.
 # The identity clause is `qid OR feast_day`, not `qid` alone: we ship a saint if
@@ -399,64 +88,474 @@ SAINT_EXPORT_THRESHOLD_SQL = (
 ICON_EXPORT_THRESHOLD_SQL = "icons.crawl_status = 'approved'"
 
 
-def reduce_claims(claims: Iterable[dict]) -> Dict[str, List[dict]]:
-    """Per-field reducer: the servable claims for each field, weight-desc.
-
-    Drops uncleared non-fact claims (fail closed). Returns a list per field so a
-    scalar field's winner is ``[0]`` and a multi-valued field keeps the whole
-    ordered set. Sort is stable, so equal-weight claims keep ingest order.
-    """
-    by_field: Dict[str, List[dict]] = {}
-    for c in claims:
-        field = c["field"]
-        servable = field in FACT_FIELDS or bool(c.get("license"))
-        if not servable:
-            continue
-        by_field.setdefault(field, []).append(c)
-    for field, cs in by_field.items():
-        cs.sort(key=lambda c: c["weight"], reverse=True)
-    return by_field
+def _now() -> datetime:
+    return datetime.now(timezone.utc)
 
 
-def managed_saint_columns() -> List[str]:
-    """Every saints.* column the reducer owns — reset these before writing winners
-    so a withdrawn/withheld claim clears its slot (fail-closed)."""
-    cols: List[str] = []
-    for value_col, source_col, license_col in _SAINT_FIELD_COLUMNS.values():
-        cols += [c for c in (value_col, source_col, license_col) if c]
-    return cols
+class Storage:
+    def __init__(self, driver: Driver):
+        self.driver = driver
+
+    async def close(self) -> None:
+        await self.driver.close()
+
+    async def apply_schema(self) -> None:
+        await self.driver.apply_schema()
+
+    # --- Wiki pages ----------------------------------------------------------
+
+    async def get_crawl_state(self, pageids: Iterable[int]) -> Dict[int, dict]:
+        """Return {pageid: {"revid", "last_crawled"}} for pages already on file.
+
+        Drives the change-detection crawl decision: a page is re-crawled only if
+        never crawled, or its current lastrevid differs from the stored revid.
+        """
+        ids = list(pageids)
+        if not ids:
+            return {}
+        rows = await self.driver.fetch(
+            "SELECT pageid, revid, last_crawled FROM pages WHERE pageid "
+            + self.driver.in_array("$1", "bigint"), ids)
+        return {r["pageid"]: {"revid": r["revid"], "last_crawled": parse_ts(r["last_crawled"])}
+                for r in rows}
+
+    async def mark_seen(self, members: List[dict]) -> None:
+        """Upsert minimal rows and bump last_seen for seen pages."""
+        if not members:
+            return
+        now = _now()
+        await self.driver.executemany(
+            """
+            INSERT INTO pages (pageid, title, url, namespace, categories,
+                               first_seen, last_seen)
+            VALUES ($1, $2, $3, $4, $5, $6, $6)
+            ON CONFLICT (pageid) DO UPDATE SET
+                title      = EXCLUDED.title,
+                url        = EXCLUDED.url,
+                namespace  = EXCLUDED.namespace,
+                last_seen  = EXCLUDED.last_seen,
+                -- Seeing a page again resurrects a previously-removed row.
+                removed_at = NULL
+                -- categories is left to store_page (authoritative API
+                -- membership); here it's only a placeholder on insert.
+            """,
+            [(m["pageid"], m["title"], m["url"], m["namespace"], m["categories"], now)
+             for m in members])
+
+    async def store_page(self, page: PageContent, categories: List[str],
+                         media_paths: List[str]) -> None:
+        """Persist freshly crawled content + downloaded media paths; stamp last_crawled."""
+        await self.driver.execute(
+            """
+            INSERT INTO pages (pageid, title, url, namespace, revid, content,
+                               content_length, categories, page_touched,
+                               first_seen, last_seen, last_crawled, media_paths,
+                               contributors, attribution)
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $10, $10, $11, $12, $13)
+            ON CONFLICT (pageid) DO UPDATE SET
+                title          = EXCLUDED.title,
+                url            = EXCLUDED.url,
+                namespace      = EXCLUDED.namespace,
+                revid          = EXCLUDED.revid,
+                content        = EXCLUDED.content,
+                content_length = EXCLUDED.content_length,
+                categories     = EXCLUDED.categories,
+                page_touched   = EXCLUDED.page_touched,
+                last_seen      = EXCLUDED.last_seen,
+                last_crawled   = EXCLUDED.last_crawled,
+                media_paths    = EXCLUDED.media_paths,
+                contributors   = EXCLUDED.contributors,
+                attribution    = EXCLUDED.attribution
+            """,
+            page.pageid, page.title, page.url, page.ns, page.revid, page.content,
+            len(page.content) if page.content is not None else None,
+            categories, parse_ts(page.touched), _now(), media_paths,
+            page.contributors, page.attribution)
+
+    async def get_unseen_active(self, run_started: datetime) -> List[int]:
+        """Return pageids of active rows not observed since ``run_started``.
+
+        These are candidates that disappeared from the configured categories
+        this run; the caller decides which are truly deleted.
+        """
+        rows = await self.driver.fetch(
+            "SELECT pageid FROM pages WHERE removed_at IS NULL AND last_seen < $1",
+            run_started)
+        return [r["pageid"] for r in rows]
+
+    async def mark_removed(self, pageids: List[int], when: datetime) -> None:
+        """Soft-delete: stamp removed_at so the pages are excluded from crawls."""
+        if pageids:
+            await self.driver.execute(
+                "UPDATE pages SET removed_at = $1 WHERE pageid "
+                + self.driver.in_array("$2", "bigint"), when, list(pageids))
+
+    async def store_media(self, record: MediaRecord) -> None:
+        """Upsert a media file's metadata + redistribution level (no bytes)."""
+        await self.driver.execute(
+            """
+            INSERT INTO media (media_id, title, local_path, mime, source_url,
+                               license_name, redistribution, first_seen, last_seen)
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $8)
+            ON CONFLICT (media_id) DO UPDATE SET
+                title          = EXCLUDED.title,
+                local_path     = EXCLUDED.local_path,
+                mime           = EXCLUDED.mime,
+                source_url     = EXCLUDED.source_url,
+                license_name   = EXCLUDED.license_name,
+                redistribution = EXCLUDED.redistribution,
+                last_seen      = EXCLUDED.last_seen
+            """,
+            record.media_id, record.title, record.local_path, record.mime,
+            record.source_url, record.license_name, record.redistribution, _now())
+
+    # --- Sources and licensing ----------------------------------------------
+
+    async def upsert_source(self, name: str, base_license: str,
+                            attribution_template: Optional[str],
+                            requires_per_item_check: bool,
+                            notes: Optional[str] = None) -> SourceState:
+        """Insert or update a source row; report whether base_license changed.
+
+        A changed base_license invalidates cached approvals (gate rule 3); the
+        caller re-flags that source's icons via :meth:`reflag_icons_for_source`.
+        """
+        async with self.driver.transaction() as q:
+            prior = await q.fetchval("SELECT base_license FROM sources WHERE name = $1", name)
+            sid = await q.fetchval(
+                """
+                INSERT INTO sources (name, base_license, attribution_template,
+                                     requires_per_item_check, notes, created_at, updated_at)
+                VALUES ($1, $2, $3, $4, $5, $6, $6)
+                ON CONFLICT (name) DO UPDATE SET
+                    base_license            = EXCLUDED.base_license,
+                    attribution_template    = EXCLUDED.attribution_template,
+                    requires_per_item_check = EXCLUDED.requires_per_item_check,
+                    notes                   = EXCLUDED.notes,
+                    updated_at              = EXCLUDED.updated_at
+                RETURNING id
+                """,
+                name, base_license, attribution_template, requires_per_item_check,
+                notes, _now())
+        return SourceState(source_id=sid,
+                           base_license_changed=prior is not None and prior != base_license)
+
+    async def reflag_icons_for_source(self, source_id: int) -> int:
+        """Reset approved icons of a source to pending_license_check; return count."""
+        return await self.driver.execute(
+            """UPDATE icons SET crawl_status = 'pending_license_check', updated_at = $2
+               WHERE source_id = $1 AND crawl_status = 'approved'""", source_id, _now())
+
+    async def get_license_override(self, source_name: str,
+                                   source_record_id: str) -> Optional[dict]:
+        """Return a human override row for this record, or None.
+
+        Shape: {decision, license, attribution, reviewer, reason}. Applied by the
+        pipeline around the automated gate so manual decisions stay separate.
+        """
+        return await self.driver.fetchrow(
+            """SELECT decision, license, attribution, reviewer, reason
+               FROM license_overrides WHERE source_name = $1 AND source_record_id = $2""",
+            source_name, source_record_id)
+
+    # --- Icons ---------------------------------------------------------------
+
+    async def store_icon(self, row: IconRow) -> IconStoreResult:
+        """Upsert an icon (idempotent by ``(source_id, uri)``, last-write-wins).
+
+        Stamps ``last_crawled`` to now. Returns the row id and whether it reached
+        'approved' for the first time (drives new_icon_added events).
+        """
+        async with self.driver.transaction() as q:
+            prior = await q.fetchval(
+                "SELECT crawl_status FROM icons WHERE source_id = $1 AND uri = $2",
+                row.source_id, row.uri)
+            icon_id = await q.fetchval(
+                """
+                INSERT INTO icons (source_id, uri, source_record_id, sha1, etag,
+                                   title, description, license, attribution,
+                                   crawl_status, quarantine_reason, local_path,
+                                   last_crawled, created_at, updated_at)
+                VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $13, $13)
+                ON CONFLICT (source_id, uri) DO UPDATE SET
+                    source_record_id  = EXCLUDED.source_record_id,
+                    sha1              = EXCLUDED.sha1,
+                    etag              = EXCLUDED.etag,
+                    title             = EXCLUDED.title,
+                    description       = EXCLUDED.description,
+                    license           = EXCLUDED.license,
+                    attribution       = EXCLUDED.attribution,
+                    crawl_status      = EXCLUDED.crawl_status,
+                    quarantine_reason = EXCLUDED.quarantine_reason,
+                    local_path        = EXCLUDED.local_path,
+                    last_crawled      = EXCLUDED.last_crawled,
+                    updated_at        = EXCLUDED.updated_at
+                RETURNING id
+                """,
+                row.source_id, row.uri, row.source_record_id, row.sha1, row.etag,
+                row.title, row.description, row.license, row.attribution,
+                row.crawl_status, row.quarantine_reason, row.local_path, _now())
+        return IconStoreResult(
+            icon_id=icon_id,
+            newly_approved=row.crawl_status == "approved" and prior != "approved")
+
+    async def get_icon_recrawl_state(self, source_id: int, uri: str) -> Optional[dict]:
+        """Recrawl state for an icon, or None if not yet stored.
+
+        Shape: {last_crawled (datetime|None), etag, sha1, local_path}.
+        """
+        row = await self.driver.fetchrow(
+            """SELECT last_crawled, etag, sha1, local_path FROM icons
+               WHERE source_id = $1 AND uri = $2""", source_id, uri)
+        if row:
+            row["last_crawled"] = parse_ts(row["last_crawled"])
+        return row
+
+    async def link_icon_saint(self, icon_id: int, saint_id: int) -> None:
+        """Link an icon to a saint (idempotent). Many-to-many; an icon may have
+        several saints and a saint many icons."""
+        await self.driver.execute(
+            """INSERT INTO icon_saints (icon_id, saint_id) VALUES ($1, $2)
+               ON CONFLICT DO NOTHING""", icon_id, saint_id)
+
+    async def linked_saints(self, icon_id: int) -> List[int]:
+        """Saint ids linked to an icon (for new_icon_added fan-out)."""
+        rows = await self.driver.fetch(
+            "SELECT saint_id FROM icon_saints WHERE icon_id = $1", icon_id)
+        return [r["saint_id"] for r in rows]
+
+    async def link_icon_tags(self, icon_id: int, names: List[str]) -> None:
+        """Upsert tags by name and link them to an icon (idempotent)."""
+        await self._link_tags("icon_tags", "icon_id", icon_id, names)
+
+    async def link_saint_tags(self, saint_id: int, names: List[str]) -> None:
+        """Upsert tags by name and link them to a saint (idempotent)."""
+        await self._link_tags("saint_tags", "saint_id", saint_id, names)
+
+    async def _link_tags(self, table: str, col: str, owner_id: int,
+                         names: List[str]) -> None:
+        async with self.driver.transaction() as q:
+            for name in {n.strip() for n in names if n and n.strip()}:
+                tag_id = await q.fetchval(
+                    """INSERT INTO tags (name) VALUES ($1)
+                       ON CONFLICT (name) DO UPDATE SET name = EXCLUDED.name
+                       RETURNING id""", name)
+                await q.execute(
+                    f"INSERT INTO {table} ({col}, tag_id) VALUES ($1, $2) "
+                    f"ON CONFLICT DO NOTHING", owner_id, tag_id)
+
+    # --- Followers, events, notifications ------------------------------------
+
+    async def count_followers(self, target_type: str, target_id: int) -> int:
+        """Number of users following a saint/icon (for new_icon_added gating)."""
+        return await self.driver.fetchval(
+            "SELECT COUNT(*) FROM follows WHERE target_type = $1 AND target_id = $2",
+            target_type, target_id)
+
+    async def get_followers(self, target_type: str, target_id: int) -> List[int]:
+        """User ids following a target."""
+        rows = await self.driver.fetch(
+            "SELECT user_id FROM follows WHERE target_type = $1 AND target_id = $2",
+            target_type, target_id)
+        return [r["user_id"] for r in rows]
+
+    async def record_event(self, target_type: str, target_id: int,
+                           event_type: str, event_date: Optional[str]) -> Optional[int]:
+        """Insert an event; return its id, or None if it already existed."""
+        async with self.driver.transaction() as q:
+            return await q.fetchval(
+                """INSERT INTO events (target_type, target_id, event_type, event_date)
+                   VALUES ($1, $2, $3, $4)
+                   ON CONFLICT (target_type, target_id, event_type, event_date) DO NOTHING
+                   RETURNING id""", target_type, target_id, event_type, event_date)
+
+    async def sync_recurring_events(self) -> int:
+        """Materialize one feast_day event per saint and date; return how many are
+        new. Only adds: a date a saint no longer has is skipped when events are
+        read (:meth:`due_recurring_events`), because sent notifications refer to it."""
+        return await self.driver.execute(
+            f"""INSERT INTO events (target_type, target_id, event_type, event_date)
+                SELECT 'saint', s.id, 'feast_day', je.value
+                {self.driver.FEAST_DATES_SQL}
+                ON CONFLICT DO NOTHING""")
+
+    async def due_recurring_events(self, today_md: str) -> List[dict]:
+        """Recurring events (feast/nameday/veneration) whose MM-DD is today. A
+        feast_day event counts only while the saint still has that date."""
+        return await self.driver.fetch(
+            """SELECT e.* FROM events e
+               LEFT JOIN saints s ON e.target_type = 'saint' AND s.id = e.target_id
+               WHERE e.event_type IN ('feast_day','nameday','veneration_day')
+                 AND e.event_date = $1
+                 AND (e.event_type <> 'feast_day' OR s.feast_day LIKE $2)""",
+            today_md, f'%"{today_md}"%')
+
+    async def due_new_icon_events(self, today_date: str) -> List[dict]:
+        """one-off new_icon_added events created today (YYYY-MM-DD)."""
+        return await self.driver.fetch(
+            "SELECT * FROM events WHERE event_type = 'new_icon_added' AND event_date = $1",
+            today_date)
+
+    async def already_notified(self, user_id: int, event_id: int, day: str) -> bool:
+        """True if this user was notified of this event on ``day`` (YYYY-MM-DD, UTC)."""
+        start = datetime.fromisoformat(day).replace(tzinfo=timezone.utc)
+        return await self.driver.fetchval(
+            """SELECT COUNT(*) FROM notifications_sent
+               WHERE user_id = $1 AND event_id = $2 AND sent_at >= $3 AND sent_at < $4""",
+            user_id, event_id, start, start + timedelta(days=1)) > 0
+
+    async def record_notification(self, user_id: int, event_id: int) -> None:
+        """Persist that a notification was dispatched."""
+        await self.driver.execute(
+            "INSERT INTO notifications_sent (user_id, event_id, sent_at) VALUES ($1, $2, $3)",
+            user_id, event_id, _now())
+
+    # --- Saints (identity and reads; claims are saint_ledger's) --------------
+
+    async def upsert_saint(self, canonical_name: str) -> int:
+        """Resolve a saint by canonical_name, creating it if needed; return its id."""
+        async with self.driver.transaction() as q:
+            return await q.fetchval(
+                """INSERT INTO saints (canonical_name) VALUES ($1)
+                   ON CONFLICT (canonical_name) DO UPDATE SET
+                       canonical_name = EXCLUDED.canonical_name
+                   RETURNING id""", canonical_name)
+
+    async def upsert_saint_by_qid(self, qid: str, display_name: str) -> int:
+        """Resolve a saint by Wikidata QID, creating it if needed; return its id.
+
+        If a name-only saint (qid IS NULL) already exists under ``display_name``,
+        it is adopted by backfilling the qid (the migration/merge path) rather
+        than creating a duplicate.
+        """
+        async with self.driver.transaction() as q:
+            sid = await q.fetchval("SELECT id FROM saints WHERE qid = $1", qid)
+            if sid is not None:
+                return sid
+            # ponytail: a same display_name already bound to a *different* qid is
+            # treated as the same saint — display name is a weak secondary key,
+            # and saint name collisions across QIDs are vanishingly rare.
+            row = await q.fetchrow(
+                "SELECT id, qid FROM saints WHERE canonical_name = $1", display_name)
+            if row is not None:
+                if row["qid"] is None:
+                    await q.execute("UPDATE saints SET qid = $1 WHERE id = $2", qid, row["id"])
+                return row["id"]
+            return await q.fetchval(
+                "INSERT INTO saints (canonical_name, qid) VALUES ($1, $2) RETURNING id",
+                display_name, qid)
+
+    async def get_saint_id_by_qid(self, qid: str) -> Optional[int]:
+        """Existing saint id for this QID, or None — **never creates**. Image
+        producers link to already-seeded saints only (enrichment never seeds)."""
+        return await self.driver.fetchval("SELECT id FROM saints WHERE qid = $1", qid)
+
+    async def saint_bio_coverage(self) -> Tuple[int, int]:
+        """(total saints, saints with a servable bio) — coverage at a glance."""
+        row = await self.driver.fetchrow(
+            """SELECT COUNT(*) AS total,
+                      COUNT(CASE WHEN bio_text IS NOT NULL AND bio_license IS NOT NULL
+                                 THEN 1 END) AS with_bio
+               FROM saints""")
+        return row["total"], row["with_bio"]
+
+    async def coverage(self) -> Dict[str, int]:
+        """Cross-pipeline visibility counts for the `stats` report.
+
+        Keys: saints_total, saints_with_bio, saints_with_feast,
+        saints_needs_review, icons_total, icons_approved, icons_linked,
+        icons_orphan, claims_total.
+        """
+        return await self.driver.fetchrow(
+            """SELECT
+                 (SELECT COUNT(*) FROM saints) AS saints_total,
+                 (SELECT COUNT(*) FROM saints
+                    WHERE bio_text IS NOT NULL AND bio_license IS NOT NULL) AS saints_with_bio,
+                 (SELECT COUNT(*) FROM saints WHERE qid IS NULL) AS saints_needs_review,
+                 (SELECT COUNT(*) FROM saints WHERE feast_day IS NOT NULL) AS saints_with_feast,
+                 (SELECT COUNT(*) FROM icons) AS icons_total,
+                 (SELECT COUNT(*) FROM icons WHERE crawl_status='approved') AS icons_approved,
+                 (SELECT COUNT(DISTINCT icon_id) FROM icon_saints) AS icons_linked,
+                 (SELECT COUNT(*) FROM icons i WHERE crawl_status='approved'
+                    AND NOT EXISTS (SELECT 1 FROM icon_saints s
+                                    WHERE s.icon_id = i.id)) AS icons_orphan,
+                 (SELECT COUNT(*) FROM saint_claims) AS claims_total""")
+
+    async def all_saint_names(self) -> List[dict]:
+        """Rows of {id, canonical_name, alt_names, qid, feast_day} for building
+        name and QID indexes (OrthodoxWiki enrichment matches crawled pages by
+        name, then QID; the calendar ingest matches commemoration strings)."""
+        return await self.driver.fetch(
+            "SELECT id, canonical_name, alt_names, qid, feast_day FROM saints")
+
+    async def feast_day_claims(self) -> List[dict]:
+        """Every feast_day claim as {saint_id, canonical_name, source, value}.
+
+        The materialized ``saints.feast_day`` array is a union with the
+        contributing source folded away, so this is the only way to see *which*
+        source claimed a date — needed to spot orthocal/Wikidata divergence and
+        to tell orthocal-created saints from the Wikipedia spine.
+        """
+        return await self.driver.fetch(
+            """SELECT c.saint_id, s.canonical_name, src.name AS source, c.value
+               FROM saint_claims c
+               JOIN saints s   ON s.id = c.saint_id
+               JOIN sources src ON src.id = c.source_id
+               WHERE c.field = 'feast_day'""")
+
+    async def fetch_saint_candidate_pages(self) -> List[dict]:
+        """Active main-namespace crawled pages with content, as
+        {title, content, attribution} — bio-claim candidates for enrichment."""
+        return await self.driver.fetch(
+            """SELECT title, content, attribution FROM pages
+               WHERE namespace = 0 AND removed_at IS NULL AND content IS NOT NULL""")
+
+    async def needs_review_saints(self, limit: int) -> List[str]:
+        """Up to ``limit`` canonical names of needs-review saints (qid IS NULL),
+        for the `review` worklist."""
+        rows = await self.driver.fetch(
+            "SELECT canonical_name FROM saints WHERE qid IS NULL ORDER BY id LIMIT $1", limit)
+        return [r["canonical_name"] for r in rows]
+
+    # --- Android export (flattened, licensing-filtered) ----------------------
+
+    async def export_saints(self) -> List[dict]:
+        """Saints passing the export threshold: {id, canonical_name, qid,
+        description, alt_names, feast_day, bio_text, bio_license,
+        bio_attribution}.
+
+        Per-row, ``bio_text`` is already nulled out when ``bio_license IS NULL``
+        — never leak withheld prose past this method.
+        """
+        return await self.driver.fetch(
+            f"""SELECT id, canonical_name, qid, description, alt_names, feast_day,
+                       CASE WHEN bio_license IS NOT NULL THEN bio_text END AS bio_text,
+                       bio_license,
+                       (SELECT c.attribution FROM saint_claims c
+                        WHERE c.saint_id = saints.id AND c.field = 'bio'
+                          AND c.source_id = saints.bio_source_id
+                          AND c.value = saints.bio_text LIMIT 1) AS bio_attribution
+                FROM saints WHERE {SAINT_EXPORT_THRESHOLD_SQL}""")
+
+    async def export_icons(self) -> List[dict]:
+        """Approved icons: {id, uri, title, description, license,
+        attribution, local_path}. Threshold: ``crawl_status = 'approved'``."""
+        return await self.driver.fetch(
+            f"""SELECT id, uri, title, description, license, attribution, local_path
+                FROM icons WHERE {ICON_EXPORT_THRESHOLD_SQL}""")
+
+    async def export_icon_saints(self) -> List[dict]:
+        """{icon_id, saint_id} links where both sides pass their export
+        threshold (no dangling references in the flattened output)."""
+        return await self.driver.fetch(
+            f"""SELECT icon_saints.icon_id, icon_saints.saint_id
+                FROM icon_saints
+                JOIN icons ON icons.id = icon_saints.icon_id AND {ICON_EXPORT_THRESHOLD_SQL}
+                JOIN saints ON saints.id = icon_saints.saint_id AND {SAINT_EXPORT_THRESHOLD_SQL}
+                """)
 
 
-def materialized_saint_columns(reduced: Dict[str, List[dict]]) -> Dict[str, object]:
-    """Translate reducer output into a {saints_column: value} update map.
-
-    Scalar fields take the top claim; multi-valued fields union their values in
-    weight order (dedup, order-preserving) into a JSON array.
-    """
-    cols: Dict[str, object] = {}
-    for field, claim_list in reduced.items():
-        mapping = _SAINT_FIELD_COLUMNS.get(field)
-        if not mapping or not claim_list:
-            continue  # unknown field has no materialized home yet
-        value_col, source_col, license_col = mapping
-        if field in MULTI_VALUED_FIELDS:
-            seen, ordered = set(), []
-            for c in claim_list:                      # already weight-desc
-                if c["value"] not in seen:
-                    seen.add(c["value"])
-                    ordered.append(c["value"])
-            cols[value_col] = json.dumps(ordered)
-        else:
-            top = claim_list[0]
-            cols[value_col] = top["value"]
-            if source_col:
-                cols[source_col] = top["source_id"]
-            if license_col:
-                cols[license_col] = top.get("license")
-    return cols
-
-
-def _schema_path(name: str) -> str:
+def schema_path(name: str) -> str:
     return os.path.join(_SCHEMA_DIR, name)
 
 
@@ -473,14 +572,14 @@ def parse_ts(value) -> Optional[datetime]:
 
 
 async def create_storage(cfg: DatabaseConfig) -> Storage:
-    """Construct and connect the storage backend named in the config."""
+    """Connect to the database named in the config."""
     backend = cfg.backend.lower()
     if backend == "postgres":
-        from storage_postgres import PostgresStorage
-        return await PostgresStorage.connect(cfg)
+        from storage_postgres import PostgresDriver
+        return Storage(await PostgresDriver.connect(cfg))
     if backend == "sqlite":
-        from storage_sqlite import SqliteStorage
-        return await SqliteStorage.connect(cfg)
+        from storage_sqlite import SqliteDriver
+        return Storage(await SqliteDriver.connect(cfg))
     raise ValueError(
         f"Unknown database.backend {cfg.backend!r}; expected 'postgres' or 'sqlite'."
     )
