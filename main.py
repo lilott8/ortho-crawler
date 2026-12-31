@@ -841,7 +841,7 @@ def main_curate(args) -> int:
     """Not async: the page is served from the main thread once items are read."""
     site = audit.Site(args.curation, args.ids)
 
-    async def load(apply=False):
+    async def load(apply=False, join=(), split=()):
         config = load_config(args.config)
         config.saints.curation_path = args.curation
         _read_decisions(config)
@@ -849,6 +849,11 @@ def main_curate(args) -> int:
         try:
             await db.apply_schema()
             done = f"Done: {await run_dedupe(config, db)}." if apply else ""
+            ledger = SaintLedger(db, config.corrections)
+            for name in split:
+                await ledger.split(name)
+            for name, winner_id in join:
+                await ledger.merge(name, winner_id)
             plan, saints = await _plan_dedupe(config, db)
             site.feed(await db.all_saint_names(include_merged=True), await db.dataset_claims(),
                       await db.export_saints(), await db.audit_icons())
@@ -858,7 +863,8 @@ def main_curate(args) -> int:
         finally:
             await db.close()
     serve(asyncio.run(load())[0], args.curation, args.port,
-          lambda: asyncio.run(load(apply=True)), site)
+          lambda: asyncio.run(load(apply=True)), site,
+          lambda join, split: asyncio.run(load(join=join, split=split))[0])
     return 0
 
 

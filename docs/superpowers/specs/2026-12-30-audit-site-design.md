@@ -11,7 +11,7 @@ has to see everything in it, know what needs attention, and correct it.
   button. Anything imported or changed later is unchecked again and brings the saint back.
 - **Icons work the same way.** They aren't in the data set yet; only the sign-off is shared.
 - **The existing page grows** (`curate`, on 127.0.0.1, no new dependencies). Every edit is a line
-  in `decisions.jsonl`; the database is never written directly.
+  in `decisions.jsonl`; only joining and separating saints also changes the database, at once.
 
 ## Approaches
 
@@ -39,6 +39,7 @@ recorded what was seen.
 |---|---|---|
 | `name:<saint id>` | `name` | Renames a saint in the data set; most confirmed saints have no Wikidata id, so `saint:` can't. |
 | `place:<place id>` | `name`, `modern_country?`, `wikidata?` | Life events need places, and no import brings any. |
+| `fact:<fact id>` | `same_as` | The same fact as another one of that saint, in other words. |
 | any key | `"undo": true` | Withdraws a decision; the earlier lines stay as history. |
 
 ## Pages

@@ -18,7 +18,7 @@ from datetime import date
 from typing import Dict, List, Tuple
 
 from config import Corrections
-from dataset import FACTS, LISTS, fact_key
+from dataset import COMBINABLE, FACTS, LISTS, fact_key
 
 APPROVED = "approved"
 REJECTED = "rejected"
@@ -117,13 +117,20 @@ def _check_scope(ident: str, d: dict) -> None:
 
 
 def _check_fact(ident: str, d: dict) -> None:
+    if "same_as" in d:
+        other = d["same_as"]
+        kind = ident.partition(":")[0]
+        if not (isinstance(other, str) and kind in COMBINABLE and other.startswith(kind + ":")
+                and other != ident):
+            raise ValueError("same_as needs the id of another fact of the same kind")
     if "record" in d:
         r = d["record"]
         if not (isinstance(r, dict) and r.get("record") in FACTS and r.get("evidence")):
             raise ValueError("a new fact needs its kind of record and its evidence")
         if fact_key(r) != ident:
             raise ValueError(f"the key of this fact is fact:{fact_key(r)}")
-    elif d.get("status") not in ("accepted", "disputed", "rejected") or not d.get("note"):
+    elif "same_as" not in d and (
+            d.get("status") not in ("accepted", "disputed", "rejected") or not d.get("note")):
         raise ValueError("status must be accepted, disputed or rejected, with a note")
 
 

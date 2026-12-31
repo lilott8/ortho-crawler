@@ -15,7 +15,7 @@ from typing import Dict, Iterable, List, NamedTuple, Optional, Set, Tuple
 
 import curation
 import saint_ids
-from dataset import LISTS, digest, fact_key
+from dataset import LISTS, combinable, digest, fact_key
 from dedupe import is_group, read_name
 from orthocal import API_BASE, SOURCE_PREFIX, clean_commemoration, is_orthocal_source, is_rubric
 
@@ -199,7 +199,8 @@ def build(saints: List[dict], claims: List[dict], bios: List[dict],
             if evidence["locator"] not in {e["locator"] for e in facts[key]["evidence"]}:
                 facts[key]["evidence"].append(evidence)
             return
-        facts[key] = {**r, **decision("fact", key)}
+        ruling = decision("fact", key)
+        facts[key] = {**r, **({} if "same_as" in ruling else ruling)}
 
     def entry(id_: str, title: str) -> str:
         if id_ not in listed:
@@ -279,6 +280,22 @@ def build(saints: List[dict], claims: List[dict], bios: List[dict],
                          if c["field"] == "bio" and c["value"] == b["bio_text"]), newest)
             fact("text", _seen(source, url, seen), saint=sid, kind="life", language="en",
                  body=b["bio_text"], license=b["bio_license"], attribution=b["bio_attribution"])
+
+    # Facts found to be another one in other words: that one takes over their evidence.
+    same_as = {now[len("fact:"):]: _now(known_ids, decisions[key]["same_as"])
+               for now, key in written.items() if "same_as" in decisions[key]}
+    for fact_id, other in sorted(same_as.items()):
+        seen = {fact_id}
+        while other in same_as and other not in seen:
+            seen.add(other)
+            other = same_as[other]
+        if fact_id not in facts or other not in facts or other in seen or not combinable(fact_id, other):
+            used.discard(written[f"fact:{fact_id}"])
+            continue
+        there = {e["locator"] for e in facts[other]["evidence"]}
+        facts[other]["evidence"] = facts[other]["evidence"] + [
+            e for e in facts[fact_id]["evidence"] if e["locator"] not in there]
+        facts[fact_id].update(status="rejected", note=f"Same as {other}")
 
     # A saint is confirmed by what an Eastern Orthodox church keeps, after every decision.
     def live(kind: str) -> List[dict]:

@@ -163,6 +163,80 @@ def test_joined():
         assert s.current().saint("s000500") is None
 
 
+def test_combine():
+    with tempfile.TemporaryDirectory() as d:
+        s = site(d)
+        sid = id_of(s, "Nicholas")
+
+        def facts():
+            return {f["id"]: f for f in s.saint(sid)["facts"]}
+        a, b = f"name:{sid}:Nikolaos", next(
+            k for k in facts() if k.startswith("name:") and "Wonderworker" in k)
+        sources = {e["locator"] for k in (a, b) for e in facts()[k]["evidence"]}
+        s.combine(b, [a])
+        assert facts()[a]["status"] == "rejected" and facts()[a]["note"] == f"Same as {b}"
+        assert {e["locator"] for e in facts()[b]["evidence"]} == sources, "takes over the sources"
+        assert facts()[b]["status"] == "imported", "combining isn't checking"
+
+        # One into the next: all end up in the last.
+        mine = {"record": "name", "saint": sid, "text": "Nicolas", "kind": "variant",
+                "evidence": [{"source": "me", "locator": "book", "retrieved": "2026-12-30"}]}
+        s.save({}, [mine])
+        c = fact_key(mine)
+        s.combine(c, [b])
+        assert {e["locator"] for e in facts()[c]["evidence"]} == sources | {"book"}
+        s.save({facts()[b]["decided"]: facts()[b]["undo"]})
+        # A fact added by hand comes back whole when its merge is undone.
+        s.combine(b, [c])
+        assert facts()[c]["status"] == "rejected"
+        s.save({facts()[c]["decided"]: facts()[c]["undo"]})
+        assert facts()[c]["status"] == "accepted" and facts()[c]["by_hand"]
+
+        entry = next(k for k in facts() if k.startswith("commemoration_saint:"))
+        for keep, others in ((b, [entry]), (b, [a]), (b, [b]), (b, []), (b, ["name:s000099:X"])):
+            try:
+                s.combine(keep, others)
+            except ValueError:
+                pass
+            else:
+                raise AssertionError((keep, others))
+
+
+def test_join_and_separate():
+    with tempfile.TemporaryDirectory() as d:
+        s = site(d)
+        nicholas, pionius, boris = (id_of(s, x) for x in ("Nicholas", "Pionius", "Boris"))
+        assert s.join(nicholas, [pionius]) == [("Holy Martyr Pionius (250)", 1)]
+        decided = curation.load(s.decisions_path)
+        key = curation.pair_key("Q1", "Holy Martyr Pionius (250)")
+        assert decided[key]["status"] == "same"
+        for main, others in ((pionius, [nicholas]), (nicholas, [boris]), (nicholas, [nicholas]),
+                             (nicholas, []), (nicholas, ["s000500"])):
+            try:
+                s.join(main, others)
+            except ValueError:
+                pass
+            else:
+                raise AssertionError((main, others))
+        assert curation.load(s.decisions_path) == decided, "refused joins decide nothing"
+
+        # What the database looks like afterwards.
+        saints, claims, bios, icons = s.data
+        saints = [{**r, "merged_into": 1} if r["id"] == 3 else r for r in saints]
+        claims = [{**c, "saint_id": 1} if c["saint_id"] == 3 else c for c in claims]
+        s.feed(saints, claims, bios, icons)
+        assert "Holy Martyr Pionius (250)" in s.saint(nicholas)["joined"]
+        assert "03-11" in s.saint(nicholas)["days"]
+        assert s.separate(nicholas, "Holy Martyr Pionius (250)") == ["Holy Martyr Pionius (250)"]
+        assert curation.load(s.decisions_path)[key]["status"] == "different"
+        try:
+            s.separate(nicholas, "Boris and Gleb")
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("was never joined")
+
+
 def test_icons():
     key = curation.icon_key(ICON["uri"])
     yes = {key: {"status": "approved", "name": "Icon", "saints": []}}
@@ -180,7 +254,12 @@ def test_server():
     with tempfile.TemporaryDirectory() as d:
         s = site(d)
         items = build_items([], [{**ICON, "id": 1}], [])
-        server = make_server(items, s.decisions_path, 0, site=s)
+        merged = []
+
+        def merge(join, split):
+            merged.append((join, split))
+            return items
+        server = make_server(items, s.decisions_path, 0, site=s, merge=merge)
         port = server.server_address[1]
         threading.Thread(target=server.serve_forever, daemon=True).start()
 
@@ -210,6 +289,14 @@ def test_server():
         assert call("POST", "/save", name)[0] == 200
         assert call("GET", f"/saint/{sid}")[1]["name"] == "Zoë <b>"
         assert call("GET", "/saint/s000500")[0] == 404
+
+        nicholas = id_of(s, "Nicholas")
+        join = {"main": nicholas, "others": [id_of(s, "Pionius")]}
+        assert call("POST", "/join", join, Origin="http://evil.example")[0] == 403
+        assert call("POST", "/join", {**join, "others": [nicholas]})[0] == 400 and not merged
+        assert call("POST", "/join", join)[0] == 200
+        assert merged == [([("Holy Martyr Pionius (250)", 1)], [])]
+        assert call("POST", "/combine", {"keep": "x", "others": ["y"]})[0] == 400
 
         icon = {"key": items[0]["key"], "status": "approved", "name": "Icon", "saints": [], "check": items[0]["check"]}
         assert call("POST", "/decide", {**icon, "check": {}})[0] == 400

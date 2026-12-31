@@ -13,12 +13,12 @@ import subprocess
 import threading
 from collections import Counter, defaultdict
 from datetime import date
-from typing import Dict, Iterable, List, Optional
+from typing import Dict, Iterable, List, Optional, Tuple
 
 import curation
 import dataset_release
 import saint_ids
-from dataset import FACTS, digest, fact_key
+from dataset import FACTS, combinable, digest, fact_key
 from dataset_build import Built, _follow_merges, build, passed
 
 log = logging.getLogger("ortho_scraper.audit")
@@ -282,8 +282,10 @@ class Model:
         def shown(f):
             key = fact_key(f)
             written = self.written.get(f"fact:{key}")
-            return {**f, "id": key, "says": _says(f, self.place), "decided": written,
-                    "by_hand": "record" in self.decisions.get(written, {}),
+            ruling = self.decisions.get(written, {})
+            return {**f, "id": key, "undo": {"record": ruling["record"]}
+                    if "record" in ruling and "same_as" in ruling else {"undo": True}, "says": _says(f, self.place), "decided": written,
+                    "by_hand": "record" in ruling and "same_as" not in ruling,
                     "entry_title": self.title.get(f.get("commemoration"))}
         lines = {line["id"]: line["keys"] for line in self.known
                  if saint_ids.final(self.known, line["id"]) == sid}
@@ -401,6 +403,78 @@ class Site:
                 saint_ids.append(self.ids_path, before.built.new_ids)
             curation.append(self.decisions_path, entries)
             self.model, self.error, self._built_from = after, error, self._files()
+
+    def combine(self, keep: str, others: List[str]) -> None:
+        """Say that ``others`` are the fact ``keep`` in other words."""
+        with self.lock:
+            m = self.current()
+            facts = {fact_key(f): f for kind in FACTS for f in m.by[kind]}
+            for id_ in [keep, *others]:
+                if id_ not in facts or facts[id_]["status"] == "rejected":
+                    raise ValueError("one of these facts is gone or rejected; reload and look again")
+            if not others or not all(combinable(o, keep) for o in others):
+                raise ValueError("only facts of one kind, about one saint, can be combined")
+            entries = {}
+            for other in others:
+                key = m.written.get(f"fact:{other}", f"fact:{other}")
+                old = m.decisions.get(key, {})
+                entries[key] = {**({"record": old["record"]} if "record" in old else {}), "same_as": keep}
+            self.save(entries)
+
+    def _row_of(self, sid: str) -> dict:
+        """The database's saint behind an id."""
+        m = self.current()
+        if sid not in m.people:
+            raise ValueError("one of these saints is gone; reload and look again")
+        keys = {k for line in m.known if saint_ids.final(m.known, line["id"]) == sid for k in line["keys"]}
+        return next(r for r in self.data[0] if not r["merged_into"]
+                    and (r["qid"] in keys or r["canonical_name"] in keys))
+
+    def saint(self, sid: str) -> Optional[dict]:
+        with self.lock:
+            found = self.current().saint(sid)
+            if found:
+                row = self._row_of(found["id"])
+                found["joined"] = [r["canonical_name"] for r in self.data[0] if r["merged_into"] == row["id"]]
+            return found
+
+    def join(self, main: str, others: List[str]) -> List[Tuple[str, int]]:
+        """Decide that ``others`` are the saint ``main``; returns the (name, row id of the
+        main saint) that the database has to merge."""
+        with self.lock:
+            winner, losers = self._row_of(main), [self._row_of(s) for s in dict.fromkeys(others)]
+            if not losers or winner in losers:
+                raise ValueError("joining needs two different saints")
+            if any(r["qid"] for r in losers):
+                raise ValueError("a saint with a Wikidata id has to be the main one, and two of "
+                                 "them can't be joined: they are different people there")
+            self._decide_pairs(winner, losers, curation.SAME)
+            return [(r["canonical_name"], winner["id"]) for r in losers]
+
+    def separate(self, main: str, name: str) -> List[str]:
+        """Decide that ``name`` is somebody else after all; returns the names to split."""
+        with self.lock:
+            winner = self._row_of(main)
+            row = next((r for r in self.data[0] if r["canonical_name"] == name
+                        and r["merged_into"] == winner["id"]), None)
+            if row is None:
+                raise ValueError("this name isn't joined to that saint")
+            self._decide_pairs(winner, [row], curation.DIFFERENT)
+            return [name]
+
+    def _decide_pairs(self, winner: dict, rows: List[dict], status: str) -> None:
+        def ident(r):
+            return r["qid"] or r["canonical_name"]
+        entries = {}
+        if status == curation.DIFFERENT:        # or an older answer would join them again
+            theirs = {x for r in rows for x in (r["qid"], r["canonical_name"]) if x}
+            entries = {k: {"undo": True} for k, d in curation.load(self.decisions_path).items()
+                       if k.startswith("pair:") and d["status"] == curation.SAME and theirs & set(d["pair"])}
+        for r in rows:
+            entries[curation.pair_key(ident(r), ident(winner))] = {
+                "status": status, "name": f"{r['canonical_name']} = {winner['canonical_name']}",
+                "pair": [ident(r), ident(winner)]}
+        curation.append(self.decisions_path, entries)
 
     def summary(self, pairs: int) -> dict:
         with self.lock:

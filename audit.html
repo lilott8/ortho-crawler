@@ -46,6 +46,7 @@
   :focus-visible { outline: 2px solid var(--s1); outline-offset: 2px; }
   .chip { display: inline-flex; gap: 6px; align-items: center; font-size: 12px; border: 1px solid var(--line); border-radius: 99px; padding: 1px 9px; white-space: nowrap; }
   .chip::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: var(--c, var(--edge)); }
+  tr.picked { background: var(--track); } td.pick, th.pick { width: 34px; } .pick input { width: 17px; height: 17px; margin: 2px; }
   .bar { display: grid; grid-template-columns: minmax(90px, 150px) 1fr 58px; gap: 10px; align-items: center; color: var(--ink); text-decoration: none; border-radius: 4px; font-size: 13px; padding: 3px 4px; }
   .bar i { height: 12px; background: var(--track); border-radius: 0 4px 4px 0; } .bar i.bare { background: none; }
   .bar u { display: block; height: 100%; background: var(--s1); border-radius: 0 4px 4px 0; min-width: 1px; }
@@ -140,7 +141,7 @@ async function save(body, said = "Saved", path = "/save") {
   finally { busy = false; document.body.style.cursor = ""; }
 }
 const decide = (decisions, said) => save({ decisions }, said).then(ok => ok && show());
-const undo = key => decide({ [key]: { undo: true } }, "Undone");
+const undo = (key, back = { undo: true }) => decide({ [key]: back }, "Undone");
 
 // ---- charts ----
 addEventListener("pointermove", e => tip(e.target.closest?.("[data-tip]"), e.clientX, e.clientY));
@@ -300,7 +301,7 @@ const LISTS = {
       saint: [["none", "one", "several"], (e, v) => (e.saints.length > 1 ? "several" : e.saints.length ? "one" : "none") === v] },
     columns: [["Entry", e => e.title, e => h("a", { href: "#/entry/" + e.id }, e.title)], ["Day", e => e.days[0], e => e.days.map(day).join(", ")], ["Kept by", e => e.churches.join(), e => e.churches.map(cap).join(", ")],
       ["Occasion", e => e.occasion, e => cap(e.occasion)], ["Saints", e => e.saints.length, e => e.saints.length ? h("div", {}, e.saints.map(s => h("div", {}, h("a", { href: "#/saint/" + s }, S[s]?.name ?? s)))) : e.unlinked ? chip("warning", "nobody yet") : "nobody"]] },
-  facts: { title: "Facts", rows: () => facts, text: f => [f.says, f.id, f.note, S[f.saint]?.name, E[f.entry]?.title].join(" "),
+  facts: { title: "Facts", pick: true, rows: () => facts, text: f => [f.says, f.id, f.note, S[f.saint]?.name, E[f.entry]?.title].join(" "),
     filters: { kind: [() => Object.keys(D.overview.kinds), (f, v) => f.kind === v], status: [["imported", "accepted", "disputed", "rejected"], (f, v) => f.status === v],
       source: [() => D.overview.sources.map(s => s[0]), (f, v) => f.sources.includes(v)] },
     columns: [["About", f => S[f.saint]?.name ?? E[f.entry]?.title, f => h("div", {}, f.saint && h("a", { href: "#/saint/" + f.saint }, S[f.saint]?.name ?? f.saint), f.saint && f.entry && " · ", f.entry && h("a", { href: "#/entry/" + f.entry }, E[f.entry]?.title))],
@@ -321,27 +322,76 @@ function browse(page, args) {
     node.value = args[key] ?? ""; node.addEventListener("input", draw);
     return [key, node];
   });
-  function draw() {
+  function draw(quiet) {
+    if (quiet === true) return foot.replaceChildren(...mergeBar());
     const on = picks.filter(([, p]) => p.value), text = fold(find.value).split(/\s+/).filter(Boolean);
     history.replaceState(null, "", url(page, { ...Object.fromEntries(on.map(([k, p]) => [k, p.value])), q: find.value }));
     let rows = spec.rows().filter(r => on.every(([k, p]) => spec.filters[k][1](r, p.value)));
     if (text.length) rows = rows.filter(r => { const t = fold(spec.text(r)); return text.every(w => t.includes(w)); });
     if (sort) { const by = sort[1], c = new Intl.Collator("en", { numeric: true }).compare; rows = [...rows].sort((a, b) => (down ? -1 : 1) * c(by(a) ?? "", by(b) ?? "")); }
+    if (spec.pick) foot.replaceChildren(...mergeBar());
     count.textContent = `${n(rows.length)} of ${n(spec.rows().length)}`;
     walk1.hidden = !spec.open || !rows.length;
     walk1.onclick = () => { const kind = spec.open(rows[0])[0]; go(spec.title, kind, rows.map(r => spec.open(r)[1]), 0); };
     if (page === "icons") return result.replaceChildren(more(h("div.gallery"), rows, i => h("a", { href: "#/icon/" + i.key }, i.file && i.state !== "held" ? h("img", { src: "/image/" + i.key, alt: "", loading: "lazy" }) : h("div.soft", { style: "height:170px" }, "No image"), h("div", {}, i.name), chip(i.state))));
-    const body = h("tbody"), first = rows[0];
+    const body = h("tbody"), first = rows[0], pick = spec.pick && picks2(rows, () => draw(true));
     const numeric = c => first && typeof c[1](first) === "number";
-    result.replaceChildren(h("div.scroll.card", {}, more2(h("table", {}, h("thead", {}, h("tr", {}, spec.columns.map(c => h(numeric(c) ? "th.n" : "th", { "aria-sort": sort === c ? (down ? "descending" : "ascending") : null },
+    result.replaceChildren(h("div.scroll.card", {}, more2(h("table", {}, h("thead", {}, h("tr", {}, pick && h("th.pick", {}, pick.all), spec.columns.map(c => h(numeric(c) ? "th.n" : "th", { "aria-sort": sort === c ? (down ? "descending" : "ascending") : null },
       h("button", { tabindex: 0, onclick: () => { down = sort === c && !down; sort = c; draw(); } }, c[0] + (sort === c ? (down ? " ↓" : " ↑") : "")))))), body), body, rows,
-      r => h("tr", {}, spec.columns.map(c => h(numeric(c) ? "td.n" : "td", {}, (c[2] ?? c[1])(r)))))));
+      r => h(spec.pick && picked.has(r.id) ? "tr.picked" : "tr", {}, pick && h("td.pick", {}, pick.one(r)), spec.columns.map(c => h(numeric(c) ? "td.n" : "td", {}, (c[2] ?? c[1])(r)))))));
   }
-  const walk1 = h("button", {}, "Go through these");
+  const walk1 = h("button", {}, "Go through these"), foot = h("div");
   draw();
-  return h("div.stack", {}, h("h1", {}, spec.title), h("div.row", {}, find, picks.map(p => p[1]), count, h("span.push", {}, walk1)), result);
+  return h("div.stack", {}, h("h1", {}, spec.title), h("div.row", {}, find, picks.map(p => p[1]), count, h("span.push", {}, walk1)), result, foot);
 }
 function more2(table, body, rows, draw) { const holder = more(body, rows, draw); holder.prepend(table); table.append(body); return holder; }
+
+// ---- picking facts, and merging what they are about ----
+const picked = new Set();
+// Whom a fact is about; who keeps a calendar entry is about the saint it means, if that is one.
+const aboutOf = f => f.saint ?? (E[f.entry]?.saints.length === 1 ? E[f.entry].saints[0] : null);
+function picks2(rows, changed) {
+  const boxes = new Map(), can = rows.filter(aboutOf);
+  const all = h("input", { type: "checkbox", "aria-label": `Pick all ${rows.length} listed`, onchange: () => {
+    for (const r of can) all.checked ? picked.add(r.id) : picked.delete(r.id);
+    for (const [id, box] of boxes) mark(box, picked.has(id));
+    changed();
+  } });
+  const mark = (box, on) => { box.checked = on; box.closest("tr")?.classList.toggle("picked", on); };
+  const sync = () => { const some = can.filter(r => picked.has(r.id)).length; all.checked = some > 0 && some === can.length; all.indeterminate = some > 0 && some < can.length; };
+  sync();
+  return { all, one: r => {
+    const box = h("input", { type: "checkbox", "aria-label": "Pick " + words(r.says), disabled: !aboutOf(r), title: aboutOf(r) ? null : "It is about no single saint", onchange: () => {
+      box.checked ? picked.add(r.id) : picked.delete(r.id); mark(box, box.checked); sync(); changed(); } });
+    box.checked = picked.has(r.id); boxes.set(r.id, box); return box;
+  } };
+}
+function mergeBar() {
+  const rows = facts.filter(f => picked.has(f.id));
+  picked.clear(); rows.forEach(f => picked.add(f.id));            // forget those that are gone
+  if (!rows.length) return [];
+  const saints = [...new Set(rows.map(aboutOf))].filter(id => S[id]).map(id => S[id]);
+  const ids = saints.filter(s => s.qid), kinds = new Set(rows.map(f => ["life_event", "relationship"].includes(f.kind) ? f.kind + f.says.split(" · ")[0] : f.kind));
+  const noJoin = saints.length < 2 ? "Pick facts of two or more saints to join them." : ids.length > 1 ? `Can't join: ${ids.map(s => s.name).join(" and ")} each have a Wikidata id, so they are different people there.` : "";
+  const noCombine = saints.length > 1 ? "To combine facts, pick them from one saint; join the saints first if they are one." : rows.length < 2 ? "Pick two or more facts to combine them."
+    : rows.some(f => !["name", "life_event", "veneration", "classification", "relationship"].includes(f.kind)) ? "Calendar entries and lives can't be combined." : kinds.size > 1 ? "Only facts of one kind can be combined."
+    : rows.some(f => f.status === "rejected") ? "A rejected fact can't be combined." : "";
+  return [h("div.foot", {}, h("div.row", {}, h("b", {}, `${n(rows.length)} ${rows.length === 1 ? "fact" : "facts"} of ${saints.length === 1 ? saints[0].name : n(saints.length) + " saints"}`),
+    h("button.main", { disabled: !!noJoin, onclick: () => joinSaints(saints, ids[0]?.id), title: noJoin }, "Same saint: join…"), h("button.main", { disabled: !!noCombine, onclick: () => combineFacts(rows), title: noCombine }, "Same fact: combine…"),
+    h("button", { onclick: () => { picked.clear(); show(); } }, "Clear"), h("span.soft.small", {}, noJoin && noCombine ? (saints.length > 1 ? noJoin : noCombine) : "")))];
+}
+const choose = (options, value) => { const s = h("select", {}, options.map(([v, t]) => h("option", { value: v }, t))); s.value = value ?? options[0][0]; return s; };
+function joinSaints(saints, main) {
+  const tell = s => `${s.name} (${[s.days.map(day).join(", ") || "no feast day", s.qid, `${s.facts} facts`].filter(Boolean).join("; ")})`;
+  ask(`Join ${saints.length} saints into one`, [{ id: "main", label: main ? "Main saint: the one with a Wikidata id" : "Main saint, whose name is shown", node: choose((main ? saints.filter(s => s.id === main) : saints).map(s => [s.id, tell(s)])) }],
+    async v => { const ok = await save({ main: v.main, others: saints.map(s => s.id).filter(id => id !== v.main) }, "Joined", "/join"); if (ok) picked.clear(); return ok; },
+    `${saints.map(tell).join(" + ")}. Everything about them is joined, not only what you picked. "Separate" on the saint's page undoes it.`);
+}
+function combineFacts(rows) {
+  ask(`Combine ${rows.length} facts into one`, [{ id: "keep", label: "Keep this one", node: choose(rows.map(f => [f.id, words(f.says)])) }],
+    async v => { const ok = await save({ keep: v.keep, others: rows.map(f => f.id).filter(id => id !== v.keep) }, "Combined", "/combine"); if (ok) picked.clear(); return ok; },
+    "It takes over the sources of the others, which are rejected as duplicates and can be restored." + (rows[0].kind === "name" ? " Rejected spellings are no longer released, so nobody finds the saint by them: keep spellings that people search for." : ""));
+}
 
 // ---- dialogs ----
 function ask(title, fields, saveIt, hint) {
@@ -407,7 +457,7 @@ async function saint(id) {
   const of = kind => s.facts.filter(f => f.record === kind), d = s.decided;
   const evidence = f => h("p.soft.small", {}, f.evidence.map((e, i) => [i ? " · " : "", e.supports === false ? "against: " : "", out(e.locator, e.source), ` ${e.retrieved}`]));
   const actions = f => h("div.row", {}, f.status !== "accepted" && chip(f.status), f.status === "accepted" && chip("accepted", "checked"),
-    f.by_hand ? h("button.quiet", { onclick: () => undo(f.decided) }, "Remove") : f.decided ? h("button.quiet", { onclick: () => undo(f.decided) }, "Undo")
+    f.by_hand ? h("button.quiet", { onclick: () => undo(f.decided) }, "Remove") : f.decided ? h("button.quiet", { onclick: () => undo(f.decided, f.undo) }, "Undo")
       : [h("button.quiet", { onclick: () => rule(f, "disputed") }, "Dispute"), h("button.quiet", { onclick: () => rule(f, "rejected") }, "Reject")]);
   const fact = (f, says) => h(`div.fact.${f.status}`, {}, h("div", {}, h("div.says", {}, says), f.note && h("p.small", {}, "Note: " + f.note), evidence(f)), actions(f));
   const section = (title, record, rows, empty) => h("section.card", {}, h("div.row", {}, h("h2", {}, title), record && h("button.quiet.push", { onclick: () => addFact(s.id, record) }, "+ Add")), rows.length ? h("div", {}, rows) : h("p.soft.small", {}, empty));
@@ -440,7 +490,9 @@ async function saint(id) {
         section("Type", "classification", of("classification").map(f => fact(f, cap(f.type))), "Unknown."),
         section("Other names", "name", of("name").map(f => fact(f, [f.text, f.kind !== "variant" && f.kind, f.language].filter(Boolean).join(" · "))), "None."),
         section("Relationships", "relationship", of("relationship").map(f => fact(f, [`${cap(f.kind)} of `, h("a", { href: "#/saint/" + f.other_saint }, S[f.other_saint]?.name ?? f.other_saint)])), "None."),
-        ids.length > 0 && h("section.card", {}, h("h2", {}, "Joined into this saint"), ids.map(i => h("p.small", {}, `${i}: ${s.ids[i].join("; ")}`))))),
+        s.joined.length > 0 && h("section.card", {}, h("h2", {}, "Names joined to this saint"), h("div", {}, s.joined.map(name => h("div.fact", {}, h("div", {}, name),
+          h("button.quiet", { onclick: async () => { if (await save({ main: s.id, name }, `${name} is a saint of their own again`, "/separate")) show(); } }, "Separate"))))),
+        ids.length > 0 && h("section.card", {}, h("h2", {}, "Former ids"), ids.map(i => h("p.small", {}, `${i}: ${s.ids[i].join("; ")}`))))),
     h("div.foot", {}, h("div.row", {}, h("button.main", { id: "accept", onclick: accept, disabled: s.state === "checked" }, s.state === "checked" ? "✓ Checked" : "Everything is right (A)"),
       walker("saint", s.id), d.scope ? h("button.push", { onclick: () => undo(d.scope.key) }, "Undo scope ruling")
         : h("button.push", { onclick: () => ask("Keep out of the data set", [{ id: "scope", label: "As", node: select(["out_of_scope", "candidate"]) }, { ...because, node: area() }], v => save({ decisions: { [`scope:${s.id}`]: v } }),

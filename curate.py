@@ -101,12 +101,16 @@ def build_pairs(plan, saints, rows: List[dict], claims: List[dict],
                   ("Same feast" in p["why"]) + ("Wikipedia" in p["why"]))
 
 
+# Merges names in the database, as (name, row id of the main saint), and splits others off;
+# returns the items as they are afterwards.
+Merge = Callable[[List[Tuple[str, int]], List[str]], List[dict]]
 # Runs ``dedupe``; returns the items as they are afterwards, and what it did.
 Apply = Callable[[], Tuple[List[dict], str]]
 
 
 def make_server(items: List[dict], decisions_path: str, port: int,
-                apply: Optional[Apply] = None, site: Optional[audit.Site] = None) -> ThreadingHTTPServer:
+                apply: Optional[Apply] = None, site: Optional[audit.Site] = None,
+                merge: Optional[Merge] = None) -> ThreadingHTTPServer:
     decisions = curation.load(decisions_path)
     by_key = {i["key"]: i for i in items}
     lock = site.lock if site else threading.RLock()
@@ -176,7 +180,7 @@ def make_server(items: List[dict], decisions_path: str, port: int,
                     return self._json(200, audit.history(decisions_path))
                 if self.path == "/lists":
                     return self._json(200, LISTS)
-                saint = site.current().saint(self.path[len("/saint/"):])
+                saint = site.saint(self.path[len("/saint/"):])
                 return self._json(200 if saint else 404, saint or {"error": "There is no such saint."})
             except ValueError as exc:       # a damaged file: say which line, keep serving
                 return self._json(500, {"error": str(exc)})
@@ -190,9 +194,34 @@ def make_server(items: List[dict], decisions_path: str, port: int,
         def _save(self) -> None:
             try:
                 body = self._body()
+                if self.path == "/combine":
+                    site.combine(body["keep"], body["others"])
+                    return self._json(200, {})
                 site.save(body.get("decisions", {}), body.get("add", []))
             except (ValueError, KeyError, TypeError, AttributeError) as exc:
                 return self._json(400, {"error": str(exc)})
+            self._json(200, {})
+
+        def _merge(self) -> None:
+            """Join saints or separate them again: decided first, then done in the database.
+            If that fails, "Apply to the database" still does it."""
+            nonlocal items, by_key
+            if not applying.acquire(blocking=False):
+                return self._json(409, {"error": "still busy with the last one; try again in a moment"})
+            try:
+                body = self._body()
+                if self.path == "/join":
+                    done = merge(site.join(body["main"], body["others"]), [])
+                else:
+                    done = merge([], site.separate(body["main"], body["name"]))
+                items, by_key = done, {i["key"]: i for i in done}
+            except (ValueError, KeyError, TypeError) as exc:
+                return self._json(400, {"error": str(exc)})
+            except Exception as exc:  # noqa: BLE001 - tell the page, keep serving
+                log.exception("Changing the database failed")
+                return self._json(500, {"error": f"decided, but the database wasn't changed: {exc}"})
+            finally:
+                applying.release()
             self._json(200, {})
 
         def _apply(self) -> None:
@@ -212,8 +241,10 @@ def make_server(items: List[dict], decisions_path: str, port: int,
         def do_POST(self):
             if self._local() and self.path == "/apply" and apply:
                 return self._apply()
-            if self._local() and self.path == "/save" and site:
+            if self._local() and self.path in ("/save", "/combine") and site:
                 return self._save()
+            if self._local() and self.path in ("/join", "/separate") and site and merge:
+                return self._merge()
             if not self._local() or self.path != "/decide":
                 return self._reply(403, b"{}")
             entries = {}
@@ -263,8 +294,9 @@ async def load_items(db: Storage) -> List[dict]:
                        await db.export_icon_saints())
 
 
-def serve(items: List[dict], decisions_path: str, port: int, apply: Apply, site: audit.Site) -> None:
-    server = make_server(items, decisions_path, port, apply, site)
+def serve(items: List[dict], decisions_path: str, port: int, apply: Apply, site: audit.Site,
+          merge: Merge) -> None:
+    server = make_server(items, decisions_path, port, apply, site, merge)
     log.info("Open http://127.0.0.1:%d — decisions are saved to %s. Ctrl-C stops.",
              port, os.path.abspath(decisions_path))
     server.serve_forever()

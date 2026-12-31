@@ -95,6 +95,8 @@ Flat module layout; the crawl pipeline lives in `scraper.py`.
 - `audit.py` + `audit.html` — the site's front page. `audit.Model` derives every number, queue and
   page from one `dataset_build.build`, so it shows what a release would contain; `audit.Site.save`
   builds and checks the whole data set with the new decisions before writing them.
+  `Site.join`/`separate` decide a pair and hand `main` the names to merge or split in the
+  database right away, by the rules of `run_dedupe`; everything else only writes decisions.
   Signing off (`checked:`) stores `dataset.digest` of each fact seen: changing what `digest`
   covers, or `icon_facts`, un-checks everything a person checked. Page text goes in through
   `h()` as text, never as HTML. Self-check: `test_audit.py`.

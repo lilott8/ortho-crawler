@@ -540,7 +540,12 @@ list behind it. Everything can be searched, filtered and sorted.
   the saint returns to the list. Keys: A accepts, J and K move through a list.
 - **Icons** work the same way: approving one signs off its title, license, credit and image.
   Those approved before this existed still need it.
-- **Every edit is a line in `decisions.jsonl`**; the database isn't touched. A save that
+- **To merge**, tick facts under "Facts". "Same saint: join" makes the saints they belong to
+  one, with everything about them; only one of them may have a Wikidata id. "Separate" on the
+  saint's page undoes it. "Same fact: combine" keeps one of several facts of one saint that
+  say the same; it takes over the sources of the others, which are rejected.
+- **Every edit is a line in `decisions.jsonl`**; only joining and separating also change the
+  database, at once. A save that
   would break a release is refused. "History" shows every line, and which aren't committed.
   Commit `dataset/saint_ids.jsonl` with them.
 - The database is read when `curate` starts: restart it after an import.
@@ -568,6 +573,7 @@ decision per line, is read at the start of every run, and Git keeps its history:
 | `entry:<commemoration>` | `saints`: ids like `s000001`, may be empty; `occasion` | Data set only: whom a calendar entry is about, when it names several people or an event. |
 | `scope:<saint id>` | `scope`: `candidate` or `out_of_scope`, `note` | Data set only: keeps a saint out, whatever the calendars say. |
 | `fact:<id of the fact>` | `status`: `accepted`, `disputed` or `rejected`, `note` | Data set only: rules on one fact, such as `fact:name:s000001:Amos`. |
+| `fact:<id of the fact>` | `same_as`: the id of another fact of that saint | Data set only: the same fact in other words. The other one gets its evidence. |
 | `fact:<id of the fact>` | `record`: the whole fact, with its `evidence` | Data set only: adds a fact no source gives us. `test_dataset.jsonl` has examples of every kind. |
 | `name:<saint id>` | `name` | Data set only: the name to show. |
 | `place:<place id>` | `name`; `modern_country`, `wikidata` | A place that life events point to, such as `p000001`. |
