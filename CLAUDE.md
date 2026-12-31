@@ -12,23 +12,6 @@ redistribute content with proper attribution.
 
 It talks to the **MediaWiki API** (`api.php`), never scraped HTML.
 
-## Searching this repo (qmd)
-
-This repo is indexed in **qmd** as the `ortho_scraper` collection (path
-`/Users/jason/code/ortho_scraper`, pattern `**/*.{md,py,sql,txt,conf}` — all the
-Python, SQL, config, and docs). **Do not use `grep` or `find` (via Bash) to
-search this repo — use qmd instead.** `mcp__qmd__query`/`get`/`multi_get` are
-the required search/retrieval path:
-
-- Search: `mcp__qmd__query` with `collections: ["ortho_scraper"]`. Combine a
-  `lex` sub-query (exact symbols like `store_page`, `redistribution_level`) with
-  a `vec` sub-query (concepts like "how are deleted pages reconciled") for recall.
-- Retrieve: `mcp__qmd__get` for a single file (supports `path:line` offsets) and
-  `mcp__qmd__multi_get` for a glob (e.g. `storage*.py`).
-- Check freshness with `mcp__qmd__status`; the index is rebuilt out-of-band, so
-  after editing a file, read it directly to confirm current contents rather than
-  trusting a possibly-stale snippet.
-
 ## Running it
 
 ```sh
