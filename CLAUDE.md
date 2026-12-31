@@ -67,9 +67,11 @@ Flat module layout; the crawl pipeline lives in `scraper.py`.
 - `config.py` — loads the HOCON `.conf` into typed dataclasses. Hand-rolled
   `parse_duration` / `parse_size` (pyhocon parses `7 days` into a `timedelta`
   natively but not sizes; both helpers accept either form).
-- `mediawiki.py` — async API client + `PageContent` / `MediaFile` dataclasses
-  and `classify_media`. All requests go through `_get` (rate-limited, retried,
-  JSON). Handles **continuation** for list queries.
+- `mediawiki.py` — how we talk to MediaWiki: `api_get` (one answer) and `api_pages`
+  (continuation), for OrthodoxWiki, Wikipedia, Wikidata and Commons alike. An error that
+  comes with status 200 raises `ApiError`, an `HttpError`. Never call `get_json` on an
+  `api.php` directly. `MediaWikiClient` is the OrthodoxWiki crawl on top, with the
+  `PageContent` / `MediaFile` dataclasses and `classify_media`.
 - `ratelimit.py` — token bucket (sustained rate + burst) and a concurrency
   semaphore, combined in `RateLimiter` (an async context manager).
 - `licenses.py` — maps OrthodoxWiki license templates to normalized license info.
@@ -80,7 +82,8 @@ Flat module layout; the crawl pipeline lives in `scraper.py`.
   (`.transient` = worth another run). No other module imports aiohttp
   (`test_http_client.py` enforces it).
 - `storage.py` — `Storage`: every query, written once in Postgres SQL (`$1`), plus
-  `create_storage()` and `parse_ts`. `db_driver.py` is the seam;
+  `create_storage()` and `parse_ts`. Saint rows come out with `alt_names` and `feast_day` as
+  lists; nobody else decodes them. `db_driver.py` is the seam;
   `storage_postgres.py` (asyncpg) and `storage_sqlite.py` (aiosqlite) are drivers.
 - `content_store.py` — `ContentStore`: files named by the sha1 of their actual bytes,
   written atomically, with a refreshed `.json` sidecar. Used by wiki media and icons.
@@ -90,13 +93,13 @@ Flat module layout; the crawl pipeline lives in `scraper.py`.
   127.0.0.1 for approving saints and icons, saving to the committed `decisions.jsonl`.
   Ids (`saint:<QID>`, `icon:<sha1 of uri>`) are saved in people's apps; never change them.
   It also decides pairs of names (`pair:<hash>`, status `same`/`different`); its Apply
-  button runs `main.run_dedupe`, which obeys them. This is the
+  button runs `dedupe.apply`, which obeys them. This is the
   one site for every review task: add to it rather than starting another service.
 - `audit.py` + `audit.html` — the site's front page. `audit.Model` derives every number, queue and
   page from one `dataset_build.build`, so it shows what a release would contain; `audit.Site.save`
   builds and checks the whole data set with the new decisions before writing them.
   `Site.join`/`separate` decide a pair and hand `main` the names to merge or split in the
-  database right away, by the rules of `run_dedupe`; everything else only writes decisions.
+  database right away, by the rules of `dedupe.apply`; everything else only writes decisions.
   Signing off (`checked:`) stores `dataset.digest` of each fact seen: changing what `digest`
   covers, or `icon_facts`, un-checks everything a person checked. Page text goes in through
   `h()` as text, never as HTML. Self-check: `test_audit.py`.
@@ -138,10 +141,14 @@ per-field reducer materializes the winners into `saints.*`. Modules:
   two *different* saint ids — a bare Wikidata alias shared across saints (e.g.
   "John") must never silently misattach a bio; a missed match is safe, a wrong
   one isn't.
-- `main.run_saints` — Wikipedia spine → `SaintLedger.apply_corrections` →
+- `saint_intake.py` — `run_saints`, `run_enrich`, `run_calendar`, each `(config, db, http)`;
+  `main` only opens the HTTP connection. Rule: a failed request may leave something out but
+  never takes away what an earlier run found, so an answer with a gap goes in as
+  `Claim(..., complete=False)`. Self-check: `test_saint_claims.py`.
+- `saint_intake.run_saints` — Wikipedia spine → `SaintLedger.apply_corrections` →
   `_enrich_from_orthodoxwiki` (reuses crawled `pages`, matches by override→name→
   QID). Logged per saint (`[saints N] …`) with phase + end-of-run summaries
-  (`SaintRunStats`). `run_review` prints lines for `decisions.jsonl` for the
+  (`SaintRunStats`). `main.run_review` prints lines for `decisions.jsonl` for the
   needs-review pile; `run_stats` prints `coverage()`.
 - `saint_story.py` — whole article → the saint's life (`tell`), used for both sources.
   `is_story` decides whether OrthodoxWiki outranks Wikipedia. `saint_rule` must keep
@@ -154,13 +161,16 @@ per-field reducer materializes the winners into `saints.*`. Modules:
   `MULTI_VALUED_FIELDS` union→JSON array, scalars take-top by weight, ties by ledger
   order. `CURATED_WEIGHT`: corrections always win.
   `feast_day` holds the date of a feast kept on the Gregorian calendar, as orthocal gives it.
-  Julian observance = +13 days, added when shown, never stored. `julian_copies` leaves out
+  Julian observance = +13 days, added when shown, never stored. The rules are in
+  `feast_days.py`: `julian_copies` leaves out
   Wikidata's +13 dates when the same saint has the Gregorian one too. Say Julian and
   Gregorian, not "old" and "new" calendar; Revised Julian counts as Gregorian. Unproven ones are listed by `review`.
   `merge` points the duplicate's `merged_into` at the main saint, whose columns are then
   built from the claims of all its names; `split` undoes it. The row must stay: imports
   find it by name and would otherwise create the duplicate again.
-- `dedupe.py` — decides which names are one person (`plan`), from first name, epithet,
+- `dedupe.py` — joins and splits names: `apply(db, http, decisions)` carries out people's
+  pairs, then its own `plan`; `preview` only looks (`--dry-run`, `review`, `curate`).
+  `plan` decides which names are one person, from first name, epithet,
   feast day, death year and where Wikipedia redirects the name. Runs after `saints` and
   `calendar`. Never joins two QIDs. A wrong join is worse than a missed one: new rules
   need a case for each side in `test_dedupe.py`, and a read through
@@ -174,13 +184,15 @@ per-field reducer materializes the winners into `saints.*`. Modules:
 - `icon_pipeline.py` — three separate decisions per icon: license (override/gate,
   **every** run), image (only if approved and new, missing, due or forced; a failed
   refresh keeps the old one), saint link (to an **already-seeded** QID only, never
-  create; unlinked ones retried) → `store_icon` → `new_icon_added` event.
-- `notifications.py` — daily job; recurring events match `MM-DD`, one-offs today;
-  once-per-day-per-user dedup. Reads `saints.feast_day` (a JSON array) via
+  create; unlinked ones retried) → `store_icon` → `notifications.icon_added`, also for a late link.
+- `notifications.py` — daily job; recurring events match `MM-DD`, once per day per user.
+  New icons: one event per *icon*, sent for `ICON_NEWS_DAYS` to whoever followed one of its
+  saints by then, one message per user per pass, never twice. Self-check:
+  `test_notifications.py`. Reads `saints.feast_day` (a JSON array) via
   `sync_recurring_events`.
 
 **The calendar is a third saint source, and the odd one out** (`orthocal.py` +
-`main.run_calendar`, `docs/orthocal-calendar-prd.md`). orthocal.info's per-day
+`saint_intake.run_calendar`, `docs/orthocal-calendar-prd.md`). orthocal.info's per-day
 `saints[]` is the fixed Menaion — cyclical, so one **leap** year (Feb 29 has a
 commemoration) is the whole calendar. The greatest saints (Nicholas, George) are only in
 `feasts[]`, mixed with days that move with Pascha: the ones on the same date in the next
@@ -193,7 +205,7 @@ verbatim string is `canonical_name` and `qid` stays NULL. It writes exactly two
 claims, `feast_day` + a cleaned `alt_names` — both FACT_FIELDS, **never prose**
 (the API's `stories` is never fetched). ~1600 of its ~1625 commemorations are
 saints the Wikipedia spine doesn't have; `dedupe` joins the rest to the saint they
-name. `_feast_divergences` flags saints whose orthocal and Wikidata
+name. `feast_days.feast_divergences` flags saints whose orthocal and Wikidata
 dates share nothing (a union field can't self-correct).
 
 **Decisions** (`decisions.jsonl`, `curation.py`): everything a person decided, one line
@@ -209,7 +221,7 @@ Invariants here: **only `crawl_status='approved'` is servable** (icons); the gat
 fails closed; **the saint export threshold is `qid IS NOT NULL OR feast_day IS
 NOT NULL`** — deliberately not `qid` alone, or the ~1600 QID-less calendar saints
 would drop out of the servable set (the app is stricter: `curate` offers only saints
-with a QID and a bio); **different saint fields
+that pass `curation.can_ship`: a QID and a credited bio); **different saint fields
 carry different licensing contracts** —
 prose (`bio`) is withheld while its `*_license` IS NULL, while facts (`feast_day`,
 `alt_names`, CC0 `description`) are core data served without a license; corrections
@@ -264,7 +276,7 @@ SQLite rebuilds the derived ledger). Keep both backends in lockstep.
   - **MediaWiki "soft" errors**: `action=parse`/`action=query` on a missing page
     returns **HTTP 200 with an `error` object**, not a 4xx. Check for `"error"`
     in the JSON and treat it like a 404 (warn + skip), since `raise_for_status()`
-    won't catch it.
+    won't catch it. `mediawiki.api_get` does this check: catch `HttpError`.
 - **`last_seen` vs `last_crawled` are distinct** — one tracks "still in a
   category," the other "content last fetched." Keep them separate.
 - **Recrawl is change-detected via `revid`**, not time. `store_page` must keep

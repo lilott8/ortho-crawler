@@ -12,7 +12,7 @@ import aiohttp
 from aiohttp import web
 
 from http_client import Http, HttpError
-from mediawiki import MediaWikiClient
+from mediawiki import MediaWikiClient, api_pages
 from ratelimit import RateLimiter
 
 
@@ -110,17 +110,22 @@ async def test_conditional_bytes():
 
 async def test_mediawiki_error_bodies():
     """MediaWiki reports failures as 200: a passing one is retried, a real one isn't."""
-    busy = '{"error": {"code": "internal_api_error_DBQueryError"}}'
-    async with serving((200, busy), (200, "{}")) as (http, url, requests, _):
-        assert await MediaWikiClient(http, url).check_existing([1]) == set()
-        assert len(requests) == 2
+    for code in ("internal_api_error_DBQueryError", "cirrussearch-too-busy-error"):
+        busy = '{"error": {"code": "%s"}}' % code
+        async with serving((200, busy), (200, "{}")) as (http, url, requests, _):
+            assert await MediaWikiClient(http, url).check_existing([1]) == set()
+            assert len(requests) == 2
     async with serving((200, '{"error": {"code": "badtitle"}}')) as (http, url, requests, _):
-        try:
-            await MediaWikiClient(http, url).check_existing([1])
-        except RuntimeError as exc:
-            assert "badtitle" in str(exc) and len(requests) == 1
-        else:
-            raise AssertionError("an API error must surface")
+        exc = await failure(MediaWikiClient(http, url).check_existing([1]))
+        assert "badtitle" in str(exc) and not exc.transient and len(requests) == 1
+
+
+async def test_mediawiki_continuation():
+    first = '{"continue": {"cmcontinue": "x", "continue": "-||"}, "n": 1}'
+    async with serving((200, first), (200, '{"n": 2}')) as (http, url, requests, _):
+        assert [d["n"] async for d in api_pages(http, url, {"list": "categorymembers"})] == [1, 2]
+        assert "cmcontinue" not in requests[0].query and requests[1].query["cmcontinue"] == "x"
+        assert requests[1].query["list"] == "categorymembers"
 
 
 def test_no_http_outside_the_module():

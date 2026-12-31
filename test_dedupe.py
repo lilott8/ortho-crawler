@@ -5,25 +5,23 @@ Offline. Run: ./.venv/bin/python test_dedupe.py
 from __future__ import annotations
 
 import asyncio
-import json
 import os
 import tempfile
-from types import SimpleNamespace
 
 import curation
-import dedupe
-import main
-from config import Corrections, DatabaseConfig, SaintsConfig
-from dedupe import is_group, _years, build_saints, fetch_articles, fold, plan
-from http_client import HttpConfig, HttpError
+from config import DatabaseConfig
+from dedupe import (apply, build_saints, fetch_articles, fold, is_group, plan, preview,
+                    _years)
+from http_client import HttpError
+from saint_ledger import Claim, SaintLedger
 from storage import create_storage
 
 
 def run(*rows, articles=None, different=()):
     """rows: (name, days, qid, about). Returns ({name: main}, unsure pairs)."""
-    saints = [dict(id=i, canonical_name=r[0], feast_day=json.dumps(r[1]) if r[1] else None,
+    saints = [dict(id=i, canonical_name=r[0], feast_day=r[1],
                    qid=r[2] if len(r) > 2 else None, bio_text=r[3] if len(r) > 3 else None,
-                   alt_names=json.dumps(r[4]) if len(r) > 4 else None,
+                   alt_names=r[4] if len(r) > 4 else [],
                    description=None, merged_into=None) for i, r in enumerate(rows, 1)]
     got = plan(build_saints(saints, articles or {}, different))
     return dict(got.merges), got.unsure
@@ -57,9 +55,12 @@ def test_same_day():
     assert together(("Amos (prophet)", ["06-15"], "Q1"), ("Prophet Amos", ["06-15"]))
     assert together(("Polycarp", ["02-23"], "Q1", "Polycarp was bishop of Smyrna."),
                     ("Hieromartyr Polycarp, Bishop of Smyrna", ["02-23"]))
-    # Old-calendar date on one side: 11 February is 24 February.
-    assert together(("Saint Blaise", ["02-24"], "Q1", "Blaise of Sebaste was a physician."),
-                    ("Hieromartyr Blaise of Sebaste", ["02-11"]))
+    # The Julian observance on one side: 11 February is 24 February, give or take a day.
+    for day, fits in (("02-22", False), ("02-23", True), ("02-24", True), ("02-25", True),
+                      ("02-26", False)):
+        assert fits == together(
+            ("Saint Blaise", [day], "Q1", "Blaise of Sebaste was a physician."),
+            ("Hieromartyr Blaise of Sebaste", ["02-11"])), day
     assert together(("Our Holy Father Nikephoros the Lamp (1300)", ["05-04"]),
                     ("Nicephorus the Lamp", ["05-04"]))
     assert together(("Seven Sleepers of Ephesus", ["08-04"], "Q1"),
@@ -170,65 +171,106 @@ def test_reading_names():
     assert _years("Saint Porphyrios (1991) (Nov. 19 OC)") == (1991, 1991)
 
 
-def test_command_joins_splits_and_obeys_corrections():
-    async def go():
-        db = await create_storage(DatabaseConfig(
-            backend="sqlite", path=os.path.join(tempfile.mkdtemp(), "t.db")))
+class Wikipedia:
+    """Knows no article; ``down`` fails every request."""
+    down = False
+
+    async def get_json(self, url, params, **_):
+        if self.down:
+            raise HttpError("down")
+        return {"query": {}}
+
+
+def decided(same=(), different=()):
+    return {curation.pair_key(*pair): {"status": status, "pair": list(pair)}
+            for status, pairs in ((curation.SAME, same), (curation.DIFFERENT, different))
+            for pair in pairs}
+
+
+async def with_db(test):
+    with tempfile.TemporaryDirectory() as d:
+        db = await create_storage(DatabaseConfig(backend="sqlite", path=os.path.join(d, "t.db")))
         try:
             await db.apply_schema()
-            await db.upsert_saint_by_qid("Q1", "Jason of Thessalonica")
-            for name in ("Jason of Thessolonica", "Somebody Else"):
-                await db.upsert_saint(name)
-
-            path = os.path.join(tempfile.mkdtemp(), "d.jsonl")
-
-            async def visible(dry_run=False, same=(), different=()):
-                if os.path.exists(path):
-                    os.remove(path)
-                curation.append(path, {
-                    curation.pair_key(*pair): {"status": status, "pair": list(pair)}
-                    for status, pairs in ((curation.SAME, same), (curation.DIFFERENT, different))
-                    for pair in pairs})
-                cfg = SimpleNamespace(
-                    scraper=SimpleNamespace(user_agent="t", http=HttpConfig()),
-                    saints=SaintsConfig(curation_path=path), corrections=Corrections())
-                await main.run_dedupe(cfg, db, dry_run=dry_run)
-                return {s["canonical_name"] for s in await db.all_saint_names()}
-
-            everyone = {"Jason of Thessalonica", "Jason of Thessolonica", "Somebody Else"}
-            joined = everyone - {"Jason of Thessolonica"}
-            assert await visible(dry_run=True) == everyone, "a dry run changes nothing"
-            assert await visible() == joined
-            assert await visible() == joined, "running again is safe"
-            assert await visible(different=[("Q1", "Jason of Thessolonica")]) == everyone
-            assert await visible(same=[("Somebody Else", "Q1"), ("No One", "Q1")]) == {
-                "Jason of Thessalonica"}
-            # The pair works in both directions.
-            assert await visible(different=[("Jason of Thessolonica", "Q1"),
-                                            ("Q1", "Somebody Else")]) == everyone
-            assert await visible(same=[("Jason of Thessolonica", "Q1")]) == joined
-            assert await visible(same=[("Somebody Else", "Q1")]) == {"Jason of Thessalonica"}
-            # Wikidata turns out to know the merged one separately.
-            await db.upsert_saint_by_qid("Q2", "Somebody Else")
-            assert await visible() == joined
+            await test(db)
         finally:
             await db.close()
 
-    async def no_wikipedia(names, http, db):
-        return {}
-    real, dedupe.fetch_articles = dedupe.fetch_articles, no_wikipedia
-    try:
-        asyncio.run(go())
-    finally:
-        dedupe.fetch_articles = real
+
+async def check_apply(db):
+    await db.upsert_saint_by_qid("Q1", "Jason of Thessalonica")
+    for name in ("Jason of Thessolonica", "Somebody Else"):
+        await db.upsert_saint(name)
+    http = Wikipedia()
+
+    async def visible(**pairs):
+        expected = await preview(db, http, decided(**pairs))
+        rows = await db.all_saint_names(include_merged=True)
+        assert await preview(db, http, decided(**pairs)) == expected
+        assert await db.all_saint_names(include_merged=True) == rows, "looking changes nothing"
+        done = await apply(db, http, decided(**pairs))
+        assert done[:3] == expected[:3], "a preview says what will happen"
+        again = await apply(db, http, decided(**pairs))
+        assert (again.split, again.join, again.plan.merges) == ([], [], []), "running again is safe"
+        return {s["canonical_name"] for s in await db.all_saint_names()}
+
+    everyone = {"Jason of Thessalonica", "Jason of Thessolonica", "Somebody Else"}
+    joined = everyone - {"Jason of Thessolonica"}
+    assert await visible() == joined
+    assert await visible(different=[("Q1", "Jason of Thessolonica")]) == everyone
+    assert await visible(same=[("Somebody Else", "Q1"), ("No One", "Q1")]) == {
+        "Jason of Thessalonica"}
+    # The pair works in both directions.
+    assert await visible(different=[("Jason of Thessolonica", "Q1"),
+                                    ("Q1", "Somebody Else")]) == everyone
+    http.down = True
+    assert await visible(same=[("Jason of Thessolonica", "Q1")]) == joined, "needs no Wikipedia"
+    http.down = False
+    assert await visible(same=[("Somebody Else", "Q1")]) == {"Jason of Thessalonica"}
+    # Wikidata turns out to know the merged one separately.
+    await db.upsert_saint_by_qid("Q2", "Somebody Else")
+    assert await visible() == joined
+    assert await visible(same=[("Q1", "Q2")]) == joined, "two Wikidata ids are two saints"
+
+
+async def check_preview_counts_a_join_once(db):
+    """A pair somebody decided on that the rules would join as well."""
+    for name in ("Jason of Thessalonica", "Jason of Thessolonica"):
+        await db.upsert_saint(name)
+    got = await preview(db, Wikipedia(), decided(
+        same=[("Jason of Thessalonica", "Jason of Thessolonica")]))
+    assert len(got.join) == 1 and got.plan.merges == [], got
+
+
+async def check_preview_sees_the_days_of_a_split(db):
+    """Split off, a name has its own feast day again, which can fit somebody else."""
+    source = (await db.upsert_source("orthocal_slavic", "MIT", None, False)).source_id
+    ledger = SaintLedger(db)
+    main = await db.upsert_saint_by_qid("Q1", "Peter of Damascus")
+    await db.upsert_saint_by_qid("Q2", "Mary of Egypt")
+    name = await db.upsert_saint("Ven. Mary of Egypt")
+    await ledger.contribute(name, source, 150, feast_day=Claim(["04-01"]))
+    await ledger.merge("Ven. Mary of Egypt", main)
+    pairs = decided(different=[("Q1", "Ven. Mary of Egypt")])
+    expected = await preview(db, Wikipedia(), pairs)
+    assert expected.split == ["Ven. Mary of Egypt"]
+    assert (await apply(db, Wikipedia(), pairs))[:3] == expected[:3]
+
+
+def test_apply_and_preview():
+    for check in (check_apply, check_preview_counts_a_join_once,
+                  check_preview_sees_the_days_of_a_split):
+        asyncio.run(with_db(check))
 
 
 def test_wikipedia_lookup():
     class Http:
-        async def get_json(self, url, params):
+        async def get_json(self, url, params, **_):
             assert "Jonah" not in params["titles"].split("|"), "one word is anybody"
             if "Fails" in params["titles"]:
                 raise HttpError("down")
+            if "Busy" in params["titles"]:
+                return {"error": {"code": "internal_api_error_DBQueryError"}}
             return {"query": {
                 "normalized": [{"from": "Basil the great", "to": "Basil the Great"}],
                 "redirects": [{"from": "Basil the Great", "to": "Basil of Caesarea"}],
@@ -248,7 +290,8 @@ def test_wikipedia_lookup():
     assert found == {"St Basil the great (379)": ("Basil the great", "Basil of Caesarea")}, found
     assert db.saved["St Peter"] is None and "Basil the great" in db.saved
     assert asyncio.run(fetch_articles(["Fails Often"], Http(), db)) == {}
-    assert "Fails Often" not in db.saved, "a failure is asked again next time"
+    assert asyncio.run(fetch_articles(["Busy Now"], Http(), db)) == {}
+    assert not {"Fails Often", "Busy Now"} & set(db.saved), "a failure is asked again next time"
     # Http is None: everything must come from what was saved.
     assert asyncio.run(fetch_articles(["St Basil the great (379)", "St Peter"], None, db)) == found
 

@@ -35,6 +35,11 @@ def icon_key(uri: str) -> str:
     return "icon:" + hashlib.sha1(uri.encode("utf-8")).hexdigest()[:12]
 
 
+def can_ship(saint: dict) -> bool:
+    """Whether the app can show this ``Storage.export_saints`` row, once approved."""
+    return bool(saint["qid"] and saint["bio_text"] and saint["bio_attribution"])
+
+
 def pair_key(a: str, b: str) -> str:
     """For two saints, each given by QID, or by name if it has none."""
     return "pair:" + hashlib.sha1("\n".join(sorted((a, b))).encode("utf-8")).hexdigest()[:12]

@@ -12,16 +12,15 @@ from __future__ import annotations
 import logging
 import re
 from dataclasses import dataclass, field
+from datetime import date
 from typing import AsyncIterator, List, Optional, Tuple
 
 from config import SaintsConfig
 from http_client import Http, HttpError
+from mediawiki import WIKIDATA_API_URL, WIKIPEDIA_API_URL, ApiError, api_get
 from saint_story import intro, tell
 
 log = logging.getLogger("ortho_scraper.saint_sources")
-
-WIKIPEDIA_API_URL = "https://en.wikipedia.org/w/api.php"
-WIKIDATA_API_URL = "https://www.wikidata.org/w/api.php"
 
 # enwiki prose is CC BY-SA 4.0 (+ GFDL) at the source level — a blanket fact, not
 # a per-record signal. The claim carries it so the reducer can clear it.
@@ -33,14 +32,15 @@ async def resolve_qid(label: str, http) -> Optional[str]:
 
     ``http`` is any object exposing ``async get_json(url, params) -> dict`` (e.g.
     ``http_client.Http``), so this is shared by the icon pipeline. Returns
-    None when there's no confident hit — the caller treats that as needs-review.
+    None when there's no confident hit — the caller treats that as needs-review. A
+    failed lookup raises, so it can't pass for "no such saint".
     """
     label = (label or "").strip()
     if not label:
         return None
-    data = await http.get_json(WIKIDATA_API_URL, {
+    data = await api_get(http, WIKIDATA_API_URL, {
         "action": "wbsearchentities", "search": label, "language": "en",
-        "format": "json", "limit": 1, "type": "item"})
+        "limit": 1, "type": "item"})
     hits = data.get("search") or []
     return hits[0].get("id") if hits else None
 
@@ -62,22 +62,16 @@ def _parse_month_day(label: str):
     month = next((num for name, num in _MONTHS.items() if name in low), None)
     daym = re.search(r"\b(\d{1,2})\b", label)
     if month and daym:
-        day = int(daym.group(1))
-        if 1 <= day <= 31:
-            return f"{month:02d}-{day:02d}"
+        try:
+            return date(2024, month, int(daym.group(1))).strftime("%m-%d")   # a leap year
+        except ValueError:
+            pass
     return None
 
 
 async def _wbget(qid: str, props: str, http: Http):
-    try:
-        data = await http.get_json(WIKIDATA_API_URL, {
-            "action": "wbgetentities", "ids": qid, "props": props,
-            "languages": "en", "format": "json"})
-    except HttpError as exc:
-        log.debug("[saints] wbgetentities(%s, %s) failed: %s", qid, props, exc)
-        return None
-    if "error" in data:
-        return None
+    data = await api_get(http, WIKIDATA_API_URL, {
+        "action": "wbgetentities", "ids": qid, "props": props, "languages": "en"})
     return (data.get("entities") or {}).get(qid)
 
 
@@ -106,7 +100,11 @@ async def fetch_wikidata_facts(qid: str, http: Http) -> Optional[WikidataFacts]:
     uncopyrightable. Returns None on any failure, which must not be mistaken for
     an entity that has no facts.
     """
-    ent = await _wbget(qid, "aliases|claims|descriptions", http)
+    try:
+        ent = await _wbget(qid, "aliases|claims|descriptions", http)
+    except HttpError as exc:
+        log.debug("[saints] no facts for %s: %s", qid, exc)
+        return None
     if ent is None:
         return None
     aliases, seen = [], set()
@@ -123,10 +121,15 @@ async def fetch_wikidata_facts(qid: str, http: Http) -> Optional[WikidataFacts]:
 
 async def resolve_feast_md(day_qid: str, http: Http, cache: dict):
     """Resolve a calendar-day item QID to MM-DD, memoized per run (many saints
-    share the same feast day)."""
+    share the same feast day). None if it isn't a day; a failed lookup raises."""
     if day_qid in cache:
         return cache[day_qid]
-    ent = await _wbget(day_qid, "labels", http)
+    try:
+        ent = await _wbget(day_qid, "labels", http)
+    except ApiError as exc:
+        if exc.code != "no-such-entity":
+            raise
+        ent = None              # deleted: an answer, not an outage
     label = ((ent or {}).get("labels", {}).get("en", {}) or {}).get("value")
     md = _parse_month_day(label)
     cache[day_qid] = md
@@ -143,6 +146,7 @@ class SaintRecord:
     attribution: str = ""
     alt_names: List[str] = field(default_factory=list)   # Wikidata aliases (multi-valued)
     feast_days: List[str] = field(default_factory=list)  # MM-DD list, from Wikidata P841 (facts)
+    feasts_complete: bool = True                         # False: a day couldn't be looked up
     description: Optional[str] = None                     # CC0 Wikidata one-liner (core data)
     qid_from_correction: bool = False                    # QID came from a saint_qid override
     intro: str = ""                                       # the opening, for saint_rule
@@ -163,21 +167,14 @@ async def fetch_saint_names(cfg: SaintsConfig, http: Http) -> AsyncIterator[Tupl
     seen: set = set()      # shared: the lists overlap
     for page_title in cfg.wikipedia_articles:
         try:
-            data = await http.get_json(WIKIPEDIA_API_URL, {
+            data = await api_get(http, WIKIPEDIA_API_URL, {
                 "action": "parse",
                 "page": page_title,
                 "prop": "wikitext",
-                "format": "json",
-                "formatversion": "2",
             })
         except HttpError as exc:
             # One bad/missing article shouldn't sink the others.
             log.warning("[saints] skipping %r: %s", page_title, exc)
-            continue
-        # A missing page returns 200 with an "error" object, not a 4xx.
-        if "error" in data:
-            log.warning("[saints] skipping %r: %s", page_title,
-                        data["error"].get("info", "no such page"))
             continue
         wikitext = data.get("parse", {}).get("wikitext", "")
         for target, display in _WIKILINK_RE.findall(wikitext):
@@ -205,22 +202,16 @@ async def fetch_saint_records(cfg: SaintsConfig, http: Http,
     feast_cache: dict = {}    # day-item QID -> MM-DD, shared across the roster
     async for target, _display in fetch_saint_names(cfg, http):
         try:
-            data = await http.get_json(WIKIPEDIA_API_URL, {
+            data = await api_get(http, WIKIPEDIA_API_URL, {
                 "action": "query",
                 "prop": "extracts|pageprops",
                 "titles": target,
                 "explaintext": "1",
                 "ppprop": "wikibase_item",
                 "redirects": "1",
-                "format": "json",
-                "formatversion": "2",
             })
         except HttpError as exc:
             log.warning("[saints] skipping %r: %s", target, exc)
-            continue
-        if "error" in data:  # missing page returns 200 + error object, not a 4xx
-            log.warning("[saints] skipping %r: %s", target,
-                        data["error"].get("info", "query error"))
             continue
         pages = data.get("query", {}).get("pages", [])
         if not pages:
@@ -242,9 +233,14 @@ async def fetch_saint_records(cfg: SaintsConfig, http: Http,
             else:
                 log.debug("[saints] %r has no Wikidata QID -> needs-review.", title)
         facts = await fetch_wikidata_facts(qid, http) if qid else None
-        feast_days = []
+        feast_days, feasts_complete = [], True
         for fq in facts.feast_qids if facts else []:
-            md = await resolve_feast_md(fq, http, feast_cache)
+            try:
+                md = await resolve_feast_md(fq, http, feast_cache)
+            except HttpError as exc:
+                log.warning("[saints] %r: a feast day couldn't be looked up: %s", title, exc)
+                feasts_complete = False
+                continue
             if md and md not in feast_days:
                 feast_days.append(md)
         yield SaintRecord(
@@ -255,6 +251,7 @@ async def fetch_saint_records(cfg: SaintsConfig, http: Http,
             attribution=_wikipedia_attribution(title),
             alt_names=facts.aliases if facts else [],
             feast_days=feast_days,
+            feasts_complete=feasts_complete,
             description=facts.description if facts else None,
             facts=facts,
             qid_from_correction=from_correction,
@@ -297,15 +294,10 @@ def build_name_index(saints) -> dict:
     whichever saint was seen first — a silent misattribution (one saint's bio
     attached under another's name) is worse than a missed match; QID resolution
     is the recovery path for the pages this costs."""
-    import json
     own: dict = {}
     aliases: dict = {}
     for s in saints:
-        try:
-            alt_names = list(json.loads(s.get("alt_names") or "[]"))
-        except (ValueError, TypeError):
-            alt_names = []
-        for names, table in (([s.get("canonical_name")], own), (alt_names, aliases)):
+        for names, table in (([s.get("canonical_name")], own), (s["alt_names"], aliases)):
             for key in filter(None, map(normalize_name, names)):
                 table.setdefault(key, set()).add(s["id"])
     index = {}

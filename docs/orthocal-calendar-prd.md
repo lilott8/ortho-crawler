@@ -29,7 +29,7 @@ settled. The measurements drive most of the decisions.
 |---|---|
 | Is a year's worth cyclical? | **For `saints[]`, yes.** 908 distinct strings in 2024; diffing 2024 vs 2025, only **2** moved — `Presanctified Liturgy` and `Beginning of the Pentecostarion`, both liturgical rubrics, not saints. |
 | Are `feasts[]` / `titles[]` cyclical? | **No.** `feasts[]` moved 50/146, `titles[]` moved 319/319 — these are Paschal-cycle. **Not ingested.** A single year is the wrong shape for them. |
-| Julian vs Gregorian | `/api/julian/2024/5/2/` ≈ `/api/gregorian/2024/4/19/` — the same Menaion commemorations shifted 13 days onto civil dates. **No new MM-DD information.** Old Calendar rendering is a client-side offset. Gregorian only. |
+| Julian vs Gregorian | `/api/julian/2024/5/2/` ≈ `/api/gregorian/2024/4/19/` — the same Menaion commemorations shifted 13 days onto civil dates. **No new MM-DD information.** Showing Julian dates is a client-side offset. Gregorian only. |
 | Tradition axis | `slavic` = 908 strings (identical to the no-tradition default), `greek` = 1622. Greek is **not** a strict superset: 9 slavic-only strings across 5 days, including **Greatmartyr Catherine of Alexandria** and **Elizabeth Romanov**. Union = **1631**. |
 | Payload shape | `/api/{cal}/{year}/{month}/` returns the whole month (~77 KB), omits `stories`. **12 requests per tradition per year**, not 366. |
 | Leap day | Feb 29 carries a real commemoration (`Ven. John Cassian`). The scraped year **must be a leap year**. |

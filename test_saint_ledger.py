@@ -8,11 +8,12 @@ import asyncio
 import json
 import os
 import tempfile
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 
 from config import Corrections, DatabaseConfig
 from notifications import run_daily_notifications
-from saint_ledger import Claim, SaintLedger, julian_copies
+from feast_days import days_relation, julian_copies, to_julian
+from saint_ledger import Claim, SaintLedger
 from storage import create_storage
 
 
@@ -123,6 +124,19 @@ async def test_notified_once_per_utc_day():
     await db.close()
 
 
+async def test_rows_hold_lists():
+    db = await fresh()
+    saint = await db.upsert_saint("Mary of Egypt")
+    for raw, days in (('["04-01"]', ["04-01"]), (None, []), ("", []), ("null", []),
+                      ("04-01", []), ('"04-01"', [])):
+        await db.driver.execute("UPDATE saints SET feast_day = $1 WHERE id = $2", raw, saint)
+        assert (await db.all_saint_names())[0]["feast_day"] == days, raw
+        if raw is not None:
+            assert (await db.export_saints())[0]["feast_day"] == days, raw
+    assert (await db.all_saint_names())[0]["alt_names"] == []
+    await db.close()
+
+
 async def test_merge_after_a_notification_was_sent():
     db = await fresh()
     cal = await source(db, "orthocal_slavic")
@@ -155,7 +169,7 @@ async def test_merged_names_share_one_saint_and_can_be_split():
     exported = await db.export_saints()
     assert [s["id"] for s in exported] == [main]
     assert exported[0]["bio_attribution"] == "credit", "credit follows the text"
-    assert json.loads(exported[0]["alt_names"]) == ["Ven. Mary", "St Mary"]
+    assert exported[0]["alt_names"] == ["Ven. Mary", "St Mary"]
     assert (await db.coverage())["saints_total"] == 1
     assert {(c["saint_id"], c["claimed_as"]) for c in await db.feast_day_claims()} == {
         (main, "Mary of Egypt"), (main, "Ven. Mary"), (main, "St Mary")}
@@ -164,6 +178,16 @@ async def test_merged_names_share_one_saint_and_can_be_split():
     assert await ledger.split("St Mary") is True and await ledger.split("St Mary") is False
     assert await feast(db, main) == ["04-01", "04-03"] and await feast(db, two) == ["04-21"]
     await db.close()
+
+
+async def test_days_relation():
+    assert [days_relation("05-20", f"05-{d:02}") for d in (20, 19, 18, 9, 8, 7, 6, 5)] == [
+        3, 1, 0, 0, 2, 2, 2, 0]
+    assert days_relation("12-25", "01-07") == 2 and days_relation("12-31", "01-01") == 1
+    every = [(date(2024, 1, 1) + timedelta(days=n)).strftime("%m-%d") for n in range(366)]
+    assert all(days_relation(d, j) == 2 for d in every for j in to_julian(d))
+    # Close enough to count as evidence, but not proof that one is the other's copy.
+    assert days_relation("04-28", "05-12") == 2 and "04-28" not in to_julian("05-12")
 
 
 async def test_julian_copies():
@@ -200,7 +224,8 @@ async def test_one_date_per_feast():
 
 
 async def test_review_of_feasts():
-    from main import _feast_divergences, _suspect_feasts
+    from main import _suspect_feasts
+    from feast_days import feast_divergences
     def claim(saint_id, name, src, value):
         return {"saint_id": saint_id, "canonical_name": name, "claimed_as": name,
                 "source": src, "value": value}
@@ -217,7 +242,7 @@ async def test_review_of_feasts():
     assert _suspect_feasts(claims, qids) == [
         ("Jason of Thessalonica", "Q1", "05-11", "04-28",
          "Apostles Jason and Sosipater of the Seventy")]
-    assert [d[0] for d in _feast_divergences(claims, qids)] == ["Agatha"], "Xenia's is settled"
+    assert [d[0] for d in feast_divergences(claims, qids)] == ["Agatha"], "Xenia's is settled"
     confirmed = claims + [claim(1, "Jason of Thessalonica", "curated", "05-11")]
     assert _suspect_feasts(confirmed, qids) == [], "a person has confirmed the date"
 

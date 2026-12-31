@@ -8,7 +8,6 @@ Only what ``decisions.jsonl`` approves is exported, on top of the license gate t
 from __future__ import annotations
 
 import asyncio
-import json
 import logging
 import os
 import re
@@ -102,13 +101,13 @@ def build(saints: List[dict], icons: List[dict], decisions: Dict[str, dict],
         key = curation.saint_key(s["qid"]) if s["qid"] else ""
         if not approved(key):
             continue
-        if not (s["bio_text"] and s["bio_attribution"]):
+        if not curation.can_ship(s):
             log.warning("[export] %s is approved but has no credited bio; left out.", key)
             continue
         entries.append({
             "id": key, "category": "saint", "name": decisions[key]["name"],
-            "alt_names": "\n".join(json.loads(s["alt_names"] or "[]")),
-            "body": s["bio_text"], "feast_days": ",".join(json.loads(s["feast_day"] or "[]")),
+            "alt_names": "\n".join(s["alt_names"]),
+            "body": s["bio_text"], "feast_days": ",".join(s["feast_day"]),
             "image": None, "credit": _saint_credit(s)})
     saint_ids = {e["id"] for e in entries}
 

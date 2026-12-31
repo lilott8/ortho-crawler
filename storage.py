@@ -7,6 +7,8 @@ config picks one. Saint claims are written only by ``saint_ledger.SaintLedger``.
 
 from __future__ import annotations
 
+import json
+import logging
 import os
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
@@ -15,6 +17,8 @@ from typing import Dict, Iterable, List, Optional, Tuple
 from config import DatabaseConfig
 from db_driver import Driver
 from mediawiki import PageContent
+
+log = logging.getLogger("ortho_scraper.storage")
 
 _SCHEMA_DIR = os.path.dirname(__file__)
 
@@ -29,6 +33,21 @@ class MediaRecord:
     source_url: Optional[str]
     license_name: Optional[str]
     redistribution: str              # one of licenses.REDISTRIBUTION_LEVELS
+
+
+def _with_lists(saints: List[dict]) -> List[dict]:
+    """Saint rows with the columns that store a JSON array as lists, never None."""
+    for row in saints:
+        for column in ("alt_names", "feast_day"):
+            try:
+                value = json.loads(row[column] or "[]")
+            except ValueError:
+                value = None
+            if not isinstance(value, list):
+                log.warning("saint %s: unreadable %s %r is left out", row["id"], column, row[column])
+                value = []
+            row[column] = value
+    return saints
 
 
 # --- Icon & Saints data layer rows ------------------------------------------
@@ -332,7 +351,7 @@ class Storage:
                ON CONFLICT DO NOTHING""", icon_id, saint_id)
 
     async def linked_saints(self, icon_id: int) -> List[int]:
-        """Saint ids linked to an icon (for new_icon_added fan-out)."""
+        """Saint ids linked to an icon."""
         rows = await self.driver.fetch(
             "SELECT saint_id FROM icon_saints WHERE icon_id = $1", icon_id)
         return [r["saint_id"] for r in rows]
@@ -359,12 +378,6 @@ class Storage:
 
     # --- Followers, events, notifications ------------------------------------
 
-    async def count_followers(self, target_type: str, target_id: int) -> int:
-        """Number of users following a saint/icon (for new_icon_added gating)."""
-        return await self.driver.fetchval(
-            "SELECT COUNT(*) FROM follows WHERE target_type = $1 AND target_id = $2",
-            target_type, target_id)
-
     async def get_followers(self, target_type: str, target_id: int) -> List[int]:
         """User ids following a target."""
         rows = await self.driver.fetch(
@@ -373,13 +386,15 @@ class Storage:
         return [r["user_id"] for r in rows]
 
     async def record_event(self, target_type: str, target_id: int,
-                           event_type: str, event_date: Optional[str]) -> Optional[int]:
-        """Insert an event; return its id, or None if it already existed."""
+                           event_type: str, event_date: Optional[str]) -> int:
+        """Insert an event and return its id. One that exists already happened again:
+        it is now news to those who followed in the meantime as well."""
         async with self.driver.transaction() as q:
             return await q.fetchval(
                 """INSERT INTO events (target_type, target_id, event_type, event_date)
                    VALUES ($1, $2, $3, $4)
-                   ON CONFLICT (target_type, target_id, event_type, event_date) DO NOTHING
+                   ON CONFLICT (target_type, target_id, event_type, event_date)
+                       DO UPDATE SET created_at = EXCLUDED.created_at
                    RETURNING id""", target_type, target_id, event_type, event_date)
 
     async def sync_recurring_events(self) -> int:
@@ -403,11 +418,24 @@ class Storage:
                  AND (e.event_type <> 'feast_day' OR s.feast_day LIKE $2)""",
             today_md, f'%"{today_md}"%')
 
-    async def due_new_icon_events(self, today_date: str) -> List[dict]:
-        """one-off new_icon_added events created today (YYYY-MM-DD)."""
+    async def unsent_icon_news(self, since: str, until: str) -> List[dict]:
+        """{user_id, event_id, icon_id} for icons that became news between two dates
+        (YYYY-MM-DD) and whose saint the user already followed then, without icons the
+        user has ever been told of. Sorted by user."""
         return await self.driver.fetch(
-            "SELECT * FROM events WHERE event_type = 'new_icon_added' AND event_date = $1",
-            today_date)
+            """SELECT DISTINCT f.user_id, e.id AS event_id, e.target_id AS icon_id
+               FROM events e
+               JOIN icons i ON i.id = e.target_id AND i.crawl_status = 'approved'
+               JOIN icon_saints l ON l.icon_id = i.id
+               JOIN follows f ON f.target_type = 'saint' AND f.target_id = l.saint_id
+                             AND f.created_at <= e.created_at
+               WHERE e.target_type = 'icon' AND e.event_type = 'new_icon_added'
+                 AND e.event_date BETWEEN $1 AND $2
+                 AND NOT EXISTS (
+                     SELECT 1 FROM notifications_sent n JOIN events told ON told.id = n.event_id
+                     WHERE n.user_id = f.user_id AND told.target_type = 'icon'
+                       AND told.event_type = 'new_icon_added' AND told.target_id = e.target_id)
+               ORDER BY f.user_id, icon_id, event_id""", since, until)
 
     async def already_notified(self, user_id: int, event_id: int, day: str) -> bool:
         """True if this user was notified of this event on ``day`` (YYYY-MM-DD, UTC)."""
@@ -417,11 +445,11 @@ class Storage:
                WHERE user_id = $1 AND event_id = $2 AND sent_at >= $3 AND sent_at < $4""",
             user_id, event_id, start, start + timedelta(days=1)) > 0
 
-    async def record_notification(self, user_id: int, event_id: int) -> None:
-        """Persist that a notification was dispatched."""
-        await self.driver.execute(
+    async def record_notifications(self, user_id: int, event_ids: List[int]) -> None:
+        """Persist that a user was told of these events."""
+        await self.driver.executemany(
             "INSERT INTO notifications_sent (user_id, event_id, sent_at) VALUES ($1, $2, $3)",
-            user_id, event_id, _now())
+            [(user_id, event_id, _now()) for event_id in event_ids])
 
     # --- Saints (identity and reads; claims are saint_ledger's) --------------
 
@@ -502,10 +530,11 @@ class Storage:
         bio_text} for building
         name and QID indexes (OrthodoxWiki enrichment matches crawled pages by
         name, then QID; the calendar ingest matches commemoration strings).
+        ``alt_names`` and ``feast_day`` are lists.
         ``include_merged`` adds the other names of a saint, marked by ``merged_into``."""
-        return await self.driver.fetch(
+        return _with_lists(await self.driver.fetch(
             "SELECT id, canonical_name, alt_names, qid, feast_day, description, bio_text, "
-            "merged_into FROM saints" + ("" if include_merged else " WHERE merged_into IS NULL"))
+            "merged_into FROM saints" + ("" if include_merged else " WHERE merged_into IS NULL")))
 
     async def saints_with_claim(self, field: str, source_id: int) -> List[int]:
         rows = await self.driver.fetch(
@@ -575,12 +604,12 @@ class Storage:
     async def export_saints(self) -> List[dict]:
         """Saints passing the export threshold: {id, canonical_name, qid,
         description, alt_names, feast_day, bio_text, bio_license,
-        bio_attribution}.
+        bio_attribution}. ``alt_names`` and ``feast_day`` are lists.
 
         Per-row, ``bio_text`` is already nulled out when ``bio_license IS NULL``
         — never leak withheld prose past this method.
         """
-        return await self.driver.fetch(
+        return _with_lists(await self.driver.fetch(
             f"""SELECT id, canonical_name, qid, description, alt_names, feast_day,
                        CASE WHEN bio_license IS NOT NULL THEN bio_text END AS bio_text,
                        bio_license,
@@ -590,7 +619,7 @@ class Storage:
                           AND c.field = 'bio'
                           AND c.source_id = saints.bio_source_id
                           AND c.value = saints.bio_text LIMIT 1) AS bio_attribution
-                FROM saints WHERE {SAINT_EXPORT_THRESHOLD_SQL}""")
+                FROM saints WHERE {SAINT_EXPORT_THRESHOLD_SQL}"""))
 
     async def export_icons(self) -> List[dict]:
         """Approved icons: {id, uri, title, description, license,

@@ -11,12 +11,12 @@ from __future__ import annotations
 import json
 import logging
 from dataclasses import dataclass
-from datetime import date, datetime, timedelta, timezone
-from typing import Dict, Iterable, List, Optional, Sequence, Set, Tuple
+from datetime import datetime, timezone
+from typing import Dict, Iterable, List, Optional, Sequence, Tuple
 
 from config import Corrections
 from db_driver import Queries
-from orthocal import is_orthocal_source
+from feast_days import CURATED, julian_copies
 from storage import Storage
 
 log = logging.getLogger("ortho_scraper.saint_ledger")
@@ -48,10 +48,12 @@ CURATED_WEIGHT = 1_000_000
 @dataclass(frozen=True)
 class Claim:
     """One source's whole statement on a field. ``license=None`` stores it for
-    audit, but only fact fields are served without one."""
+    audit, but only fact fields are served without one. ``complete=False`` says that part
+    of the source couldn't be read: the values are added to what it said before."""
     values: Sequence[str]
     license: Optional[str] = None
     attribution: Optional[str] = None
+    complete: bool = True
 
 
 class SaintLedger:
@@ -63,7 +65,7 @@ class SaintLedger:
     async def contribute(self, saint_id: int, source_id: int, weight: int,
                          **claims: Claim) -> None:
         """Replace what a source says about the named fields; other fields keep
-        what it said before. ``Claim([])`` withdraws a field."""
+        what it said before. ``Claim([])`` withdraws a field, unless it's incomplete."""
         unknown = set(claims) - set(_SAINT_FIELD_COLUMNS)
         if unknown:
             raise ValueError(f"unknown saint field(s): {', '.join(sorted(unknown))}")
@@ -161,7 +163,7 @@ class SaintLedger:
     async def _curated_source(self) -> int:
         if self._curated_id is None:
             state = await self._db.upsert_source(
-                name="curated", base_license="curated", attribution_template=None,
+                name=CURATED, base_license="curated", attribution_template=None,
                 requires_per_item_check=False, notes="Corrections made by a person (decisions.jsonl).")
             self._curated_id = state.source_id
         return self._curated_id
@@ -209,9 +211,12 @@ async def _root(q: Queries, saint_id: int) -> int:
 
 async def _replace(q: Queries, saint_id: int, field: str, source_id: int, weight: int,
                    claim: Claim) -> None:
-    await q.execute(
-        "DELETE FROM saint_claims WHERE saint_id = $1 AND field = $2 AND source_id = $3",
-        saint_id, field, source_id)
+    old = "DELETE FROM saint_claims WHERE saint_id = $1 AND field = $2 AND source_id = $3"
+    if claim.complete:
+        await q.execute(old, saint_id, field, source_id)
+    else:
+        for value in claim.values:
+            await q.execute(old + " AND value = $4", saint_id, field, source_id, value)
     now = datetime.now(timezone.utc)
     rows = [(saint_id, field, value, source_id, weight, claim.license, claim.attribution, now)
             for value in dict.fromkeys(claim.values)]
@@ -220,33 +225,6 @@ async def _replace(q: Queries, saint_id: int, field: str, source_id: int, weight
             """INSERT INTO saint_claims (saint_id, field, value, source_id,
                                          weight, license, attribution, observed_at)
                VALUES ($1, $2, $3, $4, $5, $6, $7, $8)""", rows)
-
-
-def to_julian(day: str) -> Set[str]:
-    """A Gregorian MM-DD as the Julian calendar reads it, 13 days earlier: 05-11 is 04-28.
-    Two answers in early March, depending on the leap year."""
-    out = set()
-    for year in (2023, 2024):
-        try:
-            gregorian = date(year, int(day[:2]), int(day[3:]))
-        except ValueError:
-            continue                # February 29 in 2023, or not a date at all
-        out.add((gregorian - timedelta(days=13)).strftime("%m-%d"))
-    return out
-
-
-def julian_copies(claims: Iterable[dict]) -> Set[str]:
-    """Which of one saint's feast days are another of them kept on the Julian calendar.
-
-    We serve the date of a feast kept on the Gregorian calendar (04-28). Kept on the Julian
-    one it falls 13 days later (Gregorian 05-11), and Wikidata mixes those in unlabelled.
-    Having both is the proof. orthocal and the operator never give the later one, so what
-    they say is never a copy."""
-    claims = list(claims)
-    days = {c["value"] for c in claims}
-    sure = {c["value"] for c in claims
-            if c["source"] == "curated" or is_orthocal_source(c["source"])}
-    return {d for d in days - sure if to_julian(d) & days}
 
 
 def reduce_claims(claims: Iterable[dict]) -> Dict[str, List[dict]]:

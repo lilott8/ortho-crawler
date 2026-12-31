@@ -371,8 +371,8 @@ as unlicensed; a per-record human override is available (see below).
      `image_unusable` (gone, refused, too large) only when due or forced.
    - *Saint link*: approved icons without one are looked up again, up to 200 names
      a run.
-7. When a new icon is approved, the pipeline **fans out** a one-off
-   `new_icon_added` event to **every** linked saint that already has followers.
+7. When an icon is newly approved, or linked to a saint later on, the pipeline writes one
+   `new_icon_added` event for the icon. `notify` works out who hears of it.
 
 **Tags.** A shared `tags` vocabulary links to both icons (`icon_tags`) and saints
 (`saint_tags`) — many-to-many — so a tag like `theotokos` can sit on both and
@@ -382,8 +382,10 @@ relate them. Populated via the storage API (`link_icon_tags` / `link_saint_tags`
 
 `notify` runs a daily job ([`notifications.py`](notifications.py)),
 decoupled from crawl cadence. It matches recurring events (feast/nameday/
-veneration) on `MM-DD` and one-off `new_icon_added` events on today's date, then
-notifies each follower exactly once per day (re-running the job is safe).
+veneration) on `MM-DD` and notifies each follower once per day (re-running the job is
+safe). New icons are news for 7 days, so a missed run is caught up: whoever already
+followed one of the icon's saints gets one message per run listing all of them, and hears
+of an icon only once.
 Delivery is pluggable (a `dispatch` callable; the default logs) — push/email
 infra is out of scope. **Feast dates are now populated by `saints`** (from
 Wikidata `P841`), and `sync_recurring_events` materializes the events from any

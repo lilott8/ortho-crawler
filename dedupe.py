@@ -3,27 +3,32 @@
 "Saint Jason", "Jason of the Seventy" and "Jason of Thessolonica" are one man, and
 "Peter of Damascus" is two. No single clue settles that, so a merge needs evidence
 (see ``_evidence``) and nothing that speaks against it (``_conflict``), and exactly one
-saint it fits. Everything else plausible is left to a human.
+saint it fits. Everything else plausible is left to a human, whose answers come first:
+:func:`apply` carries out those, then what follows from them; :func:`preview` only looks.
 
 Design and measurements: docs/superpowers/specs/2026-12-29-saint-dedupe-design.md
 """
 
 from __future__ import annotations
 
-import json
 import logging
 import re
 import unicodedata
 from collections import defaultdict
 from dataclasses import dataclass, field
-from datetime import date, datetime, timedelta, timezone
+from datetime import datetime, timedelta, timezone
 from difflib import SequenceMatcher
 from functools import lru_cache
 from typing import Dict, FrozenSet, Iterable, List, NamedTuple, Optional, Set, Tuple
 
+import curation
+from feast_days import days_relation
 from http_client import Http, HttpError
 from orthocal import _strip_honorifics
-from saint_sources import _BIBLICAL_RE, _BIBLICAL_TITLE_RE, WIKIPEDIA_API_URL
+from mediawiki import WIKIPEDIA_API_URL, api_get
+from saint_ledger import SaintLedger
+from saint_sources import _BIBLICAL_RE, _BIBLICAL_TITLE_RE
+from storage import Storage
 
 log = logging.getLogger("ortho_scraper.dedupe")
 
@@ -187,13 +192,6 @@ class Saint:
         return read_name(self.name)
 
 
-def _load(raw: Optional[str]) -> list:
-    try:
-        return list(json.loads(raw or "[]"))
-    except (ValueError, TypeError):
-        return []
-
-
 def build_saints(rows: Iterable[dict], articles: Dict[str, Tuple[str, str]],
                  different: Iterable[Tuple[str, str]] = ()) -> List[Saint]:
     """Main saints from ``all_saint_names(include_merged=True)`` rows and
@@ -211,11 +209,11 @@ def build_saints(rows: Iterable[dict], articles: Dict[str, Tuple[str, str]],
         name, others = r["canonical_name"], merged[r["id"]]
         # Only the opening: the rest of a life is full of other saints and places.
         about = f"{r['description'] or ''} {(r['bio_text'] or '')[:800]}"
-        names = {read_name(name)} | {n for n in map(read_name, _load(r["alt_names"]) + others)
+        names = {read_name(name)} | {n for n in map(read_name, r["alt_names"] + others)
                                      if n.epithets}     # a bare alias fits too many people
         looked_up, article = articles.get(name) or ("", name if r["qid"] else None)
         out.append(Saint(
-            name=name, qid=r["qid"], days=set(_load(r["feast_day"])), names=names,
+            name=name, qid=r["qid"], days=set(r["feast_day"]), names=names,
             about={fold(w) for w in _WORD.findall(about)},
             about_years=[int(y) for y in re.findall(r"\b\d{3,4}\b", about)],
             years=[y for y in map(_years, [name] + others) if y],
@@ -227,7 +225,7 @@ def build_saints(rows: Iterable[dict], articles: Dict[str, Tuple[str, str]],
                            or re.search(r"(?i)\b(?:seventy|the (?:apostle|prophet))\b", name)),
                       bool(_BIBLICAL_RE.search(about))),
             saintly=bool(re.search(r"(?i)\b(?:saint|martyr|venerated|canoni[sz]ed)\b", about)),
-            firsts={read_name(n).first for n in [name] + _load(r["alt_names"]) + others},
+            firsts={read_name(n).first for n in [name] + r["alt_names"] + others},
             article=article, looked_up=looked_up))
     ident = {k: s for s in out for k in (s.name, s.qid) if k}
     ident.update({o: ident[r["canonical_name"]] for r in rows if not r["merged_into"]
@@ -241,24 +239,11 @@ def build_saints(rows: Iterable[dict], articles: Dict[str, Tuple[str, str]],
 
 # --- Comparing two -----------------------------------------------------------
 
-def _apart(a: str, b: str) -> int:
-    """Days between two MM-DD, around the year's end."""
-    x, y = (date(2024, int(d[:2]), int(d[3:])).toordinal() for d in (a, b))
-    return min(abs(x - y), 366 - abs(x - y))
-
-
-@lru_cache(maxsize=None)
-def _days_relation(a: str, b: str) -> int:
-    """3 = the same day, 2 = 12-14 apart (the old and new calendar), 1 = next to it, 0 = no."""
-    gap = _apart(a, b)
-    return 3 if gap == 0 else 2 if 12 <= gap <= 14 else 1 if gap == 1 else 0
-
-
 def _days(a: Saint, b: Saint) -> Optional[int]:
     """How well the feast days agree (see above); None when one has none."""
     if not a.days or not b.days:
         return None
-    best = max(_days_relation(x, y) for x in a.days for y in b.days)
+    best = max(days_relation(x, y) for x in a.days for y in b.days)
     # Without a QID both dates come from orthocal, which uses one calendar throughout.
     return 0 if best == 2 and not (a.qid or b.qid) else best
 
@@ -492,10 +477,9 @@ async def fetch_articles(names: Iterable[str], http: Http, db) -> Dict[str, Tupl
     for i in range(0, len(titles), 50):
         batch = titles[i:i + 50]
         try:
-            data = await http.get_json(WIKIPEDIA_API_URL, {
+            data = await api_get(http, WIKIPEDIA_API_URL, {
                 "action": "query", "titles": "|".join(batch), "redirects": "1",
-                "prop": "pageprops", "ppprop": "disambiguation",
-                "format": "json", "formatversion": "2"})
+                "prop": "pageprops", "ppprop": "disambiguation"})
         except HttpError as exc:
             log.warning("[dedupe] Wikipedia lookup failed for %d name(s): %s", len(batch), exc)
             continue
@@ -516,3 +500,111 @@ async def fetch_articles(names: Iterable[str], http: Http, db) -> Dict[str, Tupl
                  min(i + 50, len(titles)), len(titles))
     return {n: next((t, found[t]) for t in ts if t in found)
             for n, ts in wanted.items() if any(t in found for t in ts)}
+
+
+# --- Carrying it out ---------------------------------------------------------
+
+class Outcome(NamedTuple):
+    split: List[str]                        # decided: an entry of its own again
+    join: List[Tuple[str, str]]             # decided: (name, main saint's name)
+    plan: Plan                              # what follows by itself after that
+    saints: List[Saint]                     # what the plan was made on
+
+    def summary(self) -> str:
+        return (f"{len(self.join) + len(self.plan.merges)} name(s) joined to their saint, "
+                f"{len(self.split)} split, {len(self.plan.unsure)} pair(s) unclear")
+
+
+async def preview(db: Storage, http: Http, decisions: Dict[str, dict]) -> Outcome:
+    """What :func:`apply` would do. Changes no saint; Wikipedia's answers are kept."""
+    rows = await db.all_saint_names(include_merged=True)
+    split, join = _decided(rows, decisions)
+    rows = _carried_out(rows, split, join, await db.feast_day_claims())
+    return Outcome(split, join, *await _plan(rows, db, http, decisions))
+
+
+async def apply(db: Storage, http: Http, decisions: Dict[str, dict]) -> Outcome:
+    """Split and join as decided in ``decisions.jsonl``, then join what is clearly one
+    saint. Undoable: a pair decided to be different is split again. Safe to repeat, also
+    after stopping halfway."""
+    ledger = SaintLedger(db, curation.corrections(decisions))
+    rows = await db.all_saint_names(include_merged=True)
+    ids = {r["canonical_name"]: r["id"] for r in rows}
+    split, join = _decided(rows, decisions)
+    for name in split:
+        await ledger.split(name)
+    for name, winner in join:
+        await ledger.merge(name, ids[winner])
+    # Read again: splitting and joining changed whose feast days are whose.
+    rows = await db.all_saint_names(include_merged=True)
+    done = Outcome(split, join, *await _plan(rows, db, http, decisions))
+    for name, winner in done.plan.merges:
+        await ledger.merge(name, ids[winner])
+        log.info("[dedupe] %s -> %s", name, winner)
+    return done
+
+
+async def _plan(rows: List[dict], db: Storage, http: Http,
+                decisions: Dict[str, dict]) -> Tuple[Plan, List[Saint]]:
+    names = [r["canonical_name"] for r in rows if not r["merged_into"] and not r["qid"]]
+    saints = build_saints(rows, await fetch_articles(names, http, db),
+                          curation.pairs(decisions, curation.DIFFERENT))
+    return plan(saints), saints
+
+
+def _decided(rows: List[dict], decisions: Dict[str, dict]
+             ) -> Tuple[List[str], List[Tuple[str, str]]]:
+    """(names to split off, names to join to a main saint) to get to what was decided."""
+    by_id = {r["id"]: r for r in rows}
+    find = {k: r for r in rows for k in (r["qid"], r["canonical_name"]) if k}
+    main = {r["id"]: r["merged_into"] or r["id"] for r in rows}
+
+    def main_of(row):
+        while main[row["id"]] != row["id"]:
+            row = by_id[main[row["id"]]]
+        return row
+
+    # A saint that got its own QID since it was merged is somebody in his own right,
+    # until the evidence says otherwise again.
+    split = [r for r in rows if r["merged_into"] and r["qid"]]
+    for a, b in curation.pairs(decisions, curation.DIFFERENT):
+        if a in find and b in find and main_of(find[a]) is main_of(find[b]):
+            split += [r for r in (find[a], find[b]) if r["merged_into"]]
+    for row in split:
+        main[row["id"]] = row["id"]
+    join = []
+    for a, b in curation.pairs(decisions, curation.SAME):
+        if a not in find or b not in find:
+            log.warning("[dedupe] %r + %r not joined: no saint called %r.",
+                        a, b, a if a not in find else b)
+            continue
+        loser, winner = sorted((main_of(find[a]), main_of(find[b])),
+                               key=lambda r: (r["qid"] is not None, -r["id"]))
+        if loser is winner:
+            continue
+        if loser["qid"]:
+            log.warning("[dedupe] %r + %r not joined: that would join two Wikidata ids.", a, b)
+            continue
+        main[loser["id"]] = winner["id"]
+        join.append((loser["canonical_name"], winner["canonical_name"]))
+    return list(dict.fromkeys(r["canonical_name"] for r in split)), join
+
+
+def _carried_out(rows: List[dict], split: List[str], join: List[Tuple[str, str]],
+                 claims: List[dict]) -> List[dict]:
+    """The rows as they'd be after that."""
+    # ponytail: close, not exact: a split name lacks its own aliases and text, and its main
+    # saint still has its days. Exact needs the ledger's reducer run without writing.
+    by_name = {r["canonical_name"]: dict(r) for r in rows}
+    for name in split:
+        by_name[name].update(merged_into=None, feast_day=sorted(
+            {c["value"] for c in claims if c["claimed_as"] == name}))
+    for name, winner in join:
+        loser, main = by_name[name], by_name[winner]
+        for row in by_name.values():
+            if row["merged_into"] == loser["id"]:
+                row["merged_into"] = main["id"]
+        loser["merged_into"] = main["id"]
+        for column in ("alt_names", "feast_day"):
+            main[column] = list(dict.fromkeys(main[column] + loser[column]))
+    return list(by_name.values())

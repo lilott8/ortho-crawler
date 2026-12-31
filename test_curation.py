@@ -21,12 +21,12 @@ import curation
 import export
 import main
 from curate import build_items, build_pairs, make_server
-from dedupe import build_saints, plan
+from dedupe import Plan, build_saints, plan
 
 
 def saint(id, qid, name="Name", **kw):
-    return {"id": id, "qid": qid, "canonical_name": name, "feast_day": '["12-06"]',
-            "alt_names": '["Wonderworker"]',
+    return {"id": id, "qid": qid, "canonical_name": name, "feast_day": ["12-06"],
+            "alt_names": ["Wonderworker"],
             "bio_text": "Bio.", "bio_license": "CC-BY-SA-4.0",
             "bio_attribution": f'"{name}", Wikipedia', **kw}
 
@@ -224,8 +224,8 @@ def test_page():
 
 def test_pairs():
     def row(id, name, qid=None, days=None, merged_into=None):
-        return {"id": id, "canonical_name": name, "qid": qid, "alt_names": None,
-                "feast_day": json.dumps(days) if days else None, "description": None,
+        return {"id": id, "canonical_name": name, "qid": qid, "alt_names": [],
+                "feast_day": days or [], "description": None,
                 "bio_text": None, "merged_into": merged_into}
     rows = [row(1, "Mark of Ephesus", "Q1", ["01-19"]), row(2, "Mark, Bishop of Ephesus", None, ["06-23"]),
             row(3, "Kevin of Glendalough", "Q2", ["06-03"]), row(4, "Kevin, Abbot of Glendalough", None, ["06-03"]),
@@ -239,6 +239,11 @@ def test_pairs():
     assert not unclear["auto"] and unclear["why"] == "Feast days differ."
     planned = got["Kevin, Abbot of Glendalough = Kevin of Glendalough"]
     assert planned["auto"] and not planned["joined"] and "06-03" in planned["why"]
+    # Decided to be somebody else but not split yet: its row is blank, its claims aren't.
+    apart = Plan([], [("Marcos of Ephesus", "Jonah")])
+    side = build_pairs(apart, saints, rows, [{"claimed_as": "Marcos of Ephesus", "value": "01-19"}],
+                       {})[0]["sides"][0]
+    assert side["feast_days"] == ["01-19"], side
     done = got["Marcos of Ephesus = Mark of Ephesus"]
     assert done["joined"] and done["sides"][0]["feast_days"] == ["01-19"], "its own days"
     assert {i["key"] for i in items} > set(ruled), "a decided pair can be looked up again"
@@ -288,16 +293,19 @@ def test_export():
         broken = os.path.join(d, "ccc.svg")
         with open(broken, "w") as fh:
             fh.write("<svg/>")
-        saints = [saint(1, "Q1"), saint(2, "Q2"), saint(3, "Q3"), saint(4, None)]
+        saints = [saint(1, "Q1"), saint(2, "Q2"), saint(3, "Q3"), saint(4, None),
+                  {**saint(5, "Q5"), "bio_attribution": None}]
+        assert [curation.can_ship(s) for s in saints] == [True, True, True, False, False]
+        assert [i["key"] for i in build_items(saints, [], [])] == ["saint:Q1", "saint:Q2", "saint:Q3"]
         icons = [icon(1, "u1", picture("aaa.png"), description="https://page"), icon(2, "u2", picture("bbb.png")),
                  icon(3, "u3", broken)]
         k = [curation.icon_key(x["uri"]) for x in icons]
         yes = {"status": "approved", "name": "Corrected"}
-        decisions = {"saint:Q1": yes, "saint:Q2": {**yes, "status": "rejected"},
+        decisions = {"saint:Q1": yes, "saint:Q5": yes, "saint:Q2": {**yes, "status": "rejected"},
                      k[0]: {**yes, "saints": ["saint:Q1", "saint:Q2", "saint:Q3"]},
                      k[2]: {**yes, "saints": []}}
         entries, links = export.build(saints, icons, decisions, images)
-        # Q3 and the second icon are undecided; the SVG can't be read.
+        # Q3 and the second icon are undecided; Q5 has no credit; the SVG can't be read.
         assert [e["id"] for e in entries] == ["saint:Q1", k[0]]
         assert entries[0]["name"] == "Corrected" and entries[0]["feast_days"] == "12-06"
         assert entries[0]["alt_names"] == "Wonderworker" and entries[1]["alt_names"] == ""
@@ -328,6 +336,7 @@ def test_export():
 
 if __name__ == "__main__":
     test_decisions_file()
+    test_undo()
     test_file_without_final_newline()
     test_damaged_line_is_named()
     test_corrections_from_decisions()

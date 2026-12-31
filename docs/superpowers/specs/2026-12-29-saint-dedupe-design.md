@@ -33,5 +33,5 @@ from measuring Wikidata *search*; Wikipedia *redirects* and feast days were not 
   someone without it, a group with one person, relic translations and similar events.
 - Near misses go to `review` and to the `curate` page, whose answers are kept in `curation.json`. `corrections.same_saint` joins a pair, and
   `corrections.different_saints` keeps (or splits) one, for good.
-- Feast days 12-14 days apart (the old/new calendar gap) count as the same day, unless both
+- Feast days 12-14 days apart (the gap between Julian and Gregorian) count as the same day, unless both
   come from the calendar source, which uses one calendar throughout.
