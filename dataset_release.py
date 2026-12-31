@@ -47,9 +47,11 @@ def _public(built: Built) -> List[dict]:
         return people[id_]["scope"] == "confirmed"
     ids = {id_ for id_ in people if shown(id_)}
     about = ("saint", "other_saint", "group", "member")
-    return [r for r in built.records
-            if r.get("status") != "rejected" and (r["record"] != "saint" or r["id"] in ids)
-            and all(r[f] in ids for f in about if f in r)]
+    out = [r for r in built.records
+           if r.get("status") != "rejected" and (r["record"] != "saint" or r["id"] in ids)
+           and all(r[f] in ids for f in about if f in r)]
+    places = {r["place"] for r in out if r["record"] == "life_event" and r.get("place")}
+    return [r for r in out if r["record"] != "place" or r["id"] in places]
 
 
 def _write_lines(path: str, rows: List[dict]) -> None:

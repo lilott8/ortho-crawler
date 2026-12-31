@@ -11,7 +11,8 @@ import tempfile
 
 import curation
 import saint_ids
-from dataset_release import run_dataset
+from dataset_build import Built
+from dataset_release import _public, run_dataset
 from test_dataset_build import example
 
 
@@ -88,6 +89,17 @@ def test_what_is_released():
             review = fh.read()
         assert "s000004 Undecided (Q8)" in review and "Nativity of Christ" in review
         assert [x["id"] for x in saint_ids.load(place.ids)] == [f"s{n:06d}" for n in range(1, 6)]
+
+
+def test_places_of_released_saints_only():
+    def event(saint, place, status="imported"):
+        return {"record": "life_event", "saint": saint, "kind": "birth", "place": place, "status": status}
+    records = [{"record": "saint", "id": "s000001", "scope": "confirmed"},
+               {"record": "saint", "id": "s000002", "scope": "candidate"},
+               *({"record": "place", "id": p, "name": p} for p in ("Q1", "Q2", "Q3")),
+               event("s000001", "Q1"), event("s000002", "Q2"), event("s000001", "Q3", "rejected")]
+    public = _public(Built(records, [], {}))
+    assert [r["id"] for r in public if r["record"] == "place"] == ["Q1"], public
 
 
 def test_everything_is_described():
