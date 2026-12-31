@@ -201,7 +201,8 @@ def test_page():
             r = c.getresponse()
             return r.status, r.read()
 
-        ok = {"key": i, "status": "approved", "name": " Nicholas ", "saints": ["saint:Q1"]}
+        ok = {"key": i, "status": "approved", "name": " Nicholas ", "saints": ["saint:Q1"],
+              "check": items[1]["check"]}
         assert call("GET", "/")[0] == 200
         assert b'"path"' not in call("GET", "/data")[1]
         assert call("POST", "/decide", ok, Origin="http://evil.example")[0] == 403

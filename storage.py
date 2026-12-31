@@ -599,6 +599,14 @@ class Storage:
             f"""SELECT id, uri, title, description, license, attribution, local_path
                 FROM icons WHERE {ICON_EXPORT_THRESHOLD_SQL}""")
 
+    async def audit_icons(self) -> List[dict]:
+        """Every icon with its source, also those the license gate holds back."""
+        return await self.driver.fetch(
+            """SELECT icons.uri, icons.title, icons.description, icons.license, icons.attribution,
+                      icons.crawl_status, icons.quarantine_reason, icons.local_path,
+                      sources.name AS source
+               FROM icons JOIN sources ON sources.id = icons.source_id ORDER BY icons.id""")
+
     async def export_icon_saints(self) -> List[dict]:
         """{icon_id, saint_id} links where both sides pass their export
         threshold (no dangling references in the flattened output)."""

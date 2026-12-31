@@ -29,7 +29,7 @@ _SOURCES = [
 _TYPES = {"INTEGER": "integer", "REAL": "number"}
 
 
-def _load(records: List[dict], path: str) -> sqlite3.Connection:
+def load(records: List[dict], path: str) -> sqlite3.Connection:
     conn = dataset.create(path)
     for r in records:
         dataset.add(conn, r)
@@ -65,7 +65,7 @@ def _read_flat(out_dir: str) -> Dict[str, dict]:
         return {s["id"]: s for s in map(json.loads, fh)}
 
 
-def _read_released(path: str) -> Dict[str, str]:
+def read_released(path: str) -> Dict[str, str]:
     """{id: name} of the last release, from the committed list next to the ids. The
     release itself isn't in git, so another clone would have nothing to compare with."""
     if not os.path.exists(path):
@@ -74,7 +74,7 @@ def _read_released(path: str) -> Dict[str, str]:
         return dict(line.rstrip("\n").split(" ", 1) for line in fh if line.strip())
 
 
-def _lost(released: Dict[str, str], flat: Dict[str, dict], known: List[dict],
+def disappeared(released: Dict[str, str], flat: Dict[str, dict], known: List[dict],
           decisions: Dict[str, dict]) -> List[str]:
     """Saints that disappeared although nobody joined them or ruled them out."""
     now = saint_ids.current(known)
@@ -93,7 +93,7 @@ def _write(records: List[dict], folder: str, version: str) -> Dict[str, dict]:
         described = json.load(fh)
     os.makedirs(os.path.join(folder, "records"))
     # Texts have stricter licenses than facts, so they stay out of everything else.
-    conn = _load([r for r in records if r["record"] != "text"], os.path.join(folder, "saints.sqlite"))
+    conn = load([r for r in records if r["record"] != "text"], os.path.join(folder, "saints.sqlite"))
     conn.execute("DROP TABLE text")
     conn.commit()
     resources = []
@@ -174,7 +174,7 @@ async def run_dataset(db, out_dir: str, decisions_path: str, ids_path: str, vers
     decisions, known = curation.load(decisions_path), saint_ids.load(ids_path)
     built = build(await db.all_saint_names(include_merged=True), await db.dataset_claims(),
                   await db.export_saints(), decisions, known)
-    _load(built.records, ":memory:").close()            # the hidden ones must be right too
+    load(built.records, ":memory:").close()            # the hidden ones must be right too
 
     tmp = out_dir + ".tmp"
     shutil.rmtree(tmp, ignore_errors=True)
@@ -185,8 +185,8 @@ async def run_dataset(db, out_dir: str, decisions_path: str, ids_path: str, vers
         merged = {line["id"]: line["merged_into"] for line in saint_ids.current(
             known + built.new_ids).values() if "merged_into" in line}
         released_path = os.path.join(os.path.dirname(os.path.abspath(ids_path)), "released.txt")
-        released = _read_released(released_path)
-        lost = _lost(released, flat, known + built.new_ids, decisions)
+        released = read_released(released_path)
+        lost = disappeared(released, flat, known + built.new_ids, decisions)
         if lost and not allow_losses:
             raise ValueError(f"{len(lost)} of {len(released)} saints would disappear; nothing was "
                              f"released. If that is right, use --allow-losses:\n" + "\n".join(lost))

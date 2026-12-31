@@ -164,7 +164,7 @@ _KINDS = {"saint": _check_item, "icon": _check_icon, "pair": _check_pair, "feast
           "name": _check_name, "place": _check_place, "checked": _check_checked}
 
 
-def _check(key, decision) -> None:
+def check(key, decision) -> None:
     kind, _, ident = key.partition(":") if isinstance(key, str) else ("", "", "")
     if kind not in _KINDS or not ident:
         raise ValueError(f"unknown kind of decision: {key!r}")
@@ -190,7 +190,7 @@ def load(path: str) -> Dict[str, dict]:
                 if not isinstance(decision, dict):
                     raise ValueError("not a JSON object")
                 key = decision.pop("key", None)
-                _check(key, decision)
+                check(key, decision)
             except ValueError as exc:
                 raise ValueError(f"{path}, line {n}: {exc}") from exc
             if decision.get("undo") is True:
@@ -237,7 +237,7 @@ def append(path: str, entries: Dict[str, dict]) -> int:
     new = {k: v for k, v in entries.items()
            if (k in current if v.get("undo") is True else current.get(k) != v)}
     for key, decision in new.items():
-        _check(key, decision)
+        check(key, decision)
     append_lines(path, [{"key": k, **v} for k, v in new.items()])
     return len(new)
 

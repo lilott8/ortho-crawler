@@ -1,0 +1,223 @@
+"""Self-check for the audit page's numbers, lists and edits. Offline.
+Run: ./.venv/bin/python test_audit.py
+"""
+
+from __future__ import annotations
+
+import http.client
+import json
+import os
+import tempfile
+import threading
+
+import audit
+import curation
+import saint_ids
+from curate import build_items, make_server
+from dataset import digest, fact_key
+from test_dataset_build import example
+
+ICON = {"uri": "http://x/a", "title": "Icon", "description": None, "license": "PD", "attribution": "Museum",
+        "crawl_status": "approved", "quarantine_reason": None, "local_path": "/nowhere/ab12.jpg", "source": "met_api"}
+
+
+def site(folder, released="", **decisions):
+    saints, claims, bios, given = example()
+    path = os.path.join(folder, "d.jsonl")
+    curation.append(path, {**given, **decisions})
+    s = audit.Site(path, os.path.join(folder, "ids.jsonl"))
+    with open(s.released_path, "w", encoding="utf-8") as fh:
+        fh.write(released)
+    s.feed(saints, claims, bios, [ICON])
+    return s
+
+
+def id_of(s, name):
+    return next(x["id"] for x in s.current().saints.values() if name in x["name"])
+
+
+def queue(s, id_):
+    return next((q["items"] for q in s.summary(0)["queues"] if q["id"] == id_), [])
+
+
+def refused(s, decisions, why):
+    size = os.path.getsize(s.decisions_path)
+    try:
+        s.save(decisions)
+    except ValueError as exc:
+        assert why in str(exc), exc
+    else:
+        raise AssertionError(f"must be refused: {decisions}")
+    assert os.path.getsize(s.decisions_path) == size, "nothing written"
+
+
+def test_queues():
+    with tempfile.TemporaryDirectory() as d:
+        s = site(d, **{"scope:s000099": {"scope": "candidate", "note": "x"}})
+        nicholas, undecided = id_of(s, "Nicholas"), id_of(s, "Undecided")
+        assert queue(s, "candidates") == [undecided]
+        assert queue(s, "unused") == ["scope:s000099"]
+        assert nicholas in queue(s, "unchecked") and undecided not in queue(s, "unchecked")
+        assert "Undecided: 02-02" in queue(s, "no-church")
+        titles = {e["id"]: e["title"] for e in s.summary(0)["entries"]}
+        assert "Nativity of Christ" in [titles[i] for i in queue(s, "unlinked")]
+        assert not queue(s, "pairs") and len(next(
+            q for q in s.summary(3)["queues"] if q["id"] == "pairs")["items"]) == 3
+        # Released before, and now only a candidate.
+        with open(s.released_path, "w", encoding="utf-8") as fh:
+            fh.write(f"{undecided} Undecided\n")
+        assert queue(s, "lost") == [undecided]
+        o = s.summary(0)["overview"]
+        assert o["scope"]["candidate"] == 1 and o["release"]["gone"] == [[undecided, "Undecided"]]
+        assert next(f["have"] for f in o["fields"] if f["id"] == "birth") == 0
+        assert sum(o["traditions"].values()) == o["scope"]["confirmed"] == o["release"]["next"]
+
+
+def test_sign_off():
+    with tempfile.TemporaryDirectory() as d:
+        s = site(d)
+        sid = id_of(s, "Nicholas")
+        page = s.current().saint(sid)
+        assert page["state"] == "unchecked" and page["check"]
+        s.save({f"checked:{sid}": {"facts": page["check"]}})
+        assert s.current().saint(sid)["state"] == "checked" and s.current().saint(sid)["on"]
+        assert saint_ids.load(s.ids_path), "the ids it names are written down"
+
+        s.save({f"name:{sid}": {"name": "Nicholas the Wonderworker"}})
+        assert s.current().saint(sid)["state"] == "changed" and queue(s, "changed") == [sid]
+        refused(s, {f"checked:{sid}": {"facts": page["check"]}}, "changed since you opened")
+        s.save({f"name:{sid}": {"undo": True}})
+        assert s.current().saint(sid)["state"] == "checked", "as it was when checked"
+
+
+def test_edits():
+    with tempfile.TemporaryDirectory() as d:
+        s = site(d)
+        sid = id_of(s, "Undecided")
+        seen = [{"source": "oca.org", "locator": "https://x", "retrieved": "2026-12-30"}]
+        kept = {"record": "veneration", "saint": sid, "church": "oca", "veneration": "venerated", "evidence": seen}
+        s.save({f"fact:{fact_key(kept)}": {"record": kept}})
+        page = s.current().saint(sid)
+        assert page["scope"] == "confirmed" and "church" not in page["missing"]
+        fact = next(f for f in page["facts"] if f["record"] == "veneration")
+        assert fact["by_hand"] and fact["decided"] == f"fact:{fact['id']}"
+        s.save({fact["decided"]: {"undo": True}})
+        assert s.current().saint(sid)["scope"] == "candidate"
+
+        s.save({}, [kept])
+        refused_add = [kept, {"record": "name", "saint": sid, "text": "X", "kind": "variant"}]
+        for r in refused_add:
+            try:
+                s.save({}, [r])
+            except ValueError:
+                pass
+            else:
+                raise AssertionError(r)
+        s.save({f"fact:{fact_key(kept)}": {"undo": True}})
+
+        born = {"record": "life_event", "saint": sid, "kind": "birth", "place": "p000001", "evidence": seen}
+        key = f"fact:{fact_key(born)}"
+        refused(s, {key: {"record": born}}, "FOREIGN KEY")
+        s.save({"place:p000001": {"name": "Smyrna"}, key: {"record": born}})
+        refused(s, {"place:p000001": {"undo": True}}, "FOREIGN KEY")
+        page = s.current().saint(sid)
+        assert next(f["says"] for f in page["facts"] if f["record"] == "life_event") == "birth · Smyrna"
+        s.save({key: {"record": {**born, "status": "disputed", "note": "x"}}})
+        page = s.current().saint(sid)
+        assert "birth" not in page["missing"] and page["disputed"] == 1
+        for bad, why in (({"fact:name:s000099:X": {"status": "rejected", "note": "x"}}, "matches nothing"),
+                         ({"entry:Nativity of Christ": {"saints": ["s000099"]}}, "matches nothing"),
+                         ({"saint:Q1": {"status": "rejected", "name": "x"}}, "can't be decided here"),
+                         ({"scope:" + sid: {"scope": "candidate"}}, "with a note"), ({}, "nothing to save")):
+            refused(s, bad, why)
+        s.save({"entry:Nativity of Christ": {"saints": [], "occasion": "birth"}})
+        assert "Nativity of Christ" not in s.current().built.report["unlinked"]
+
+        # Somebody edits the file meanwhile: both edits stay. Damage is named and left alone.
+        curation.append(s.decisions_path, {f"name:{sid}": {"name": "By Hand"}})
+        assert s.current().saint(sid)["name"] == "By Hand"
+        with open(s.decisions_path, "a", encoding="utf-8") as fh:
+            fh.write('{"key": "sai')
+        refused(s, {f"name:{sid}": {"name": "x"}}, "line ")
+
+
+def test_blocked_release_can_be_edited():
+    with tempfile.TemporaryDirectory() as d:
+        bad = {"record": "name", "saint": "s000001", "text": "X", "kind": "nonsense",
+               "evidence": [{"source": "x", "locator": "y", "retrieved": "2026-12-30"}]}
+        s = site(d, **{"fact:name:s000001:X": {"record": bad}})
+        assert "nonsense" in s.summary(0)["error"]
+        s.save({"name:s000001": {"name": "Still editable"}})
+        s.save({"fact:name:s000001:X": {"undo": True}})
+        assert s.summary(0)["error"] is None
+
+
+def test_joined():
+    with tempfile.TemporaryDirectory() as d:
+        s = site(d)
+        sid = id_of(s, "Nicholas")
+        saint_ids.append(s.ids_path, s.current().built.new_ids + [
+            {"id": "s000099", "keys": ["Old"], "merged_into": sid}])
+        assert s.current().saint("s000099")["id"] == sid, "an old link still leads somewhere"
+        assert s.current().saint("s000500") is None
+
+
+def test_icons():
+    key = curation.icon_key(ICON["uri"])
+    yes = {key: {"status": "approved", "name": "Icon", "saints": []}}
+    seen = {f"checked:{key}": {"facts": audit.icon_facts(ICON)}}
+    for decisions, icon, state in (({}, ICON, "undecided"), (yes, ICON, "unchecked"),
+                                   ({**yes, **seen}, ICON, "checked"),
+                                   ({**yes, **seen}, {**ICON, "license": "by"}, "changed"),
+                                   ({**yes, **seen}, {**ICON, "local_path": "/nowhere/cd34.jpg"}, "changed"),
+                                   ({**yes, **seen}, {**ICON, "crawl_status": "quarantined"}, "held"),
+                                   ({key: {"status": "rejected", "name": "x"}}, ICON, "rejected")):
+        assert audit.icon_state(icon, decisions) == state
+
+
+def test_server():
+    with tempfile.TemporaryDirectory() as d:
+        s = site(d)
+        items = build_items([], [{**ICON, "id": 1}], [])
+        server = make_server(items, s.decisions_path, 0, site=s)
+        port = server.server_address[1]
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+
+        def call(method, url, body=None, **headers):
+            c = http.client.HTTPConnection("127.0.0.1", port)
+            c.request(method, url, json.dumps(body) if body is not None else None, headers)
+            r = c.getresponse()
+            data = r.read()
+            return r.status, json.loads(data) if r.getheader("Content-Type") == "application/json" else data
+
+        for page in ("/", "/approve"):
+            assert call("GET", page)[0] == 200
+        assert call("GET", "/history")[1][0]["when"] == "", "not in git"
+        assert call("GET", "/facts")[1] and call("GET", "/lists")[1]["church"]
+        sid = id_of(s, "Undecided")
+        name = {"decisions": {f"name:{sid}": {"name": "Zoë <b>"}}}
+        assert call("POST", "/save", name, Origin="http://evil.example")[0] == 403
+        for bad in ({}, [], {"decisions": []}, {"decisions": {"name:x": 1}}):
+            assert call("POST", "/save", bad)[0] == 400, bad
+        assert call("POST", "/save", name)[0] == 200
+        assert call("GET", f"/saint/{sid}")[1]["name"] == "Zoë <b>"
+        assert call("GET", "/saint/s000500")[0] == 404
+
+        icon = {"key": items[0]["key"], "status": "approved", "name": "Icon", "saints": [], "check": items[0]["check"]}
+        assert call("POST", "/decide", {**icon, "check": {}})[0] == 400
+        assert call("POST", "/decide", icon)[0] == 200
+        assert call("GET", "/audit")[1]["icons"][0]["state"] == "checked", "approving signs it off"
+        with open(s.decisions_path, "a", encoding="utf-8") as fh:
+            fh.write('{"key": "sai')
+        for url in ("/audit", "/data"):
+            status, reply = call("GET", url)
+            assert status == 500 and "line " in reply["error"]
+        server.shutdown()
+        server.server_close()
+
+
+if __name__ == "__main__":
+    for name, test in list(globals().items()):
+        if name.startswith("test_"):
+            test()
+    print("ok")

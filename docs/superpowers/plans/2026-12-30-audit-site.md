@@ -26,7 +26,7 @@
 ## Task 3: Server (`curate.py`, `main.py`)
 
 - `GET /` audit page, `/approve` old page, `/audit`, `/saint/<id>`, `/facts`, `/history`;
-  `POST /save {decisions: {...}}`, `/refresh`. `/decide` signs icons off.
+  `POST /save {decisions: {...}, add: [facts]}`. `/decide` signs icons off.
 - Tests: other origins refused; a save that breaks the release refused and not written; a stale
   sign-off refused; new ids written first.
 
