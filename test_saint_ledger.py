@@ -8,11 +8,12 @@ import asyncio
 import json
 import os
 import tempfile
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 
 from config import Corrections, DatabaseConfig
 from notifications import run_daily_notifications
-from saint_ledger import Claim, SaintLedger, julian_copies
+from feast_days import days_relation, julian_copies, to_julian
+from saint_ledger import Claim, SaintLedger
 from storage import create_storage
 
 
@@ -179,6 +180,16 @@ async def test_merged_names_share_one_saint_and_can_be_split():
     await db.close()
 
 
+async def test_days_relation():
+    assert [days_relation("05-20", f"05-{d:02}") for d in (20, 19, 18, 9, 8, 7, 6, 5)] == [
+        3, 1, 0, 0, 2, 2, 2, 0]
+    assert days_relation("12-25", "01-07") == 2 and days_relation("12-31", "01-01") == 1
+    every = [(date(2024, 1, 1) + timedelta(days=n)).strftime("%m-%d") for n in range(366)]
+    assert all(days_relation(d, j) == 2 for d in every for j in to_julian(d))
+    # Close enough to count as evidence, but not proof that one is the other's copy.
+    assert days_relation("04-28", "05-12") == 2 and "04-28" not in to_julian("05-12")
+
+
 async def test_julian_copies():
     def copies(**days):
         return julian_copies([{"source": s, "value": d} for s, ds in days.items() for d in ds])
@@ -214,7 +225,7 @@ async def test_one_date_per_feast():
 
 async def test_review_of_feasts():
     from main import _suspect_feasts
-    from saint_ledger import feast_divergences
+    from feast_days import feast_divergences
     def claim(saint_id, name, src, value):
         return {"saint_id": saint_id, "canonical_name": name, "claimed_as": name,
                 "source": src, "value": value}

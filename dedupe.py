@@ -16,12 +16,13 @@ import re
 import unicodedata
 from collections import defaultdict
 from dataclasses import dataclass, field
-from datetime import date, datetime, timedelta, timezone
+from datetime import datetime, timedelta, timezone
 from difflib import SequenceMatcher
 from functools import lru_cache
 from typing import Dict, FrozenSet, Iterable, List, NamedTuple, Optional, Set, Tuple
 
 import curation
+from feast_days import days_relation
 from http_client import Http, HttpError
 from orthocal import _strip_honorifics
 from mediawiki import WIKIPEDIA_API_URL, api_get
@@ -238,24 +239,11 @@ def build_saints(rows: Iterable[dict], articles: Dict[str, Tuple[str, str]],
 
 # --- Comparing two -----------------------------------------------------------
 
-def _apart(a: str, b: str) -> int:
-    """Days between two MM-DD, around the year's end."""
-    x, y = (date(2024, int(d[:2]), int(d[3:])).toordinal() for d in (a, b))
-    return min(abs(x - y), 366 - abs(x - y))
-
-
-@lru_cache(maxsize=None)
-def _days_relation(a: str, b: str) -> int:
-    """3 = the same day, 2 = 12-14 apart (the old and new calendar), 1 = next to it, 0 = no."""
-    gap = _apart(a, b)
-    return 3 if gap == 0 else 2 if 12 <= gap <= 14 else 1 if gap == 1 else 0
-
-
 def _days(a: Saint, b: Saint) -> Optional[int]:
     """How well the feast days agree (see above); None when one has none."""
     if not a.days or not b.days:
         return None
-    best = max(_days_relation(x, y) for x in a.days for y in b.days)
+    best = max(days_relation(x, y) for x in a.days for y in b.days)
     # Without a QID both dates come from orthocal, which uses one calendar throughout.
     return 0 if best == 2 and not (a.qid or b.qid) else best
 

@@ -22,7 +22,8 @@ import curation
 import dedupe
 from config import load_config, parse_duration
 from storage import create_storage
-from saint_ledger import SaintLedger, copies_by_saint, feast_divergences, to_julian
+from feast_days import copies_by_saint, feast_divergences, gives_gregorian, to_julian
+from saint_ledger import SaintLedger
 from mediawiki import MediaWikiClient
 from ratelimit import RateLimiter, TokenBucket
 from scraper import Scraper
@@ -108,7 +109,7 @@ def _suspect_feasts(claims, qid_by_id):
     for r in claims:
         if is_orthocal_source(r["source"]):
             calendar.setdefault(r["value"], set()).add(r["claimed_as"])
-        if r["source"] == "curated" or is_orthocal_source(r["source"]):
+        if gives_gregorian(r["source"]):
             sure.add((r["saint_id"], r["value"]))
     copies = copies_by_saint(claims)
     out = {}

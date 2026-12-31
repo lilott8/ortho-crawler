@@ -198,6 +198,8 @@ def test_feast_day_parse():
     assert _parse_month_day("13 November") == "11-13"
     assert _parse_month_day("November 13") == "11-13"
     assert _parse_month_day("January 27") == "01-27"
+    assert _parse_month_day("29 February") == "02-29"
+    assert _parse_month_day("30 February") is None
     assert _parse_month_day("nonsense") is None
     assert _parse_month_day("") is None
 

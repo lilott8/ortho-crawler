@@ -11,12 +11,12 @@ from __future__ import annotations
 import json
 import logging
 from dataclasses import dataclass
-from datetime import date, datetime, timedelta, timezone
-from typing import Dict, Iterable, List, Optional, Sequence, Set, Tuple
+from datetime import datetime, timezone
+from typing import Dict, Iterable, List, Optional, Sequence, Tuple
 
 from config import Corrections
 from db_driver import Queries
-from orthocal import is_orthocal_source
+from feast_days import CURATED, julian_copies
 from storage import Storage
 
 log = logging.getLogger("ortho_scraper.saint_ledger")
@@ -163,7 +163,7 @@ class SaintLedger:
     async def _curated_source(self) -> int:
         if self._curated_id is None:
             state = await self._db.upsert_source(
-                name="curated", base_license="curated", attribution_template=None,
+                name=CURATED, base_license="curated", attribution_template=None,
                 requires_per_item_check=False, notes="Corrections made by a person (decisions.jsonl).")
             self._curated_id = state.source_id
         return self._curated_id
@@ -225,68 +225,6 @@ async def _replace(q: Queries, saint_id: int, field: str, source_id: int, weight
             """INSERT INTO saint_claims (saint_id, field, value, source_id,
                                          weight, license, attribution, observed_at)
                VALUES ($1, $2, $3, $4, $5, $6, $7, $8)""", rows)
-
-
-def to_julian(day: str) -> Set[str]:
-    """A Gregorian MM-DD as the Julian calendar reads it, 13 days earlier: 05-11 is 04-28.
-    Two answers in early March, depending on the leap year."""
-    out = set()
-    for year in (2023, 2024):
-        try:
-            gregorian = date(year, int(day[:2]), int(day[3:]))
-        except ValueError:
-            continue                # February 29 in 2023, or not a date at all
-        out.add((gregorian - timedelta(days=13)).strftime("%m-%d"))
-    return out
-
-
-def julian_copies(claims: Iterable[dict]) -> Set[str]:
-    """Which of one saint's feast days are another of them kept on the Julian calendar.
-
-    We serve the date of a feast kept on the Gregorian calendar (04-28). Kept on the Julian
-    one it falls 13 days later (Gregorian 05-11), and Wikidata mixes those in unlabelled.
-    Having both is the proof. orthocal and the operator never give the later one, so what
-    they say is never a copy."""
-    claims = list(claims)
-    days = {c["value"] for c in claims}
-    sure = {c["value"] for c in claims
-            if c["source"] == "curated" or is_orthocal_source(c["source"])}
-    return {d for d in days - sure if to_julian(d) & days}
-
-
-def feast_divergences(claims, qid_by_id=None):
-    """(name, qid, orthocal dates, other dates) where the two sets share nothing.
-
-    `feast_day` is a union field, so orthocal can only *add* a date — it can never
-    correct a wrong Wikidata P841 one, and the saint ends up commemorated twice a
-    year with one of them wrong. Total disagreement is the signal that a curated
-    `feast` correction is needed. Curated claims are excluded: the operator
-    already ruled there, and re-listing it would nag forever. So are Julian
-    copies, which aren't served.
-    """
-    qid_by_id = qid_by_id or {}
-    copies = copies_by_saint(claims)
-    by_saint = {}
-    for r in claims:
-        if r["source"] == "curated" or r["value"] in copies[r["saint_id"]]:
-            continue
-        e = by_saint.setdefault(r["saint_id"],
-                                {"name": r["canonical_name"], "id": r["saint_id"],
-                                 "oc": set(), "other": set()})
-        key = "oc" if is_orthocal_source(r["source"]) else "other"
-        e[key].add(r["value"])
-    return sorted((e["name"], qid_by_id.get(e["id"]) or "",
-                   sorted(e["oc"]), sorted(e["other"]))
-                  for e in by_saint.values()
-                  if e["oc"] and e["other"] and not (e["oc"] & e["other"]))
-
-
-def copies_by_saint(claims) -> dict:
-    """saint id -> the Julian copies among its feast days."""
-    by_saint = {}
-    for r in claims:
-        by_saint.setdefault(r["saint_id"], []).append(r)
-    return {i: julian_copies(rows) for i, rows in by_saint.items()}
 
 
 def reduce_claims(claims: Iterable[dict]) -> Dict[str, List[dict]]:

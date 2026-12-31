@@ -17,6 +17,7 @@ import curation
 import saint_ids
 from dataset import LISTS, combinable, digest, fact_key, moved
 from dedupe import is_group, read_name
+from feast_days import CURATED
 from orthocal import API_BASE, SOURCE_PREFIX, clean_commemoration, is_orthocal_source, is_rubric
 
 YEAR = 2024                 # any leap year: only for the address of a calendar day
@@ -360,7 +361,7 @@ def build(saints: List[dict], claims: List[dict], bios: List[dict],
         for day in days if person["scope"] == "confirmed" else ():
             if day not in days_of[sid]:
                 seen = next((c for c in by_saint[id_]
-                             if c["source"] == "curated" and c["value"] == day), newest)
+                             if c["source"] == CURATED and c["value"] == day), newest)
                 page = _seen("decisions", f"feast:{qid}", seen)
                 own_entry = entry(_entry_id(f"feast:{qid}:{day}"), person["name"])
                 fact("commemoration_saint", page, "accepted", commemoration=own_entry, saint=sid)

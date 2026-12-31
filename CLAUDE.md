@@ -161,7 +161,8 @@ per-field reducer materializes the winners into `saints.*`. Modules:
   `MULTI_VALUED_FIELDS` union→JSON array, scalars take-top by weight, ties by ledger
   order. `CURATED_WEIGHT`: corrections always win.
   `feast_day` holds the date of a feast kept on the Gregorian calendar, as orthocal gives it.
-  Julian observance = +13 days, added when shown, never stored. `julian_copies` leaves out
+  Julian observance = +13 days, added when shown, never stored. The rules are in
+  `feast_days.py`: `julian_copies` leaves out
   Wikidata's +13 dates when the same saint has the Gregorian one too. Say Julian and
   Gregorian, not "old" and "new" calendar; Revised Julian counts as Gregorian. Unproven ones are listed by `review`.
   `merge` points the duplicate's `merged_into` at the main saint, whose columns are then
@@ -204,7 +205,7 @@ verbatim string is `canonical_name` and `qid` stays NULL. It writes exactly two
 claims, `feast_day` + a cleaned `alt_names` — both FACT_FIELDS, **never prose**
 (the API's `stories` is never fetched). ~1600 of its ~1625 commemorations are
 saints the Wikipedia spine doesn't have; `dedupe` joins the rest to the saint they
-name. `saint_ledger.feast_divergences` flags saints whose orthocal and Wikidata
+name. `feast_days.feast_divergences` flags saints whose orthocal and Wikidata
 dates share nothing (a union field can't self-correct).
 
 **Decisions** (`decisions.jsonl`, `curation.py`): everything a person decided, one line

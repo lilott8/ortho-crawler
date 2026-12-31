@@ -55,9 +55,12 @@ def test_same_day():
     assert together(("Amos (prophet)", ["06-15"], "Q1"), ("Prophet Amos", ["06-15"]))
     assert together(("Polycarp", ["02-23"], "Q1", "Polycarp was bishop of Smyrna."),
                     ("Hieromartyr Polycarp, Bishop of Smyrna", ["02-23"]))
-    # Old-calendar date on one side: 11 February is 24 February.
-    assert together(("Saint Blaise", ["02-24"], "Q1", "Blaise of Sebaste was a physician."),
-                    ("Hieromartyr Blaise of Sebaste", ["02-11"]))
+    # The Julian observance on one side: 11 February is 24 February, give or take a day.
+    for day, fits in (("02-22", False), ("02-23", True), ("02-24", True), ("02-25", True),
+                      ("02-26", False)):
+        assert fits == together(
+            ("Saint Blaise", [day], "Q1", "Blaise of Sebaste was a physician."),
+            ("Hieromartyr Blaise of Sebaste", ["02-11"])), day
     assert together(("Our Holy Father Nikephoros the Lamp (1300)", ["05-04"]),
                     ("Nicephorus the Lamp", ["05-04"]))
     assert together(("Seven Sleepers of Ephesus", ["08-04"], "Q1"),

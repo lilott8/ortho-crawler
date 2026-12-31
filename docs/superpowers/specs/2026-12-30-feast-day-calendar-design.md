@@ -9,7 +9,7 @@ in Gregorian terms; that is worked out when it is shown. Example: Jason is `04-2
 April 28 is Gregorian May 11. Revised Julian counts as Gregorian (identical until 2800). No
 schema change.
 
-**Rule** (`saint_ledger.julian_copies`): when the served column is rebuilt, a date is left
+**Rule** (`feast_days.julian_copies`): when the served column is rebuilt, a date is left
 out if the same saint also has the date 13 days earlier. A date from orthocal or from a
 correction is never left out. Claims stay in the ledger untouched, so nothing is lost.
 Measured on 2026-12-30: 31 dates of 30 approved saints, each read by eye.

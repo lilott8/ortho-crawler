@@ -16,10 +16,11 @@ from dataclasses import dataclass, field
 
 import curation
 from config import select_policy
+from feast_days import feast_divergences
 from http_client import Http
 from orthocal import (ORTHOCAL_ATTRIBUTION, ORTHOCAL_LICENSE, clean_commemoration,
                       fetch_tradition_year, is_orthocal_source, source_name)
-from saint_ledger import Claim, SaintLedger, feast_divergences
+from saint_ledger import Claim, SaintLedger
 from saint_rule import classify
 from saint_sources import (ORTHODOXWIKI_LICENSE, WIKIPEDIA_LICENSE, build_name_index,
                            fetch_saint_records, match_biblical_title, normalize_name,

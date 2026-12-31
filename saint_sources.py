@@ -12,6 +12,7 @@ from __future__ import annotations
 import logging
 import re
 from dataclasses import dataclass, field
+from datetime import date
 from typing import AsyncIterator, List, Optional, Tuple
 
 from config import SaintsConfig
@@ -61,9 +62,10 @@ def _parse_month_day(label: str):
     month = next((num for name, num in _MONTHS.items() if name in low), None)
     daym = re.search(r"\b(\d{1,2})\b", label)
     if month and daym:
-        day = int(daym.group(1))
-        if 1 <= day <= 31:
-            return f"{month:02d}-{day:02d}"
+        try:
+            return date(2024, month, int(daym.group(1))).strftime("%m-%d")   # a leap year
+        except ValueError:
+            pass
     return None
 
 
