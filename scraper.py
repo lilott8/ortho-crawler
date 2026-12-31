@@ -63,6 +63,7 @@ class RunStats:
     unchanged: int = 0
     to_crawl: int = 0
     crawled: int = 0
+    failed: int = 0
     content_bytes: int = 0
     contributors: int = 0
     media_downloaded: int = 0
@@ -242,6 +243,8 @@ class Scraper:
         log.info("  Discovery : %d pages across %d categories", s.discovered, s.categories)
         log.info("  Selection : %d crawled (%d new, %d changed, %d forced) | %d unchanged",
                  s.crawled, s.new, s.changed, s.forced, s.unchanged)
+        if s.failed:
+            log.warning("  Failed    : %d page(s) not fetched; the next run tries again", s.failed)
         log.info("  Content   : %s of wikitext | %d contributors recorded | %.1f pages/s",
                  _fmt_bytes(s.content_bytes), s.contributors, rate)
         log.info("  Media     : %d downloaded (%s), %d already-on-disk, %d skipped, %d failed",
@@ -281,6 +284,16 @@ class Scraper:
                  len(gone), len(candidates) - len(gone))
 
     async def _crawl_batch(self, pageids: List[int], discovered: Dict[int, dict]) -> None:
+        try:
+            await self._fetch_and_store(pageids, discovered)
+        except HttpError as exc:   # one bad batch shouldn't kill the run
+            # Nothing of it is stored, so the next run selects these pages again.
+            log.warning("Skipping a batch of %d page(s) until the next run: %s",
+                        len(pageids), exc)
+            self._stats.failed += len(pageids)
+            self._progress["done"] += len(pageids)
+
+    async def _fetch_and_store(self, pageids: List[int], discovered: Dict[int, dict]) -> None:
         contents = await self._client.fetch_pages(pageids)
 
         media_by_page: Dict[int, List[str]] = {}

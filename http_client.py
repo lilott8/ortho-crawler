@@ -2,7 +2,8 @@
 
 One policy, for JSON and for files: requests are rate-limited; 5xx, 429, network
 errors, timeouts and broken JSON are retried with jittered exponential backoff;
-any other 4xx is final. Whatever goes wrong, callers see :class:`HttpError`.
+any other 4xx is final. A 429 holds back every request to that host. Whatever goes
+wrong, callers see :class:`HttpError`.
 """
 
 from __future__ import annotations
@@ -11,9 +12,11 @@ import asyncio
 import json
 import logging
 import random
+import time
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
-from typing import Any, AsyncIterator, Awaitable, Callable, Optional
+from typing import Any, AsyncIterator, Awaitable, Callable, Dict, Optional
+from urllib.parse import urlsplit
 
 import aiohttp
 
@@ -24,6 +27,8 @@ log = logging.getLogger("ortho_scraper.http")
 
 # Longest we'll sit out a 429, in seconds; Wikipedia asks for up to a minute.
 MAX_RETRY_AFTER = 120
+# First wait after a 429 that doesn't say how long; doubles with each try.
+DEFAULT_RETRY_AFTER = 30
 
 
 class HttpError(Exception):
@@ -60,12 +65,15 @@ class Download:
 class Http:
     def __init__(self, session: aiohttp.ClientSession, limiter: RateLimiter,
                  max_retries: int = 3, retry_backoff: float = 1.0,
-                 sleep: Callable[[float], Awaitable[None]] = asyncio.sleep):
+                 sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
+                 clock: Callable[[], float] = time.monotonic):
         self._session = session
         self._limiter = limiter
         self._max_retries = max_retries
         self._retry_backoff = retry_backoff
         self._sleep = sleep
+        self._clock = clock
+        self._paused_until: Dict[str, float] = {}   # by host, after a 429
         self.stats = HttpStats()
 
     async def get_json(self, url: str, params: Optional[dict] = None,
@@ -95,12 +103,16 @@ class Http:
         return got
 
     async def _get(self, url: str, params, headers, read):
+        host = urlsplit(url).netloc
         attempt = 0
         while True:
             attempt += 1
             self.stats.http_attempts += 1
             try:
                 async with self._limiter:
+                    # Checked last, so requests that were already queued wait too.
+                    while (left := self._paused_until.get(host, 0.0) - self._clock()) > 0:
+                        await self._sleep(left)
                     async with self._session.get(url, params=params, headers=headers) as resp:
                         if resp.status >= 400:
                             raise HttpError(f"GET {url}: HTTP {resp.status}", resp.status,
@@ -118,11 +130,17 @@ class Http:
                 raise error
             self.stats.retries += 1
             delay = self._retry_backoff * (2 ** (attempt - 1))
-            if error.status == 429 and error.retry_after.isdigit():
-                delay = max(delay, min(int(error.retry_after), MAX_RETRY_AFTER))
+            if error.status == 429:
+                told = int(error.retry_after) if error.retry_after.isdigit() \
+                    else DEFAULT_RETRY_AFTER * 2 ** (attempt - 1)
+                delay = max(delay, min(told, MAX_RETRY_AFTER))
             delay += random.uniform(0, self._retry_backoff * (2 ** (attempt - 1)))
             log.debug("%s; retry %d/%d in %.1fs", error, attempt, self._max_retries, delay)
-            await self._sleep(delay)
+            if error.status == 429:
+                self._paused_until[host] = max(self._paused_until.get(host, 0.0),
+                                               self._clock() + delay)
+            else:
+                await self._sleep(delay)
 
 
 @asynccontextmanager
