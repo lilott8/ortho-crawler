@@ -160,6 +160,15 @@ class MetAdapter(SourceAdapter):
         log.info("[met_api] emitted %d record(s).", emitted)
 
 
+async def _pages_or_skip(http: Http, url: str, params: dict, what: str) -> AsyncIterator[dict]:
+    """Like ``api_pages``, but a failure ends only this query, not the whole source."""
+    try:
+        async for data in api_pages(http, url, params):
+            yield data
+    except HttpError as exc:
+        log.warning("Skipping the rest of %r: %s", what, exc)
+
+
 class WikimediaAdapter(SourceAdapter):
     """Wikimedia Commons: search the File namespace, read per-file license tags.
 
@@ -180,14 +189,14 @@ class WikimediaAdapter(SourceAdapter):
         for term in terms:
             if emitted >= self._cfg.max_files:
                 break
-            async for data in api_pages(self._http, COMMONS_API_URL, {
+            async for data in _pages_or_skip(self._http, COMMONS_API_URL, {
                     "action": "query",
                     "generator": "search",
                     "gsrsearch": term,
                     "gsrnamespace": "6",        # File:
                     "gsrlimit": "50",
                     "prop": "imageinfo",
-                    "iiprop": "url|extmetadata|mime"}):
+                    "iiprop": "url|extmetadata|mime"}, term):
                 pages = data.get("query", {}).get("pages", [])
                 for page in pages:
                     if emitted >= self._cfg.max_files:
@@ -257,11 +266,15 @@ class WikipediaCategoryAdapter(SourceAdapter):
             if emitted >= self._cfg.max_files:
                 break
             batch = file_titles[i:i + 50]
-            data = await api_get(self._http, WIKIPEDIA_API_URL, {
-                "action": "query",
-                "titles": "|".join(batch),
-                "prop": "imageinfo", "iiprop": "url|mime|extmetadata",
-            })
+            try:
+                data = await api_get(self._http, WIKIPEDIA_API_URL, {
+                    "action": "query",
+                    "titles": "|".join(batch),
+                    "prop": "imageinfo", "iiprop": "url|mime|extmetadata",
+                })
+            except HttpError as exc:
+                log.warning("[wikipedia] skipping %d file(s): %s", len(batch), exc)
+                continue
             for page in data.get("query", {}).get("pages", []):
                 if emitted >= self._cfg.max_files:
                     break
@@ -296,11 +309,11 @@ class WikipediaCategoryAdapter(SourceAdapter):
         """BFS the category: collect article lead images, recurse subcats to depth."""
         if len(lead) >= self._cfg.max_files:
             return
-        async for data in api_pages(self._http, WIKIPEDIA_API_URL, {
+        async for data in _pages_or_skip(self._http, WIKIPEDIA_API_URL, {
                 "action": "query",
                 "generator": "categorymembers", "gcmtitle": category,
                 "gcmtype": "page", "gcmlimit": "50",
-                "prop": "pageimages", "piprop": "name"}):
+                "prop": "pageimages", "piprop": "name"}, category):
             for p in data.get("query", {}).get("pages", []):
                 pi = p.get("pageimage")
                 if not pi:
@@ -314,10 +327,10 @@ class WikipediaCategoryAdapter(SourceAdapter):
                 return
         if depth <= 0:
             return
-        async for data in api_pages(self._http, WIKIPEDIA_API_URL, {
+        async for data in _pages_or_skip(self._http, WIKIPEDIA_API_URL, {
                 "action": "query",
                 "list": "categorymembers", "cmtitle": category,
-                "cmtype": "subcat", "cmlimit": "50"}):
+                "cmtype": "subcat", "cmlimit": "50"}, category):
             for m in data.get("query", {}).get("categorymembers", []):
                 title = m.get("title")
                 if not title or title in seen_cats:

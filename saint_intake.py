@@ -333,7 +333,10 @@ async def run_calendar(config, db, http: Http) -> None:
             notes=f"orthocal.info {tradition} calendar, {oc.year} "
                   f"(fixed Menaion; names + dates only, no prose).")
         days, failed = await fetch_tradition_year(http, oc.year, tradition)
-        per_tradition[tradition] = (src.source_id, days, not failed)
+        # Names with a day in a month we couldn't read: what we have of them isn't all.
+        gaps = {c["claimed_as"] for c in prior
+                if c["source"] == source_name(tradition) and c["value"][:2] in failed}
+        per_tradition[tradition] = (src.source_id, days, gaps)
         log.info("[calendar] %s: %d commemoration(s) across the year.",
                  tradition, len(days))
 
@@ -349,12 +352,12 @@ async def run_calendar(config, db, http: Http) -> None:
             else:
                 stats.created += 1
             alias = clean_commemoration(name)
-            for source_id, days, complete in per_tradition.values():
+            for source_id, days, gaps in per_tradition.values():
                 dates = sorted(days.get(name) or ())
                 if not dates:
                     continue
                 # Facts, not prose: no license, servable by the FACT_FIELDS rule.
-                claims = {"feast_day": Claim(dates, complete=complete)}
+                claims = {"feast_day": Claim(dates, complete=name not in gaps)}
                 stats.feast_claims += len(dates)
                 if alias:
                     claims["alt_names"] = Claim([alias])

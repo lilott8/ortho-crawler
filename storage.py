@@ -386,13 +386,15 @@ class Storage:
         return [r["user_id"] for r in rows]
 
     async def record_event(self, target_type: str, target_id: int,
-                           event_type: str, event_date: Optional[str]) -> Optional[int]:
-        """Insert an event; return its id, or None if it already existed."""
+                           event_type: str, event_date: Optional[str]) -> int:
+        """Insert an event and return its id. One that exists already happened again:
+        it is now news to those who followed in the meantime as well."""
         async with self.driver.transaction() as q:
             return await q.fetchval(
                 """INSERT INTO events (target_type, target_id, event_type, event_date)
                    VALUES ($1, $2, $3, $4)
-                   ON CONFLICT (target_type, target_id, event_type, event_date) DO NOTHING
+                   ON CONFLICT (target_type, target_id, event_type, event_date)
+                       DO UPDATE SET created_at = EXCLUDED.created_at
                    RETURNING id""", target_type, target_id, event_type, event_date)
 
     async def sync_recurring_events(self) -> int:

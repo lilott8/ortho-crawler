@@ -11,7 +11,7 @@ import asyncio
 from types import SimpleNamespace
 
 from config import IconSourceConfig
-from icon_sources import OpenverseAdapter
+from icon_sources import OpenverseAdapter, WikimediaAdapter, WikipediaCategoryAdapter
 from license_gate import APPROVED, QUARANTINED, LicenseGate, Source
 
 
@@ -23,6 +23,35 @@ class _FakeHttp:
     async def get_json(self, url, params=None):
         self.calls.append(params)
         return self._pages.pop(0)
+
+
+def test_one_refused_query_is_skipped():
+    """A search term, category or batch of files that fails must not end the source."""
+    refused = {"error": {"code": "cirrussearch-too-busy-error"}}
+
+    class Wiki:
+        def __init__(self, broken):
+            self.broken = broken
+
+        async def get_json(self, url, params, **_):
+            if self.broken in params.values():
+                return refused
+            if params.get("list") == "categorymembers":
+                return {"query": {"categorymembers": [{"title": "Category:A"}, {"title": "Category:B"}]
+                                  if params["cmtitle"] == "Category:Top" else []}}
+            if "gcmtitle" in params:
+                return {"query": {"pages": [{"title": "Of " + params["gcmtitle"][9:],
+                                             "pageimage": params["gcmtitle"][9:] + ".jpg"}]}}
+            title = params.get("gsrsearch") or params["titles"].split("|")[-1]
+            return {"query": {"pages": [{"title": title, "imageinfo": [{"url": "http://x/" + title}]}]}}
+
+    async def titles(adapter):
+        return [r.title async for r in adapter.records()]
+
+    cfg = IconSourceConfig(name="w", search_terms=["A", "B"], category="Category:Top",
+                           subcat_depth=1, max_files=60)
+    assert asyncio.run(titles(WikimediaAdapter(cfg, Wiki("A")))) == ["B"]
+    assert asyncio.run(titles(WikipediaCategoryAdapter(cfg, Wiki("Category:A")))) == ["Of B"]
 
 
 def test_adapter_dedup_and_pagination():
@@ -82,6 +111,7 @@ def test_gate_approves_allowed_and_quarantines_nc():
 
 
 if __name__ == "__main__":
+    test_one_refused_query_is_skipped()
     test_adapter_dedup_and_pagination()
     test_gate_approves_allowed_and_quarantines_nc()
     print("OK")

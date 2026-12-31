@@ -17,7 +17,7 @@ from typing import AsyncIterator, List, Optional, Tuple
 
 from config import SaintsConfig
 from http_client import Http, HttpError
-from mediawiki import WIKIDATA_API_URL, WIKIPEDIA_API_URL, api_get
+from mediawiki import WIKIDATA_API_URL, WIKIPEDIA_API_URL, ApiError, api_get
 from saint_story import intro, tell
 
 log = logging.getLogger("ortho_scraper.saint_sources")
@@ -124,7 +124,12 @@ async def resolve_feast_md(day_qid: str, http: Http, cache: dict):
     share the same feast day). None if it isn't a day; a failed lookup raises."""
     if day_qid in cache:
         return cache[day_qid]
-    ent = await _wbget(day_qid, "labels", http)
+    try:
+        ent = await _wbget(day_qid, "labels", http)
+    except ApiError as exc:
+        if exc.code != "no-such-entity":
+            raise
+        ent = None              # deleted: an answer, not an outage
     label = ((ent or {}).get("labels", {}).get("en", {}) or {}).get("value")
     md = _parse_month_day(label)
     cache[day_qid] = md

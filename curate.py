@@ -77,7 +77,7 @@ def build_pairs(plan, saints, rows: List[dict], claims: List[dict],
                                        b["qid"] or b["canonical_name"])
         if key in out:
             return
-        days = [own_days.get(r["canonical_name"], set()) if joined
+        days = [own_days.get(r["canonical_name"], set()) if joined or r["merged_into"]
                 else set(r["feast_day"]) for r in (a, b)]
         s, t = by_name.get(a["canonical_name"]), by_name.get(b["canonical_name"])
         article = s.article if s and t and s.article == t.article else None

@@ -103,6 +103,10 @@ class ApiError(HttpError):
     """MediaWiki answered 200, but with an error about the request itself."""
     transient = False
 
+    def __init__(self, error: dict):
+        super().__init__(f"API error: {error}")
+        self.code = error.get("code", "")
+
 
 async def api_get(http: Http, url: str, params: dict) -> dict:
     """One answer from a MediaWiki ``api.php``. Every failure is an :class:`HttpError`,
@@ -110,7 +114,7 @@ async def api_get(http: Http, url: str, params: dict) -> dict:
     data = await http.get_json(url, {**params, "format": "json", "formatversion": "2"},
                                retry_if=_is_passing)
     if "error" in data:
-        raise ApiError(f"API error: {data['error']}")
+        raise ApiError(data["error"])
     return data
 
 

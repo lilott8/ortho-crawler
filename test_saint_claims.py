@@ -559,14 +559,14 @@ async def test_calendar_feasts():
 async def test_failed_month_keeps_its_days():
     from config import load_config
 
-    down = set()
+    down, dates = set(), {7: 23, 9: 22}
 
     class Http:
         async def get_json(self, url):
             year, month = map(int, url.rstrip("/").split("/")[-2:])
             if (year, month) in down:
                 raise HttpError("down")
-            day = {7: 23, 9: 22}.get(month)
+            day = dates.get(month)
             return [{"year": year, "month": month, "day": day, "saints": ["Phocas"]}] if day else []
 
     with tempfile.TemporaryDirectory() as d:
@@ -581,6 +581,12 @@ async def test_failed_month_keeps_its_days():
                 down.update(failing)
                 await saint_intake.run_calendar(config, db, Http())
                 assert {c["value"] for c in await db.feast_day_claims()} == {"07-23", "09-22"}, failing
+            # A day that moved in a month we did read is replaced, whatever else failed.
+            down.clear()
+            down.add((2024, 1))
+            dates[7] = 24
+            await saint_intake.run_calendar(config, db, Http())
+            assert {c["value"] for c in await db.feast_day_claims()} == {"07-24", "09-22"}
         finally:
             await db.close()        # or its thread keeps a failed run alive
 
@@ -632,7 +638,9 @@ async def test_failed_lookups_take_nothing_away():
             for http.failure in (HttpError("down", status=503), {"error": {"code": "readonly"}}):
                 for http.broken in ({"Q11"}, {"Q10", "Q11"}, {"Q1"}, {"query"}, {"parse"}):
                     assert await run() == whole, (http.failure, http.broken)
-            http.failure = None
+            # A feast item that was deleted is no outage, so what else is gone does go.
+            http.days["Q12"], http.broken = "", {"Q12"}
+            http.failure = {"error": {"code": "no-such-entity"}}
             del http.days["Q11"]                      # really gone, not just unreachable
             assert await run() == (["04-28"], ["Iason"])
         finally:

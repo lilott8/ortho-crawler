@@ -80,6 +80,15 @@ async def test_only_news_since_following(w):
     assert await w.notify() == []
 
 
+async def test_linked_later_the_same_day(w):
+    icon = await w.icon("a")                                 # approved, saint not found yet
+    await w.db.driver.execute("UPDATE events SET created_at = '2020-01-01 00:00:00'")
+    await w.follow(1, w.nicholas)
+    await icon_added(w.db, icon)
+    await w.db.link_icon_saint(icon, w.nicholas)
+    assert await w.notify() == [(1, [icon])] and await w.notify() == []
+
+
 async def test_withdrawn_icon_is_silent_and_never_repeated(w):
     await w.follow(1, w.nicholas)
     icon = await w.icon("a", w.nicholas)

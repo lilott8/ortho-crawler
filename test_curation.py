@@ -21,7 +21,7 @@ import curation
 import export
 import main
 from curate import build_items, build_pairs, make_server
-from dedupe import build_saints, plan
+from dedupe import Plan, build_saints, plan
 
 
 def saint(id, qid, name="Name", **kw):
@@ -239,6 +239,11 @@ def test_pairs():
     assert not unclear["auto"] and unclear["why"] == "Feast days differ."
     planned = got["Kevin, Abbot of Glendalough = Kevin of Glendalough"]
     assert planned["auto"] and not planned["joined"] and "06-03" in planned["why"]
+    # Decided to be somebody else but not split yet: its row is blank, its claims aren't.
+    apart = Plan([], [("Marcos of Ephesus", "Jonah")])
+    side = build_pairs(apart, saints, rows, [{"claimed_as": "Marcos of Ephesus", "value": "01-19"}],
+                       {})[0]["sides"][0]
+    assert side["feast_days"] == ["01-19"], side
     done = got["Marcos of Ephesus = Mark of Ephesus"]
     assert done["joined"] and done["sides"][0]["feast_days"] == ["01-19"], "its own days"
     assert {i["key"] for i in items} > set(ruled), "a decided pair can be looked up again"
