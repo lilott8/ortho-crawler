@@ -103,6 +103,12 @@ Flat module layout; the crawl pipeline lives in `scraper.py`.
   Signing off (`checked:`) stores `dataset.digest` of each fact seen: changing what `digest`
   covers, or `icon_facts`, un-checks everything a person checked. Page text goes in through
   `h()` as text, never as HTML. Self-check: `test_audit.py`.
+- `runners.py` — the site's Runners page (drawn in `audit.html`). `Runs` starts `main.py` as a
+  process, one at a time, with settings as `--set KEY=JSON`; it never writes the config file.
+  A new subcommand or a config knob worth changing needs an entry in `RUNNERS`/`_FIELDS` (never a
+  secret). Progress is read from log lines like `[n/total pct%`: keep that shape. A run that
+  writes saints holds the lock the site's own joins use. The process stops when its stdin
+  closes, so nothing crawls without the site. Self-check: `test_runners.py`.
 - `saint_rule.py` — `run_saints` approves/rejects clear cases into `decisions.jsonl` with
   `"auto": true`, only for keys with no entry (hand decisions always win, nothing flips).
   A failed Wikidata lookup (`facts is None`) must never count as "not a saint".
