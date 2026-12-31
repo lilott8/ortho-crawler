@@ -5,17 +5,15 @@ Offline. Run: ./.venv/bin/python test_dedupe.py
 from __future__ import annotations
 
 import asyncio
-import json
 import os
 import tempfile
-from types import SimpleNamespace
 
 import curation
-import dedupe
-import main
-from config import Corrections, DatabaseConfig, SaintsConfig
-from dedupe import is_group, _years, build_saints, fetch_articles, fold, plan
-from http_client import HttpConfig, HttpError
+from config import DatabaseConfig
+from dedupe import (apply, build_saints, fetch_articles, fold, is_group, plan, preview,
+                    _years)
+from http_client import HttpError
+from saint_ledger import Claim, SaintLedger
 from storage import create_storage
 
 
@@ -170,57 +168,96 @@ def test_reading_names():
     assert _years("Saint Porphyrios (1991) (Nov. 19 OC)") == (1991, 1991)
 
 
-def test_command_joins_splits_and_obeys_corrections():
-    async def go():
-        db = await create_storage(DatabaseConfig(
-            backend="sqlite", path=os.path.join(tempfile.mkdtemp(), "t.db")))
+class Wikipedia:
+    """Knows no article; ``down`` fails every request."""
+    down = False
+
+    async def get_json(self, url, params, **_):
+        if self.down:
+            raise HttpError("down")
+        return {"query": {}}
+
+
+def decided(same=(), different=()):
+    return {curation.pair_key(*pair): {"status": status, "pair": list(pair)}
+            for status, pairs in ((curation.SAME, same), (curation.DIFFERENT, different))
+            for pair in pairs}
+
+
+async def with_db(test):
+    with tempfile.TemporaryDirectory() as d:
+        db = await create_storage(DatabaseConfig(backend="sqlite", path=os.path.join(d, "t.db")))
         try:
             await db.apply_schema()
-            await db.upsert_saint_by_qid("Q1", "Jason of Thessalonica")
-            for name in ("Jason of Thessolonica", "Somebody Else"):
-                await db.upsert_saint(name)
-
-            path = os.path.join(tempfile.mkdtemp(), "d.jsonl")
-
-            async def visible(dry_run=False, same=(), different=()):
-                if os.path.exists(path):
-                    os.remove(path)
-                curation.append(path, {
-                    curation.pair_key(*pair): {"status": status, "pair": list(pair)}
-                    for status, pairs in ((curation.SAME, same), (curation.DIFFERENT, different))
-                    for pair in pairs})
-                cfg = SimpleNamespace(
-                    scraper=SimpleNamespace(user_agent="t", http=HttpConfig()),
-                    saints=SaintsConfig(curation_path=path), corrections=Corrections())
-                await main.run_dedupe(cfg, db, dry_run=dry_run)
-                return {s["canonical_name"] for s in await db.all_saint_names()}
-
-            everyone = {"Jason of Thessalonica", "Jason of Thessolonica", "Somebody Else"}
-            joined = everyone - {"Jason of Thessolonica"}
-            assert await visible(dry_run=True) == everyone, "a dry run changes nothing"
-            assert await visible() == joined
-            assert await visible() == joined, "running again is safe"
-            assert await visible(different=[("Q1", "Jason of Thessolonica")]) == everyone
-            assert await visible(same=[("Somebody Else", "Q1"), ("No One", "Q1")]) == {
-                "Jason of Thessalonica"}
-            # The pair works in both directions.
-            assert await visible(different=[("Jason of Thessolonica", "Q1"),
-                                            ("Q1", "Somebody Else")]) == everyone
-            assert await visible(same=[("Jason of Thessolonica", "Q1")]) == joined
-            assert await visible(same=[("Somebody Else", "Q1")]) == {"Jason of Thessalonica"}
-            # Wikidata turns out to know the merged one separately.
-            await db.upsert_saint_by_qid("Q2", "Somebody Else")
-            assert await visible() == joined
+            await test(db)
         finally:
             await db.close()
 
-    async def no_wikipedia(names, http, db):
-        return {}
-    real, dedupe.fetch_articles = dedupe.fetch_articles, no_wikipedia
-    try:
-        asyncio.run(go())
-    finally:
-        dedupe.fetch_articles = real
+
+async def check_apply(db):
+    await db.upsert_saint_by_qid("Q1", "Jason of Thessalonica")
+    for name in ("Jason of Thessolonica", "Somebody Else"):
+        await db.upsert_saint(name)
+    http = Wikipedia()
+
+    async def visible(**pairs):
+        expected = await preview(db, http, decided(**pairs))
+        rows = await db.all_saint_names(include_merged=True)
+        assert await preview(db, http, decided(**pairs)) == expected
+        assert await db.all_saint_names(include_merged=True) == rows, "looking changes nothing"
+        done = await apply(db, http, decided(**pairs))
+        assert done[:3] == expected[:3], "a preview says what will happen"
+        again = await apply(db, http, decided(**pairs))
+        assert (again.split, again.join, again.plan.merges) == ([], [], []), "running again is safe"
+        return {s["canonical_name"] for s in await db.all_saint_names()}
+
+    everyone = {"Jason of Thessalonica", "Jason of Thessolonica", "Somebody Else"}
+    joined = everyone - {"Jason of Thessolonica"}
+    assert await visible() == joined
+    assert await visible(different=[("Q1", "Jason of Thessolonica")]) == everyone
+    assert await visible(same=[("Somebody Else", "Q1"), ("No One", "Q1")]) == {
+        "Jason of Thessalonica"}
+    # The pair works in both directions.
+    assert await visible(different=[("Jason of Thessolonica", "Q1"),
+                                    ("Q1", "Somebody Else")]) == everyone
+    http.down = True
+    assert await visible(same=[("Jason of Thessolonica", "Q1")]) == joined, "needs no Wikipedia"
+    http.down = False
+    assert await visible(same=[("Somebody Else", "Q1")]) == {"Jason of Thessalonica"}
+    # Wikidata turns out to know the merged one separately.
+    await db.upsert_saint_by_qid("Q2", "Somebody Else")
+    assert await visible() == joined
+    assert await visible(same=[("Q1", "Q2")]) == joined, "two Wikidata ids are two saints"
+
+
+async def check_preview_counts_a_join_once(db):
+    """A pair somebody decided on that the rules would join as well."""
+    for name in ("Jason of Thessalonica", "Jason of Thessolonica"):
+        await db.upsert_saint(name)
+    got = await preview(db, Wikipedia(), decided(
+        same=[("Jason of Thessalonica", "Jason of Thessolonica")]))
+    assert len(got.join) == 1 and got.plan.merges == [], got
+
+
+async def check_preview_sees_the_days_of_a_split(db):
+    """Split off, a name has its own feast day again, which can fit somebody else."""
+    source = (await db.upsert_source("orthocal_slavic", "MIT", None, False)).source_id
+    ledger = SaintLedger(db)
+    main = await db.upsert_saint_by_qid("Q1", "Peter of Damascus")
+    await db.upsert_saint_by_qid("Q2", "Mary of Egypt")
+    name = await db.upsert_saint("Ven. Mary of Egypt")
+    await ledger.contribute(name, source, 150, feast_day=Claim(["04-01"]))
+    await ledger.merge("Ven. Mary of Egypt", main)
+    pairs = decided(different=[("Q1", "Ven. Mary of Egypt")])
+    expected = await preview(db, Wikipedia(), pairs)
+    assert expected.split == ["Ven. Mary of Egypt"]
+    assert (await apply(db, Wikipedia(), pairs))[:3] == expected[:3]
+
+
+def test_apply_and_preview():
+    for check in (check_apply, check_preview_counts_a_join_once,
+                  check_preview_sees_the_days_of_a_split):
+        asyncio.run(with_db(check))
 
 
 def test_wikipedia_lookup():

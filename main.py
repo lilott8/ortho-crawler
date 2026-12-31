@@ -127,80 +127,24 @@ def _suspect_feasts(claims, qid_by_id):
     return sorted((*key, who) for key, who in out.items())
 
 
-def _decided_pairs(config, status) -> list:
+async def _dedupe(config, db, step) -> dedupe.Outcome:
+    """``dedupe.preview`` or ``dedupe.apply`` with everything decided so far."""
     path = config.saints.curation_path
-    return curation.pairs(curation.load(path), status) if path else []
-
-
-async def _plan_dedupe(config, db):
-    """(what to join and what is unclear, the saints it was decided on)"""
-    rows = await db.all_saint_names(include_merged=True)
-    names = [r["canonical_name"] for r in rows if not r["merged_into"] and not r["qid"]]
     async with _open_http(config, config.saints.rate_limit) as http:
-        articles = await dedupe.fetch_articles(names, http, db)
-    saints = dedupe.build_saints(rows, articles, _decided_pairs(
-        config, curation.DIFFERENT))
-    return dedupe.plan(saints), saints
+        return await step(db, http, curation.load(path) if path else {})
 
 
 async def run_dedupe(config, db, dry_run: bool = False) -> str:
-    """Join the different names of one saint (see dedupe.py). Undoable: a pair
-    decided to be different is split again."""
-    ledger = SaintLedger(db, config.corrections)
-    rows = await db.all_saint_names(include_merged=True)
-    by_id = {r["id"]: r for r in rows}
-    find = {k: r for r in rows for k in (r["qid"], r["canonical_name"]) if k}
-    main = {r["id"]: r["merged_into"] or r["id"] for r in rows}
-
-    def main_of(row):
-        while main[row["id"]] != row["id"]:
-            row = by_id[main[row["id"]]]
-        return row
-
-    # A saint that got its own QID since it was merged is somebody in his own right,
-    # until the evidence says otherwise again.
-    split = [r for r in rows if r["merged_into"] and r["qid"]]
-    for a, b in _decided_pairs(config, curation.DIFFERENT):
-        if a in find and b in find and main_of(find[a]) is main_of(find[b]):
-            split += [r for r in (find[a], find[b]) if r["merged_into"]]
-    for row in split:
-        main[row["id"]] = row["id"]
-    split = list(dict.fromkeys(r["canonical_name"] for r in split))
-    join = []
-    for a, b in _decided_pairs(config, curation.SAME):
-        if a not in find or b not in find:
-            log.warning("[dedupe] %r + %r not joined: no saint called %r.",
-                        a, b, a if a not in find else b)
-            continue
-        loser, winner = sorted((main_of(find[a]), main_of(find[b])),
-                               key=lambda r: (r["qid"] is not None, -r["id"]))
-        if loser is winner:
-            continue
-        if loser["qid"]:
-            log.warning("[dedupe] %r + %r not joined: that would join two Wikidata ids.", a, b)
-            continue
-        main[loser["id"]] = winner["id"]
-        join.append((loser["canonical_name"], winner["canonical_name"]))
-    if not dry_run:
-        for name in split:
-            await ledger.split(name)
-        for name, winner in join:
-            await ledger.merge(name, find[winner]["id"])
-
-    plan, _ = await _plan_dedupe(config, db)
+    """Join the different names of one saint (see dedupe.py)."""
+    done = await _dedupe(config, db, dedupe.preview if dry_run else dedupe.apply)
     if dry_run:
-        for name, winner in join + plan.merges:
+        for name, winner in done.join + done.plan.merges:
             print(f"{name}  ->  {winner}")
-        for name in split:
+        for name in done.split:
             print(f"{name}  ->  its own entry again")
-    else:
-        for name, winner in plan.merges:
-            await ledger.merge(name, find[winner]["id"])
-            log.info("[dedupe] %s -> %s", name, winner)
-    summary = (f"{len(join) + len(plan.merges)} name(s) joined to their saint, "
-               f"{len(split)} split, {len(plan.unsure)} pair(s) unclear")
-    log.info("[dedupe] %s%s (decide them in `curate`).", "Would have: " if dry_run else "", summary)
-    return summary
+    log.info("[dedupe] %s%s (decide them in `curate`).",
+             "Would have: " if dry_run else "", done.summary())
+    return done.summary()
 
 
 async def run_stats(config, db) -> None:
@@ -245,7 +189,7 @@ async def run_review(config, db) -> None:
     # Names that may be one saint, and saints whose orthocal and Wikidata feast days
     # disagree completely.
     claims = await db.feast_day_claims()
-    candidates = (await _plan_dedupe(config, db))[0].unsure
+    candidates = (await _dedupe(config, db, dedupe.preview)).plan.unsure
     qids = {s["id"]: s.get("qid") for s in saints}
     divergences = feast_divergences(claims, qids)
     suspects = _suspect_feasts(claims, qids)
@@ -429,11 +373,11 @@ def main_curate(args) -> int:
                 await ledger.split(name)
             for name, winner_id in join:
                 await ledger.merge(name, winner_id)
-            plan, saints = await _plan_dedupe(config, db)
+            now = await _dedupe(config, db, dedupe.preview)
             site.feed(await db.all_saint_names(include_merged=True), await db.dataset_claims(),
                       await db.export_saints(), await db.audit_icons())
             return await load_items(db) + build_pairs(
-                plan, saints, await db.all_saint_names(include_merged=True),
+                now.plan, now.saints, await db.all_saint_names(include_merged=True),
                 await db.feast_day_claims(), curation.load(args.curation)), done
         finally:
             await db.close()

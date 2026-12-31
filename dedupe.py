@@ -3,7 +3,8 @@
 "Saint Jason", "Jason of the Seventy" and "Jason of Thessolonica" are one man, and
 "Peter of Damascus" is two. No single clue settles that, so a merge needs evidence
 (see ``_evidence``) and nothing that speaks against it (``_conflict``), and exactly one
-saint it fits. Everything else plausible is left to a human.
+saint it fits. Everything else plausible is left to a human, whose answers come first:
+:func:`apply` carries out those, then what follows from them; :func:`preview` only looks.
 
 Design and measurements: docs/superpowers/specs/2026-12-29-saint-dedupe-design.md
 """
@@ -20,10 +21,13 @@ from difflib import SequenceMatcher
 from functools import lru_cache
 from typing import Dict, FrozenSet, Iterable, List, NamedTuple, Optional, Set, Tuple
 
+import curation
 from http_client import Http, HttpError
 from orthocal import _strip_honorifics
 from mediawiki import WIKIPEDIA_API_URL, api_get
+from saint_ledger import SaintLedger
 from saint_sources import _BIBLICAL_RE, _BIBLICAL_TITLE_RE
+from storage import Storage
 
 log = logging.getLogger("ortho_scraper.dedupe")
 
@@ -508,3 +512,111 @@ async def fetch_articles(names: Iterable[str], http: Http, db) -> Dict[str, Tupl
                  min(i + 50, len(titles)), len(titles))
     return {n: next((t, found[t]) for t in ts if t in found)
             for n, ts in wanted.items() if any(t in found for t in ts)}
+
+
+# --- Carrying it out ---------------------------------------------------------
+
+class Outcome(NamedTuple):
+    split: List[str]                        # decided: an entry of its own again
+    join: List[Tuple[str, str]]             # decided: (name, main saint's name)
+    plan: Plan                              # what follows by itself after that
+    saints: List[Saint]                     # what the plan was made on
+
+    def summary(self) -> str:
+        return (f"{len(self.join) + len(self.plan.merges)} name(s) joined to their saint, "
+                f"{len(self.split)} split, {len(self.plan.unsure)} pair(s) unclear")
+
+
+async def preview(db: Storage, http: Http, decisions: Dict[str, dict]) -> Outcome:
+    """What :func:`apply` would do. Changes no saint; Wikipedia's answers are kept."""
+    rows = await db.all_saint_names(include_merged=True)
+    split, join = _decided(rows, decisions)
+    rows = _carried_out(rows, split, join, await db.feast_day_claims())
+    return Outcome(split, join, *await _plan(rows, db, http, decisions))
+
+
+async def apply(db: Storage, http: Http, decisions: Dict[str, dict]) -> Outcome:
+    """Split and join as decided in ``decisions.jsonl``, then join what is clearly one
+    saint. Undoable: a pair decided to be different is split again. Safe to repeat, also
+    after stopping halfway."""
+    ledger = SaintLedger(db, curation.corrections(decisions))
+    rows = await db.all_saint_names(include_merged=True)
+    ids = {r["canonical_name"]: r["id"] for r in rows}
+    split, join = _decided(rows, decisions)
+    for name in split:
+        await ledger.split(name)
+    for name, winner in join:
+        await ledger.merge(name, ids[winner])
+    # Read again: splitting and joining changed whose feast days are whose.
+    rows = await db.all_saint_names(include_merged=True)
+    done = Outcome(split, join, *await _plan(rows, db, http, decisions))
+    for name, winner in done.plan.merges:
+        await ledger.merge(name, ids[winner])
+        log.info("[dedupe] %s -> %s", name, winner)
+    return done
+
+
+async def _plan(rows: List[dict], db: Storage, http: Http,
+                decisions: Dict[str, dict]) -> Tuple[Plan, List[Saint]]:
+    names = [r["canonical_name"] for r in rows if not r["merged_into"] and not r["qid"]]
+    saints = build_saints(rows, await fetch_articles(names, http, db),
+                          curation.pairs(decisions, curation.DIFFERENT))
+    return plan(saints), saints
+
+
+def _decided(rows: List[dict], decisions: Dict[str, dict]
+             ) -> Tuple[List[str], List[Tuple[str, str]]]:
+    """(names to split off, names to join to a main saint) to get to what was decided."""
+    by_id = {r["id"]: r for r in rows}
+    find = {k: r for r in rows for k in (r["qid"], r["canonical_name"]) if k}
+    main = {r["id"]: r["merged_into"] or r["id"] for r in rows}
+
+    def main_of(row):
+        while main[row["id"]] != row["id"]:
+            row = by_id[main[row["id"]]]
+        return row
+
+    # A saint that got its own QID since it was merged is somebody in his own right,
+    # until the evidence says otherwise again.
+    split = [r for r in rows if r["merged_into"] and r["qid"]]
+    for a, b in curation.pairs(decisions, curation.DIFFERENT):
+        if a in find and b in find and main_of(find[a]) is main_of(find[b]):
+            split += [r for r in (find[a], find[b]) if r["merged_into"]]
+    for row in split:
+        main[row["id"]] = row["id"]
+    join = []
+    for a, b in curation.pairs(decisions, curation.SAME):
+        if a not in find or b not in find:
+            log.warning("[dedupe] %r + %r not joined: no saint called %r.",
+                        a, b, a if a not in find else b)
+            continue
+        loser, winner = sorted((main_of(find[a]), main_of(find[b])),
+                               key=lambda r: (r["qid"] is not None, -r["id"]))
+        if loser is winner:
+            continue
+        if loser["qid"]:
+            log.warning("[dedupe] %r + %r not joined: that would join two Wikidata ids.", a, b)
+            continue
+        main[loser["id"]] = winner["id"]
+        join.append((loser["canonical_name"], winner["canonical_name"]))
+    return list(dict.fromkeys(r["canonical_name"] for r in split)), join
+
+
+def _carried_out(rows: List[dict], split: List[str], join: List[Tuple[str, str]],
+                 claims: List[dict]) -> List[dict]:
+    """The rows as they'd be after that."""
+    # ponytail: close, not exact: a split name lacks its own aliases and text, and its main
+    # saint still has its days. Exact needs the ledger's reducer run without writing.
+    by_name = {r["canonical_name"]: dict(r) for r in rows}
+    for name in split:
+        by_name[name].update(merged_into=None, feast_day=sorted(
+            {c["value"] for c in claims if c["claimed_as"] == name}))
+    for name, winner in join:
+        loser, main = by_name[name], by_name[winner]
+        for row in by_name.values():
+            if row["merged_into"] == loser["id"]:
+                row["merged_into"] = main["id"]
+        loser["merged_into"] = main["id"]
+        for column in ("alt_names", "feast_day"):
+            main[column] = list(dict.fromkeys(main[column] + loser[column]))
+    return list(by_name.values())
