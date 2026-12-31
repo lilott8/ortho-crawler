@@ -571,7 +571,7 @@ list behind it. Everything can be searched, filtered and sorted.
   the saint returns to the list. Keys: A accepts, J and K move through a list.
 - **Icons** work the same way: approving one signs off its title, license, credit and image.
   Those approved before this existed still need it.
-- **To merge**, tick facts under "Facts". "Same saint: join" makes the saints they belong to
+- **To merge**, tick facts under "Facts" (Shift+click ticks all between). "Same saint: join" makes the saints they belong to
   one, with everything about them; only one of them may have a Wikidata id. "Separate" on the
   saint's page undoes it. "Same fact: combine" keeps one of several facts of one saint that
   say the same; it takes over the sources of the others, which are rejected.
