@@ -359,6 +359,7 @@ class OcaConfig:
     year: int = 2028            # a leap year, for February 29
     other_year: int = 2026      # an entry on another date here moves with Pascha
     folder: str = "build/oca"   # every day read; delete it to read them anew
+    pages_per_run: int = 60     # ten minutes; the next run goes on from there
     weight: int = 150
     # robots.txt: Crawl-delay: 10
     rate_limit: RateLimitConfig = field(default_factory=lambda: RateLimitConfig(
@@ -622,6 +623,7 @@ def _load_oca(conf) -> OcaConfig:
     # The speed isn't a setting: it's what oca.org asks for.
     return OcaConfig(enabled=bool(node.get("enabled", False)), year=year, other_year=other_year,
                      folder=expand_path(str(node.get("folder", d.folder))),
+                     pages_per_run=int(node.get("pages_per_run", d.pages_per_run)),
                      weight=int(node.get("weight", d.weight)))
 
 

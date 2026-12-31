@@ -100,7 +100,7 @@ continuously-running process, and `icons`/`all` additionally take
 # When and where saints were born and died, from Wikidata (for the data set):
 ./.venv/bin/python main.py life --config scraper.conf
 
-# The Orthodox Church in America's calendar. About two hours the first time:
+# The Orthodox Church in America's calendar, ten minutes of it a run:
 ./.venv/bin/python main.py oca --config scraper.conf
 
 # Orthodox feast days from the orthocal.info calendar (the fixed Menaion) —
@@ -120,7 +120,7 @@ continuously-running process, and `icons`/`all` additionally take
 # Read-only worklist: lines for `decisions.jsonl` for the needs-review pile:
 ./.venv/bin/python main.py review --config scraper.conf
 
-# Everything in one supervised process (wiki, saints, life, calendar, dedupe, icons,
+# Everything in one supervised process (wiki, saints, life, calendar, oca, dedupe, icons,
 # then notify — 'enrich' is skipped, 'saints' already covers it):
 ./.venv/bin/python main.py all --config scraper.conf --loop 6h
 ```
@@ -527,9 +527,10 @@ says which church: the Orthodox Church in America. `oca` reads its page for ever
 years and keeps the entries that are on the same date in both. Only names and dates are
 taken; its texts and pictures are "all rights reserved".
 
-It asks once every 10 seconds, as the site's robots.txt wants, so the first run takes about
-two hours. Every day read is saved in `oca.folder`: a stopped run carries on, and a later one
-asks nothing until you delete the folder.
+It asks once every 10 seconds, as the site's robots.txt wants, so nobody should wait for all
+731 pages. Each run (also as part of `all`) reads `oca.pages_per_run` of them, 60 or ten
+minutes by default, saves them in `oca.folder`, and imports every day it has. After 13 runs
+the year is complete, and later ones ask nothing until you delete the folder.
 
 An entry joins its saint as orthocal's do, through `dedupe`. One that may be a saint we
 already have, but isn't surely, gets no saint in the data set until you decide the pair on

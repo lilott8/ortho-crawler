@@ -40,7 +40,7 @@ python3 -m venv .venv
 ```
 
 One subcommand per operation: `wiki`, `icons`, `saints`, `enrich`, `life`, `calendar`, `oca`,
-`dedupe`, `notify`, `stats`, `review`, `all` (wiki→saints→life→calendar→dedupe→icons→notify
+`dedupe`, `notify`, `stats`, `review`, `all` (wiki→saints→life→calendar→oca→dedupe→icons→notify
 in sequence), `curate`, `export`, `dataset`. See the README's "Usage" section for the full list and
 which flags each accepts.
 
@@ -173,7 +173,8 @@ per-field reducer materializes the winners into `saints.*`. Modules:
   right become `disputed`. Self-check: `test_saint_life.py`.
 - `oca.py` — `oca`: oca.org's calendar, titles and dates only (its texts are "all rights
   reserved"), one request per 10 seconds as its robots.txt asks: never make that a setting.
-  Not in `all`. `feast_days.is_calendar` says which sources are churches' calendars.
+  A run reads `oca.pages_per_run` pages and imports the days it has; days not read yet withdraw
+  nothing. `feast_days.is_calendar` says which sources are churches' calendars.
   Entries on one day are different people (`dedupe.told_apart`); a name only oca.org gives
   that may be a known saint gets no saint in the data set (`dedupe.maybe_known`).
   Self-check: `test_oca.py`.

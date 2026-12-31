@@ -337,8 +337,8 @@ async def run_oca(config, db, http: Http) -> None:
         requires_per_item_check=False,
         notes="oca.org, the Orthodox Church in America's calendar (names + dates only).")
     days, failed = await oca.fetch_calendar(http, config.oca.year, config.oca.other_year,
-                                            config.oca.folder)
-    log.info("[calendar] oca.org: %d commemoration(s), %d day(s) couldn't be read.",
+                                            config.oca.folder, config.oca.pages_per_run)
+    log.info("[calendar] oca.org: %d commemoration(s), %d day(s) not read yet.",
              len(days), len(failed))
     await _take_calendars(config, db, {oca.SOURCE: (src.source_id, days, failed)},
                           config.oca.weight)

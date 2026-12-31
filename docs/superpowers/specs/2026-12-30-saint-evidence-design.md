@@ -25,8 +25,8 @@ matching alone can't confirm them.
 
 - **oca.org:** its robots.txt asks for 10 seconds between requests, so one at a time and no
   faster. Only the title and number of each entry are kept, never its text or pictures, which
-  are "all rights reserved". Each day's entries are saved to a folder, so a run that stops
-  carries on. Not part of `all`: two years take about two hours, and it hardly changes.
+  are "all rights reserved". Each day's entries are saved to a folder. A run reads ten
+  minutes' worth and imports the days it has, so nobody waits for the two hours it all takes.
 - **Movable feasts:** only an entry on the same date in both years is imported.
 - **Dates** are written as EDTF with the calendar Wikidata states. What can't be written
   exactly is left out, not rounded.

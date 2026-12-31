@@ -264,7 +264,6 @@ def _print_worklist(saint_names, owiki_titles, possible_duplicates=(), divergenc
             line(f"feast:{qid}", f"{name}: {day}, or {earlier} with {who}", days=[], remove=[])
 
 
-# 'oca' stays out of 'all' too: it takes hours, and its calendar hardly changes.
 # The loopable ingest subcommands (as opposed to the read-only stats/review
 # reports and the one-shot export). 'all' runs these except 'enrich', which
 # 'saints' already covers internally when orthodoxwiki_weight > 0.
@@ -274,7 +273,7 @@ _INGEST_FUNCS = {"wiki": run_wiki, "icons": run_icons, "saints": run_saints,
 # 'dedupe' needs everything 'saints' and 'calendar' bring; both sit before 'notify' so the new feast days reach sync_recurring_events
 # in the same pass.
 # Icons link only to saints that already exist, so saints come first.
-_ALL_SEQUENCE = ["wiki", "saints", "life", "calendar", "dedupe", "icons", "notify"]
+_ALL_SEQUENCE = ["wiki", "saints", "life", "calendar", "oca", "dedupe", "icons", "notify"]
 # New names arrive with these, so their duplicates are joined right away.
 _THEN_DEDUPE = ("saints", "calendar", "oca")
 
@@ -451,8 +450,8 @@ def _build_parser() -> argparse.ArgumentParser:
                         "commemorations themselves) from the fixed Menaion.")
 
     sub.add_parser("oca", parents=[loopable, decisions],
-                   help="The Orthodox Church in America's calendar, from oca.org. About two "
-                        "hours the first time; carries on if stopped.")
+                   help="The Orthodox Church in America's calendar, from oca.org: about ten "
+                        "minutes of it a run, until the whole year is read.")
 
     dedupe_p = sub.add_parser("dedupe", parents=[loopable, decisions],
                               help="Join different names of one saint. Also runs after "
@@ -473,7 +472,7 @@ def _build_parser() -> argparse.ArgumentParser:
                         "needs-review pile, and approved saints with little text.")
 
     all_p = sub.add_parser("all", parents=[loopable, decisions],
-                           help="Run wiki, saints, life, calendar, dedupe, icons, then notify in "
+                           help="Run wiki, saints, life, calendar, oca, dedupe, icons, then notify in "
                                 "sequence (enrich is already covered by saints).")
     all_p.add_argument("--force-recrawl", action="store_true",
                        help="Icons: ignore icons.recrawl_after and re-fetch every "

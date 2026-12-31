@@ -45,8 +45,8 @@ def test_page():
     assert oca.day_page(2028, "12-06") == "https://www.oca.org/saints/lives/2028/12/06"
 
 
-def fetch(site, folder):
-    return asyncio.run(oca.fetch_calendar(site, 2028, 2026, folder))
+def fetch(site, folder, pages=1000):
+    return asyncio.run(oca.fetch_calendar(site, 2028, 2026, folder, pages))
 
 
 def test_calendar():
@@ -71,6 +71,15 @@ def test_calendar():
             site.down = set()
             assert fetch(site, folder)[0] == days
     with tempfile.TemporaryDirectory() as folder:
+        # A little each run: every day read counts at once, and nothing is asked twice.
+        site.asked.clear()
+        got, unread = fetch(site, folder, pages=5)
+        assert len(site.asked) == 5 and len(unread) == 364, (site.asked, len(unread))
+        assert got == {"Saint Somebody & Friend": {"01-01", "01-02"}}, got
+        for _ in range(146):
+            got, unread = fetch(site, folder, pages=5)
+        assert got == days and not unread and len(site.asked) == len(set(site.asked)) == 731
+    with tempfile.TemporaryDirectory() as folder:
         # A site that is down isn't asked 731 times, and a page without entries isn't believed.
         site.down, site.asked = {"all"}, []
         assert fetch(site, folder)[0] == {} and len(site.asked) == 5
@@ -82,6 +91,7 @@ def test_run():
         config = load_config("scraper.conf")
         config.database = DatabaseConfig(backend="sqlite", path=os.path.join(tmp, "t.db"))
         config.oca.enabled, config.oca.folder = True, os.path.join(tmp, "days")
+        config.oca.pages_per_run = 1000
         db = await create_storage(config.database)
         await db.apply_schema()
         try:

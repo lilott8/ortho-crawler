@@ -50,7 +50,7 @@ _GENERIC = frozenset("""
     abbot abbess igumen monk nun hermit ascetic anchorite hesychast confessor unmercenary
     wonderworker wonder worker thaumaturgus enlightener equal king queen prince princess
     tsar emperor empress right believing rt blv first church biblical figure century
-    archangel archdeacon elder hierarch fool christ passion bearer new newly younger neomartyr """.split())
+    monastic also called archangel archdeacon elder hierarch fool christ passion bearer new newly younger neomartyr """.split())
 # These do tell two apart: "George the New" is somebody other than George.
 _NEWER = re.compile(r"(?i)\b(?:new|younger|neo-?martyr)\b")
 # A commemoration of something that happened, not another name for the person.
@@ -282,7 +282,7 @@ def _conflict(a: Saint, b: Saint) -> bool:
                 return True
     for p, q in ((a, b), (b, a)):
         if p.years and len(q.about_years) >= 1 and not q.years:
-            early, late = min(q.about_years) - 60, max(q.about_years) + 60
+            early, late = min(q.about_years) - 60, max(q.about_years) + 80     # a birth, perhaps
             if all(hi < early or lo > late for lo, hi in p.years):
                 return True
     return False
@@ -360,7 +360,10 @@ def _evidence(a: Saint, b: Saint, only_ones: Set[str]) -> int:
         named = a.own.epithets - _GREAT_SEES or _same_year(a, b)
         if days == 1 or (days is None and equal and named):
             return 3
-        return 1 if equal else 0
+        # "Adrian of Poshekhonye, Yaroslavl" only says more than "Adrian of Poshekhonye".
+        fewer = min(a.own.epithets, b.own.epithets, key=len)
+        return int(equal or bool(named and fewer) and len(_shared(fewer, a.own.epithets)) ==
+                   len(_shared(fewer, b.own.epithets)) == len(fewer))
     if days is None and not newer and first in only_ones and a.own.first == b.own.first:
         # The roster has one Jason, so "Saint Jason" is him.
         return 2 if _only_one_fits(a, b) or _only_one_fits(b, a) else 1
@@ -368,12 +371,20 @@ def _evidence(a: Saint, b: Saint, only_ones: Set[str]) -> int:
 
 
 def told_apart(claims: Iterable[dict]) -> List[Tuple[str, str]]:
-    """Names oca.org lists side by side on one day: whoever wrote it means two saints."""
-    by_day = defaultdict(set)
+    """Names oca.org means two saints by: side by side on one day, or on different days with
+    nothing in common but the first name ("George of Mytilene", "George of Pisidia")."""
+    by_day, by_first = defaultdict(set), defaultdict(set)
     for c in claims:
         if c["source"] == oca.SOURCE and c.get("field", "feast_day") == "feast_day":
             by_day[c["value"]].add(c["claimed_as"])
-    return sorted({p for names in by_day.values() for p in combinations(sorted(names), 2)})
+            by_first[read_name(c["claimed_as"]).first].add(c["claimed_as"])
+    pairs = {p for names in by_day.values() for p in combinations(sorted(names), 2)}
+    for first, names in by_first.items():
+        for a, b in combinations(sorted(names), 2) if first else ():
+            x, y = read_name(a).epithets, read_name(b).epithets
+            if x and y and not _shared(x, y) and not (_EVENT.search(a) or _EVENT.search(b)):
+                pairs.add((a, b))
+    return sorted(pairs)
 
 
 def _closeness(a: Saint, b: Saint) -> float:

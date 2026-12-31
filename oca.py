@@ -2,8 +2,8 @@
 
 One page per day, each entry with a title and a number of its own. Only those two are kept:
 the texts and pictures are "all rights reserved". robots.txt asks for 10 seconds between
-requests, so two years take about two hours; each day is saved, and a run that was stopped
-carries on where it was.
+requests, which makes two years two hours, so each run reads some of it, saves it, and
+the next goes on from there.
 """
 
 from __future__ import annotations
@@ -37,15 +37,20 @@ def read_page(page: str) -> List[Tuple[str, str]]:
             for title, number in _ENTRY.findall(page)]
 
 
-async def _read_day(http: Optional[Http], day: date, folder: str) -> Optional[List[Tuple[str, str]]]:
-    """The day's entries, saved or from the site; None when they can't be had now.
-    Without ``http`` only a saved day is read."""
-    path = os.path.join(folder, f"{day}.json")
-    if os.path.exists(path):
-        with open(path, encoding="utf-8") as fh:
+def _saved(day: date, folder: str) -> Optional[List[Tuple[str, str]]]:
+    try:
+        with open(_path(day, folder), encoding="utf-8") as fh:
             return [tuple(e) for e in json.load(fh)]
-    if http is None:
+    except FileNotFoundError:
         return None
+
+
+def _path(day: date, folder: str) -> str:
+    return os.path.join(folder, f"{day}.json")
+
+
+async def _ask(http: Http, day: date, folder: str) -> Optional[List[Tuple[str, str]]]:
+    """The day's entries from the site, saved for next time; None when it didn't work."""
     try:
         got = await http.get_bytes(day_page(day.year, day.strftime("%m-%d")))
     except HttpError as exc:
@@ -58,6 +63,7 @@ async def _read_day(http: Optional[Http], day: date, folder: str) -> Optional[Li
 
     def save() -> None:
         os.makedirs(folder, exist_ok=True)
+        path = _path(day, folder)
         with open(path + ".new", "w", encoding="utf-8") as fh:
             json.dump(entries, fh, ensure_ascii=False)
         os.replace(path + ".new", path)
@@ -65,40 +71,36 @@ async def _read_day(http: Optional[Http], day: date, folder: str) -> Optional[Li
     return entries
 
 
-def _days(year: int) -> List[date]:
-    first = date(year, 1, 1)
-    return [first + timedelta(n) for n in range((date(year + 1, 1, 1) - first).days)]
-
-
-async def fetch_calendar(http: Http, year: int, other_year: int, folder: str
+async def fetch_calendar(http: Http, year: int, other_year: int, folder: str, pages: int
                          ) -> Tuple[Dict[str, Set[str]], Set[str]]:
-    """({title: {MM-DD, ...}}, days that couldn't be read) for a leap ``year``. An entry on
-    another date in ``other_year`` moves with Pascha or the weekday, and is left out."""
-    seen: Dict[int, Dict[str, Dict[str, str]]] = {}
-    failed: Set[str] = set()
-    in_a_row = 0
-    for y in (year, other_year):
-        seen[y] = {}
-        for day in _days(y):
-            entries = await _read_day(http, day, folder)
-            in_a_row = 0 if entries is not None else in_a_row + 1
-            if in_a_row == 5 and http:
-                log.warning("[oca] five days in a row failed; using only what is saved.")
-                http = None
-            md = day.strftime("%m-%d")
-            if entries is None:
-                failed.add(md)
-            else:
-                seen[y][md] = dict(entries)
-            if day.day == 1:
-                log.info("[oca] reading %s.", day.strftime("%B %Y"))
+    """({title: {MM-DD, ...}}, days not read yet) for a leap ``year``. An entry on another
+    date in ``other_year`` moves with Pascha or the weekday, and is left out. Asks for at
+    most ``pages`` days; the next run goes on from there."""
     out: Dict[str, Set[str]] = {}
-    for md, entries in seen[year].items():
-        if md in failed:
+    unread: Set[str] = set()
+    asked = in_a_row = 0
+    first = date(year, 1, 1)
+    for n in range(366):
+        day = first + timedelta(n)
+        md = day.strftime("%m-%d")
+        # A common year keeps the saints of February 29 the day before, so nothing to compare.
+        dates = [day] if md == "02-29" else [day, day.replace(year=other_year)]
+        read = []
+        for d in dates:         # both years together, so that each day read can be used
+            entries = await asyncio.to_thread(_saved, d, folder)
+            if entries is None and asked < pages and in_a_row < 5:
+                asked += 1
+                entries = await _ask(http, d, folder)
+                in_a_row = in_a_row + 1 if entries is None else 0
+                if in_a_row == 5:
+                    log.warning("[oca] five days in a row failed; using only what is saved.")
+            read.append(entries)
+        if None in read:
+            unread.add(md)
             continue
-        for number, title in entries.items():
-            # A common year keeps the saints of February 29 the day before.
-            fixed = md == "02-29" or number in seen[other_year].get(md, {})
-            if fixed and title and not is_rubric(title):
+        there = {number for number, _ in read[-1]}
+        for number, title in read[0]:
+            if number in there and title and not is_rubric(title):
                 out.setdefault(title, set()).add(md)
-    return out, failed
+    log.info("[oca] asked for %d page(s); %d of 366 days read so far.", asked, 366 - len(unread))
+    return out, unread
