@@ -335,8 +335,9 @@ class SaintsConfig:
     """Saint roster ingestion from a Wikipedia list article (no icons/licensing)."""
     enabled: bool = False
     wikipedia_articles: List[str] = field(
-        default_factory=lambda: ["List of Eastern Orthodox saints"])
-    max_records: int = 500
+        default_factory=lambda: [f"List of Eastern Orthodox saints ({part})"
+                                 for part in ("A–G", "H–M", "N–S", "T–Z")])
+    max_records: int = 3000
     # Weight of Wikipedia bio claims in the per-field reducer.
     wikipedia_weight: int = 100
     # Weight of OrthodoxWiki bios that tell a full story — above Wikipedia, so they win.
