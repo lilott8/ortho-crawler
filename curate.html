@@ -5,7 +5,13 @@
 <title>Approve saints, icons and duplicates</title>
 <style>
   :root { color-scheme: light dark; }
-  body { font: 16px/1.5 system-ui; max-width: 760px; margin: 0 auto; padding: 16px 16px 96px; }
+  body { font: 16px/1.5 system-ui; margin: 0; padding-bottom: 96px; --width: 760px; }
+  body > :not(nav, footer) { box-sizing: border-box; max-width: var(--width); margin: 0 auto; padding: 16px 16px 0; }
+  /* The same bar as in audit.html. */
+  nav { position: sticky; top: 0; z-index: 5; display: flex; gap: 4px; flex-wrap: wrap; padding: 8px 20px; font-size: 15px;
+        background: light-dark(#fff, #191919); border-bottom: 1px solid light-dark(#e7e7e7, #303030); }
+  nav a { padding: 6px 12px; border-radius: 6px; color: light-dark(#666, #9c9c9c); text-decoration: none; }
+  nav a[aria-current] { color: light-dark(#191919, #efefef); background: light-dark(#efefef, #262626); font-weight: 600; }
   header { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
   header span { margin-left: auto; }
   img { display: block; max-width: 100%; max-height: 55vh; margin: 12px auto; }
@@ -24,9 +30,14 @@
   #sides h2 { font-size: 18px; margin: 0; }
   #sides p { margin: 8px 0; }
   #sides .text { white-space: pre-wrap; max-height: 40vh; overflow: auto; }
-  body.pair { max-width: 1100px; }
+  body.pair { --width: 1100px; }
   [hidden] { display: none !important; }
 </style>
+<nav aria-label="Pages">
+  <a href="/#/">Overview</a><a href="/#/todo">To do</a><a href="/#/saints">Saints</a><a href="/#/entries">Calendar</a>
+  <a href="/#/facts">Facts</a><a href="/#/icons">Icons</a><a href="/#/release">Release</a><a href="/#/history">History</a>
+  <a href="/approve" aria-current="page">Approve for the app</a>
+</nav>
 <header>
   <select id="kind" aria-label="What to review">
     <option value="saint">Saints</option><option value="icon">Icons</option>
@@ -36,7 +47,6 @@
   </select>
   <input id="find" type="search" aria-label="Search by name" placeholder="Search by name">
   <span id="count" role="status"></span>
-  <a href="/">Overview</a>
 </header>
 <main>
 <div id="pair">

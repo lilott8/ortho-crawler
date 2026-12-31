@@ -7,6 +7,7 @@ from __future__ import annotations
 import http.client
 import json
 import os
+import re
 import tempfile
 import threading
 
@@ -191,7 +192,14 @@ def test_server():
             return r.status, json.loads(data) if r.getheader("Content-Type") == "application/json" else data
 
         for page in ("/", "/approve"):
-            assert call("GET", page)[0] == 200
+            status, body = call("GET", page)
+            assert status == 200 and b'<nav' in body
+        # The approval page has its own copy of the bar: it must offer every page.
+        links = re.findall(r'\["(\w*)", "([\w ]+)"\]', re.search(
+            r"const NAV = (.*);", call("GET", "/")[1].decode())[1])
+        assert len(links) > 5
+        for page, title in links:
+            assert f'<a href="/#/{page}">{title}</a>' in call("GET", "/approve")[1].decode(), title
         assert call("GET", "/history")[1][0]["when"] == "", "not in git"
         assert call("GET", "/facts")[1] and call("GET", "/lists")[1]["church"]
         sid = id_of(s, "Undecided")
