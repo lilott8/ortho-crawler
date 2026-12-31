@@ -16,6 +16,7 @@ from types import SimpleNamespace
 
 from config import (Corrections, DatabaseConfig, HttpConfig, LicensePolicy, SaintsConfig,
                     select_policy)
+import saint_intake
 from http_client import HttpError
 from icon_pipeline import IconPipeline, IconRunStats
 from icon_sources import RawRecord
@@ -304,89 +305,73 @@ def test_thin_saints():
 async def test_orthodoxwiki_story_choice():
     """A full OrthodoxWiki story beats Wikipedia, a stub doesn't; the exact title beats
     a looser one; text left by an earlier wrong match goes, but not after an outage."""
-    import main
     story = "He was a [[bishop]] who healed the sick. " * 40
-    lookups = {"fail": False}
-    async def fake_resolve(title, http):
-        if lookups["fail"]:
-            raise RuntimeError("down")
-    orig, main.resolve_qid = main.resolve_qid, fake_resolve
-    try:
-        tmp = os.path.join(tempfile.mkdtemp(), "s.db")
-        db = await create_storage(DatabaseConfig(backend="sqlite", path=tmp))
-        await db.apply_schema()
-        wiki = await db.upsert_source("wikipedia", "CC-BY-SA-4.0", None, False)
-        owiki = await db.upsert_source("orthodoxwiki", "CC-BY-SA-2.5", None, False)
-        ledger, ids = SaintLedger(db), {}
-        for n, name in enumerate(["Jason", "Zeno", "Boniface I"], 1):
-            ids[name] = await db.upsert_saint_by_qid(f"Q{n}", name)
-            await ledger.contribute(ids[name], wiki.source_id, 100, bio=Claim(
-                [f"Wikipedia on {name}, a disciple."], "CC-BY-SA-4.0", "wp"))
-        await ledger.contribute(ids["Boniface I"], owiki.source_id, 150, bio=Claim(
-            ["Another Boniface."], "CC-BY-SA-2.5", "ow"))
-        for n, (title, text) in enumerate([("Jason", "Exact. " + story), ("Apostle Jason", story),
-                                           ("Zeno", "Zeno was a bishop."), ("Boniface", story)], 1):
-            await db.driver._conn.execute(
-                "INSERT INTO pages (pageid, title, url, namespace, content, attribution, "
-                "first_seen, last_seen) VALUES (?, ?, 'http://x', 0, ?, 'ow', 't', 't')",
-                (n, title, text))
-        await db.driver._conn.commit()
-        cfg = SimpleNamespace(
-            scraper=SimpleNamespace(user_agent="t/0.1 (a@b.c)", http=HttpConfig()),
-            saints=SaintsConfig(), corrections=Corrections(owiki_qid={"Boniface": "Q99"}))
+    http = FakeWiki()
+    tmp = os.path.join(tempfile.mkdtemp(), "s.db")
+    db = await create_storage(DatabaseConfig(backend="sqlite", path=tmp))
+    await db.apply_schema()
+    wiki = await db.upsert_source("wikipedia", "CC-BY-SA-4.0", None, False)
+    owiki = await db.upsert_source("orthodoxwiki", "CC-BY-SA-2.5", None, False)
+    ledger, ids = SaintLedger(db), {}
+    for n, name in enumerate(["Jason", "Zeno", "Boniface I"], 1):
+        ids[name] = await db.upsert_saint_by_qid(f"Q{n}", name)
+        await ledger.contribute(ids[name], wiki.source_id, 100, bio=Claim(
+            [f"Wikipedia on {name}, a disciple."], "CC-BY-SA-4.0", "wp"))
+    await ledger.contribute(ids["Boniface I"], owiki.source_id, 150, bio=Claim(
+        ["Another Boniface."], "CC-BY-SA-2.5", "ow"))
+    for n, (title, text) in enumerate([("Jason", "Exact. " + story), ("Apostle Jason", story),
+                                       ("Zeno", "Zeno was a bishop."), ("Boniface", story)], 1):
+        await db.driver._conn.execute(
+            "INSERT INTO pages (pageid, title, url, namespace, content, attribution, "
+            "first_seen, last_seen) VALUES (?, ?, 'http://x', 0, ?, 'ow', 't', 't')",
+            (n, title, text))
+    await db.driver._conn.commit()
+    cfg = SimpleNamespace(
+        scraper=SimpleNamespace(user_agent="t/0.1 (a@b.c)", http=HttpConfig()),
+        saints=SaintsConfig(enabled=True), corrections=Corrections(owiki_qid={"Boniface": "Q99"}))
 
-        async def bio(name):
-            return (await _saint(db, ids[name]))["bio_text"]
-        await db.driver.execute("UPDATE pages SET title = 'Unknown' WHERE pageid = 3")
-        lookups["fail"] = True
-        await main._enrich_from_orthodoxwiki(cfg, db)
-        assert await bio("Boniface I") == "Another Boniface."        # outage: nothing removed
-        lookups["fail"] = False
-        await db.driver.execute("UPDATE pages SET title = 'Zeno' WHERE pageid = 3")
-        await main._enrich_from_orthodoxwiki(cfg, db)
-        assert (await bio("Jason")).startswith("Exact. He was a bishop"), await bio("Jason")
-        assert (await bio("Zeno")).startswith("Wikipedia"), await bio("Zeno")
-        assert (await bio("Boniface I")).startswith("Wikipedia"), await bio("Boniface I")
-        await db.close()
-    finally:
-        main.resolve_qid = orig
+    async def bio(name):
+        return (await _saint(db, ids[name]))["bio_text"]
+    await db.driver.execute("UPDATE pages SET title = 'Unknown' WHERE pageid = 3")
+    for http.failure in (HttpError("down"), {"error": {"code": "internal_api_error_X"}}):
+        await saint_intake.run_enrich(cfg, db, http)
+        assert await bio("Boniface I") == "Another Boniface."    # outage: nothing removed
+    http.failure = None
+    await db.driver.execute("UPDATE pages SET title = 'Zeno' WHERE pageid = 3")
+    await saint_intake.run_enrich(cfg, db, http)
+    assert (await bio("Jason")).startswith("Exact. He was a bishop"), await bio("Jason")
+    assert (await bio("Zeno")).startswith("Wikipedia"), await bio("Zeno")
+    assert (await bio("Boniface I")).startswith("Wikipedia"), await bio("Boniface I")
+    await db.close()
 
 
 async def test_orthodoxwiki_qid_match():
     """A page whose title matches no name/alias still attaches via QID resolution,
     and only because the resolved QID equals an already-seeded saint."""
-    import main
-    async def fake_resolve(title, http):
-        return "Q43216" if title == "Ioannes Chrysostomos" else None
-    orig = main.resolve_qid
-    main.resolve_qid = fake_resolve
-    try:
-        tmp = os.path.join(tempfile.mkdtemp(), "q.db")
-        db = await create_storage(DatabaseConfig(backend="sqlite", path=tmp))
-        await db.apply_schema()
-        await db.upsert_source("wikipedia", "CC-BY-SA-4.0", None, False)
-        sid = await db.upsert_saint_by_qid("Q43216", "John Chrysostom")
-        # A title that won't normalize-match "John Chrysostom" or any alias.
-        await db.driver._conn.execute(
-            "INSERT INTO pages (pageid, title, url, namespace, content, attribution, "
-            "first_seen, last_seen) VALUES (1, 'Ioannes Chrysostomos', 'http://x', 0, "
-            "'He was a [[bishop]].', 'OrthodoxWiki', 't', 't')")
-        await db.driver._conn.commit()
+    tmp = os.path.join(tempfile.mkdtemp(), "q.db")
+    db = await create_storage(DatabaseConfig(backend="sqlite", path=tmp))
+    await db.apply_schema()
+    await db.upsert_source("wikipedia", "CC-BY-SA-4.0", None, False)
+    sid = await db.upsert_saint_by_qid("Q43216", "John Chrysostom")
+    # A title that won't normalize-match "John Chrysostom" or any alias.
+    await db.driver._conn.execute(
+        "INSERT INTO pages (pageid, title, url, namespace, content, attribution, "
+        "first_seen, last_seen) VALUES (1, 'Ioannes Chrysostomos', 'http://x', 0, "
+        "'He was a [[bishop]].', 'OrthodoxWiki', 't', 't')")
+    await db.driver._conn.commit()
 
-        cfg = SimpleNamespace(
-            scraper=SimpleNamespace(user_agent="t/0.1 (a@b.c)", http=HttpConfig()),
-            saints=SaintsConfig(orthodoxwiki_weight=50),
-            corrections=Corrections())
-        await main._enrich_from_orthodoxwiki(cfg, db)
+    cfg = SimpleNamespace(
+        scraper=SimpleNamespace(user_agent="t/0.1 (a@b.c)", http=HttpConfig()),
+        saints=SaintsConfig(enabled=True, orthodoxwiki_weight=50),
+        corrections=Corrections())
+    await saint_intake.run_enrich(cfg, db, FakeWiki({"Ioannes Chrysostomos": "Q43216"}))
 
-        async with db.driver._conn.execute(
-            "SELECT s.name FROM saint_claims c JOIN sources s ON s.id = c.source_id "
-            "WHERE c.field='bio' AND c.saint_id=?", (sid,)) as cur:
-            sources = {r["name"] for r in await cur.fetchall()}
-        assert "orthodoxwiki" in sources, sources    # linked via QID despite name miss
-        await db.close()
-    finally:
-        main.resolve_qid = orig
+    async with db.driver._conn.execute(
+        "SELECT s.name FROM saint_claims c JOIN sources s ON s.id = c.source_id "
+        "WHERE c.field='bio' AND c.saint_id=?", (sid,)) as cur:
+        sources = {r["name"] for r in await cur.fetchall()}
+    assert "orthodoxwiki" in sources, sources    # linked via QID despite name miss
+    await db.close()
 
 
 async def test_description_and_needs_review():
@@ -570,19 +555,11 @@ async def test_calendar_feasts():
 
 
 async def test_failed_month_keeps_its_days():
-    import main
-    from unittest.mock import patch
     from config import load_config
 
     down = set()
 
     class Http:
-        async def __aenter__(self):
-            return self
-
-        async def __aexit__(self, *exc):
-            return None
-
         async def get_json(self, url):
             year, month = map(int, url.rstrip("/").split("/")[-2:])
             if (year, month) in down:
@@ -597,14 +574,67 @@ async def test_failed_month_keeps_its_days():
         db = await create_storage(config.database)
         await db.apply_schema()
         try:
-            with patch.object(main, "_open_http", lambda *a: Http()):
-                for failing in ((), ((2024, 9),), ((2025, 9),)):
-                    down.clear()
-                    down.update(failing)
-                    await main.run_calendar(config, db)
-                    assert {c["value"] for c in await db.feast_day_claims()} == {"07-23", "09-22"}, failing
+            for failing in ((), ((2024, 9),), ((2025, 9),)):
+                down.clear()
+                down.update(failing)
+                await saint_intake.run_calendar(config, db, Http())
+                assert {c["value"] for c in await db.feast_day_claims()} == {"07-23", "09-22"}, failing
         finally:
             await db.close()        # or its thread keeps a failed run alive
+
+
+class FakeWiki:
+    """Wikipedia and Wikidata with one saint, Jason (Q1), who has two feast days.
+    ``failure`` is what the requests in ``broken`` (all, if None) get instead."""
+    def __init__(self, qids=None):
+        self.qids, self.failure, self.broken = qids or {}, None, None
+        self.days = {"Q10": "28 April", "Q11": "12 July"}
+
+    async def get_json(self, url, params=None, **_):
+        what = params.get("ids") or params["action"]
+        if self.failure and (self.broken is None or what in self.broken):
+            if isinstance(self.failure, Exception):
+                raise self.failure
+            return self.failure
+        if what == "wbsearchentities":
+            return {"search": [{"id": q} for t, q in self.qids.items() if t == params["search"]]}
+        if what == "parse":
+            return {"parse": {"wikitext": "* [[Jason]]"}}
+        if what == "query":
+            return {"query": {"pages": [{"title": "Jason", "extract": "Jason was a bishop.",
+                                         "pageprops": {"wikibase_item": "Q1"}}]}}
+        if what in self.days:
+            return {"entities": {what: {"labels": {"en": {"value": self.days[what]}}}}}
+        return {"entities": {"Q1": {
+            "aliases": {"en": [{"value": "Iason"}]},
+            "claims": {"P841": [{"mainsnak": {"datavalue": {"value": {"id": q}}}}
+                                for q in self.days]}}}}
+
+
+async def test_failed_lookups_take_nothing_away():
+    with tempfile.TemporaryDirectory() as d:
+        db = await create_storage(DatabaseConfig(backend="sqlite", path=os.path.join(d, "t.db")))
+        await db.apply_schema()
+        cfg = SimpleNamespace(license_policies=[], corrections=Corrections(), saints=SaintsConfig(
+            enabled=True, wikipedia_articles=["List"], orthodoxwiki_weight=0,
+            curation_path=os.path.join(d, "decisions.jsonl")))
+        http = FakeWiki()
+
+        async def run():
+            await saint_intake.run_saints(cfg, db, http)
+            row = await _saint(db, await db.get_saint_id_by_qid("Q1"))
+            return sorted(json.loads(row["feast_day"] or "[]")), json.loads(row["alt_names"] or "[]")
+        try:
+            whole = (["04-28", "07-12"], ["Iason"])
+            assert await run() == whole
+            for http.failure in (HttpError("down", status=503), {"error": {"code": "readonly"}}):
+                for http.broken in ({"Q11"}, {"Q10", "Q11"}, {"Q1"}, {"query"}, {"parse"}):
+                    assert await run() == whole, (http.failure, http.broken)
+            http.failure = None
+            del http.days["Q11"]                      # really gone, not just unreachable
+            assert await run() == (["04-28"], ["Iason"])
+        finally:
+            await db.close()
 
 
 async def _saint(db, sid):
@@ -621,6 +651,7 @@ if __name__ == "__main__":
     test_corrections_config()
     asyncio.run(test_calendar_feasts())
     asyncio.run(test_failed_month_keeps_its_days())
+    asyncio.run(test_failed_lookups_take_nothing_away())
     asyncio.run(test_storage())
     asyncio.run(test_coverage())
     asyncio.run(test_multi_valued_storage())

@@ -23,7 +23,8 @@ from typing import Dict, FrozenSet, Iterable, List, NamedTuple, Optional, Set, T
 
 from http_client import Http, HttpError
 from orthocal import _strip_honorifics
-from saint_sources import _BIBLICAL_RE, _BIBLICAL_TITLE_RE, WIKIPEDIA_API_URL
+from mediawiki import WIKIPEDIA_API_URL, api_get
+from saint_sources import _BIBLICAL_RE, _BIBLICAL_TITLE_RE
 
 log = logging.getLogger("ortho_scraper.dedupe")
 
@@ -492,10 +493,9 @@ async def fetch_articles(names: Iterable[str], http: Http, db) -> Dict[str, Tupl
     for i in range(0, len(titles), 50):
         batch = titles[i:i + 50]
         try:
-            data = await http.get_json(WIKIPEDIA_API_URL, {
+            data = await api_get(http, WIKIPEDIA_API_URL, {
                 "action": "query", "titles": "|".join(batch), "redirects": "1",
-                "prop": "pageprops", "ppprop": "disambiguation",
-                "format": "json", "formatversion": "2"})
+                "prop": "pageprops", "ppprop": "disambiguation"})
         except HttpError as exc:
             log.warning("[dedupe] Wikipedia lookup failed for %d name(s): %s", len(batch), exc)
             continue

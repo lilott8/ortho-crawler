@@ -67,9 +67,11 @@ Flat module layout; the crawl pipeline lives in `scraper.py`.
 - `config.py` — loads the HOCON `.conf` into typed dataclasses. Hand-rolled
   `parse_duration` / `parse_size` (pyhocon parses `7 days` into a `timedelta`
   natively but not sizes; both helpers accept either form).
-- `mediawiki.py` — async API client + `PageContent` / `MediaFile` dataclasses
-  and `classify_media`. All requests go through `_get` (rate-limited, retried,
-  JSON). Handles **continuation** for list queries.
+- `mediawiki.py` — how we talk to MediaWiki: `api_get` (one answer) and `api_pages`
+  (continuation), for OrthodoxWiki, Wikipedia, Wikidata and Commons alike. An error that
+  comes with status 200 raises `ApiError`, an `HttpError`. Never call `get_json` on an
+  `api.php` directly. `MediaWikiClient` is the OrthodoxWiki crawl on top, with the
+  `PageContent` / `MediaFile` dataclasses and `classify_media`.
 - `ratelimit.py` — token bucket (sustained rate + burst) and a concurrency
   semaphore, combined in `RateLimiter` (an async context manager).
 - `licenses.py` — maps OrthodoxWiki license templates to normalized license info.
@@ -138,10 +140,14 @@ per-field reducer materializes the winners into `saints.*`. Modules:
   two *different* saint ids — a bare Wikidata alias shared across saints (e.g.
   "John") must never silently misattach a bio; a missed match is safe, a wrong
   one isn't.
-- `main.run_saints` — Wikipedia spine → `SaintLedger.apply_corrections` →
+- `saint_intake.py` — `run_saints`, `run_enrich`, `run_calendar`, each `(config, db, http)`;
+  `main` only opens the HTTP connection. Rule: a failed request may leave something out but
+  never takes away what an earlier run found, so an answer with a gap goes in as
+  `Claim(..., complete=False)`. Self-check: `test_saint_claims.py`.
+- `saint_intake.run_saints` — Wikipedia spine → `SaintLedger.apply_corrections` →
   `_enrich_from_orthodoxwiki` (reuses crawled `pages`, matches by override→name→
   QID). Logged per saint (`[saints N] …`) with phase + end-of-run summaries
-  (`SaintRunStats`). `run_review` prints lines for `decisions.jsonl` for the
+  (`SaintRunStats`). `main.run_review` prints lines for `decisions.jsonl` for the
   needs-review pile; `run_stats` prints `coverage()`.
 - `saint_story.py` — whole article → the saint's life (`tell`), used for both sources.
   `is_story` decides whether OrthodoxWiki outranks Wikipedia. `saint_rule` must keep
@@ -180,7 +186,7 @@ per-field reducer materializes the winners into `saints.*`. Modules:
   `sync_recurring_events`.
 
 **The calendar is a third saint source, and the odd one out** (`orthocal.py` +
-`main.run_calendar`, `docs/orthocal-calendar-prd.md`). orthocal.info's per-day
+`saint_intake.run_calendar`, `docs/orthocal-calendar-prd.md`). orthocal.info's per-day
 `saints[]` is the fixed Menaion — cyclical, so one **leap** year (Feb 29 has a
 commemoration) is the whole calendar. The greatest saints (Nicholas, George) are only in
 `feasts[]`, mixed with days that move with Pascha: the ones on the same date in the next
@@ -193,7 +199,7 @@ verbatim string is `canonical_name` and `qid` stays NULL. It writes exactly two
 claims, `feast_day` + a cleaned `alt_names` — both FACT_FIELDS, **never prose**
 (the API's `stories` is never fetched). ~1600 of its ~1625 commemorations are
 saints the Wikipedia spine doesn't have; `dedupe` joins the rest to the saint they
-name. `_feast_divergences` flags saints whose orthocal and Wikidata
+name. `saint_ledger.feast_divergences` flags saints whose orthocal and Wikidata
 dates share nothing (a union field can't self-correct).
 
 **Decisions** (`decisions.jsonl`, `curation.py`): everything a person decided, one line
@@ -264,7 +270,7 @@ SQLite rebuilds the derived ledger). Keep both backends in lockstep.
   - **MediaWiki "soft" errors**: `action=parse`/`action=query` on a missing page
     returns **HTTP 200 with an `error` object**, not a 4xx. Check for `"error"`
     in the JSON and treat it like a 404 (warn + skip), since `raise_for_status()`
-    won't catch it.
+    won't catch it. `mediawiki.api_get` does this check: catch `HttpError`.
 - **`last_seen` vs `last_crawled` are distinct** — one tracks "still in a
   category," the other "content last fetched." Keep them separate.
 - **Recrawl is change-detected via `revid`**, not time. `store_page` must keep

@@ -225,10 +225,12 @@ def test_command_joins_splits_and_obeys_corrections():
 
 def test_wikipedia_lookup():
     class Http:
-        async def get_json(self, url, params):
+        async def get_json(self, url, params, **_):
             assert "Jonah" not in params["titles"].split("|"), "one word is anybody"
             if "Fails" in params["titles"]:
                 raise HttpError("down")
+            if "Busy" in params["titles"]:
+                return {"error": {"code": "internal_api_error_DBQueryError"}}
             return {"query": {
                 "normalized": [{"from": "Basil the great", "to": "Basil the Great"}],
                 "redirects": [{"from": "Basil the Great", "to": "Basil of Caesarea"}],
@@ -248,7 +250,8 @@ def test_wikipedia_lookup():
     assert found == {"St Basil the great (379)": ("Basil the great", "Basil of Caesarea")}, found
     assert db.saved["St Peter"] is None and "Basil the great" in db.saved
     assert asyncio.run(fetch_articles(["Fails Often"], Http(), db)) == {}
-    assert "Fails Often" not in db.saved, "a failure is asked again next time"
+    assert asyncio.run(fetch_articles(["Busy Now"], Http(), db)) == {}
+    assert not {"Fails Often", "Busy Now"} & set(db.saved), "a failure is asked again next time"
     # Http is None: everything must come from what was saved.
     assert asyncio.run(fetch_articles(["St Basil the great (379)", "St Peter"], None, db)) == found
 

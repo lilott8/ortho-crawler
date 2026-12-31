@@ -62,7 +62,7 @@ class FakeHttp:
     def __init__(self, reply):
         self.reply = reply
 
-    async def get_json(self, url, params=None):
+    async def get_json(self, url, params=None, **_):
         return self.reply
 
 

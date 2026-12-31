@@ -200,7 +200,8 @@ async def test_one_date_per_feast():
 
 
 async def test_review_of_feasts():
-    from main import _feast_divergences, _suspect_feasts
+    from main import _suspect_feasts
+    from saint_ledger import feast_divergences
     def claim(saint_id, name, src, value):
         return {"saint_id": saint_id, "canonical_name": name, "claimed_as": name,
                 "source": src, "value": value}
@@ -217,7 +218,7 @@ async def test_review_of_feasts():
     assert _suspect_feasts(claims, qids) == [
         ("Jason of Thessalonica", "Q1", "05-11", "04-28",
          "Apostles Jason and Sosipater of the Seventy")]
-    assert [d[0] for d in _feast_divergences(claims, qids)] == ["Agatha"], "Xenia's is settled"
+    assert [d[0] for d in feast_divergences(claims, qids)] == ["Agatha"], "Xenia's is settled"
     confirmed = claims + [claim(1, "Jason of Thessalonica", "curated", "05-11")]
     assert _suspect_feasts(confirmed, qids) == [], "a person has confirmed the date"
 

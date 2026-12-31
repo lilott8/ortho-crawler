@@ -1,4 +1,8 @@
-"""Thin async MediaWiki API client for OrthodoxWiki.
+"""How we talk to MediaWiki: OrthodoxWiki, Wikipedia, Wikidata and Commons.
+
+Every request to any of them goes through :func:`api_get` or :func:`api_pages`, which
+know how MediaWiki reports a failure, so callers can't take one for an empty answer.
+:class:`MediaWikiClient` is the OrthodoxWiki crawl on top of them.
 
 OrthodoxWiki runs MediaWiki, so we talk to ``api.php`` rather than scraping
 rendered HTML. This is faster, lighter on the server, and gives us clean
@@ -10,7 +14,11 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import AsyncIterator, Dict, List, Optional
 
-from http_client import Http, HttpStats
+from http_client import Http, HttpError, HttpStats
+
+WIKIPEDIA_API_URL = "https://en.wikipedia.org/w/api.php"
+WIKIDATA_API_URL = "https://www.wikidata.org/w/api.php"
+COMMONS_API_URL = "https://commons.wikimedia.org/w/api.php"
 
 # MediaWiki allows up to 50 titles/ids per query for normal users.
 BATCH_SIZE = 50
@@ -85,9 +93,37 @@ def classify_media(mime: Optional[str], title: str = "") -> str:
 
 def _is_passing(data: dict) -> bool:
     """MediaWiki answers 200 with an ``error`` object. These ones go away by
-    themselves (usually the old backend's database); the rest are about the request."""
+    themselves (the old backend's database, Commons' search); the rest are about the request."""
     code = (data.get("error") or {}).get("code", "")
-    return code in ("maxlag", "ratelimited", "readonly") or code.startswith("internal_api_error")
+    return (code in ("maxlag", "ratelimited", "readonly", "cirrussearch-too-busy-error")
+            or code.startswith("internal_api_error"))
+
+
+class ApiError(HttpError):
+    """MediaWiki answered 200, but with an error about the request itself."""
+    transient = False
+
+
+async def api_get(http: Http, url: str, params: dict) -> dict:
+    """One answer from a MediaWiki ``api.php``. Every failure is an :class:`HttpError`,
+    also those that come with status 200; passing ones have been retried by then."""
+    data = await http.get_json(url, {**params, "format": "json", "formatversion": "2"},
+                               retry_if=_is_passing)
+    if "error" in data:
+        raise ApiError(f"API error: {data['error']}")
+    return data
+
+
+async def api_pages(http: Http, url: str, params: dict) -> AsyncIterator[dict]:
+    """Every answer to a query that MediaWiki splits up, asked for one by one, so
+    stopping early costs nothing."""
+    cont: Dict[str, str] = {}
+    while True:
+        data = await api_get(http, url, {**params, **cont})
+        yield data
+        cont = data.get("continue")
+        if not cont:
+            return
 
 
 class MediaWikiClient:
@@ -100,28 +136,21 @@ class MediaWikiClient:
         return self._http.stats
 
     async def _get(self, params: dict) -> dict:
-        data = await self._http.get_json(
-            self._api_url, {**params, "format": "json", "formatversion": "2"},
-            retry_if=_is_passing)
-        if "error" in data:
-            raise RuntimeError(f"API error: {data['error']}")
-        return data
+        return await api_get(self._http, self._api_url, params)
+
+    def _pages(self, params: dict) -> AsyncIterator[dict]:
+        return api_pages(self._http, self._api_url, params)
 
     async def iter_category_members(self, category: str) -> AsyncIterator[CategoryMember]:
         """Yield all pages and subcategories that are members of a category."""
         cmtitle = category if category.lower().startswith("category:") else f"Category:{category}"
-        cont: Dict[str, str] = {}
-        while True:
-            params = {
+        async for data in self._pages({
                 "action": "query",
                 "list": "categorymembers",
                 "cmtitle": cmtitle,
                 "cmlimit": "500",
                 "cmtype": "page|subcat",
-                "cmprop": "ids|title|type",
-                **cont,
-            }
-            data = await self._get(params)
+                "cmprop": "ids|title|type"}):
             for m in data.get("query", {}).get("categorymembers", []):
                 yield CategoryMember(
                     pageid=m["pageid"],
@@ -129,10 +158,6 @@ class MediaWikiClient:
                     ns=m["ns"],
                     is_subcat=(m.get("type") == "subcat"),
                 )
-            if "continue" in data:
-                cont = data["continue"]
-            else:
-                break
 
     async def check_existing(self, pageids: List[int]) -> set:
         """Return the subset of ``pageids`` that still exist on the wiki.
@@ -224,26 +249,17 @@ class MediaWikiClient:
         if not pageids:
             return {}
         result: Dict[int, List[str]] = {pid: [] for pid in pageids}
-        cont: Dict[str, str] = {}
-        while True:
-            params = {
+        async for data in self._pages({
                 "action": "query",
                 "pageids": "|".join(str(p) for p in pageids),
                 "prop": "images",
-                "imlimit": "max",
-                **cont,
-            }
-            data = await self._get(params)
+                "imlimit": "max"}):
             for page in data.get("query", {}).get("pages", []):
                 pid = page.get("pageid")
                 if pid is None:
                     continue
                 for img in page.get("images", []):
                     result.setdefault(pid, []).append(img["title"])
-            if "continue" in data:
-                cont = data["continue"]
-            else:
-                break
         return result
 
     async def fetch_imageinfo(self, file_titles: List[str]) -> Dict[str, MediaFile]:
@@ -319,26 +335,17 @@ class MediaWikiClient:
         if not pageids:
             return {}
         result: Dict[int, List[str]] = {pid: [] for pid in pageids}
-        cont: Dict[str, str] = {}
-        while True:
-            params = {
+        async for data in self._pages({
                 "action": "query",
                 "pageids": "|".join(str(p) for p in pageids),
                 "prop": "contributors",
-                "pclimit": "max",
-                **cont,
-            }
-            data = await self._get(params)
+                "pclimit": "max"}):
             for page in data.get("query", {}).get("pages", []):
                 pid = page.get("pageid")
                 if pid is None:
                     continue
                 for c in page.get("contributors", []):
                     result.setdefault(pid, []).append(c["name"])
-            if "continue" in data:
-                cont = data["continue"]
-            else:
-                break
         return result
 
     async def download_file(self, url: str) -> bytes:

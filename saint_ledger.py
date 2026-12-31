@@ -48,10 +48,12 @@ CURATED_WEIGHT = 1_000_000
 @dataclass(frozen=True)
 class Claim:
     """One source's whole statement on a field. ``license=None`` stores it for
-    audit, but only fact fields are served without one."""
+    audit, but only fact fields are served without one. ``complete=False`` says that part
+    of the source couldn't be read: the values are added to what it said before."""
     values: Sequence[str]
     license: Optional[str] = None
     attribution: Optional[str] = None
+    complete: bool = True
 
 
 class SaintLedger:
@@ -63,7 +65,7 @@ class SaintLedger:
     async def contribute(self, saint_id: int, source_id: int, weight: int,
                          **claims: Claim) -> None:
         """Replace what a source says about the named fields; other fields keep
-        what it said before. ``Claim([])`` withdraws a field."""
+        what it said before. ``Claim([])`` withdraws a field, unless it's incomplete."""
         unknown = set(claims) - set(_SAINT_FIELD_COLUMNS)
         if unknown:
             raise ValueError(f"unknown saint field(s): {', '.join(sorted(unknown))}")
@@ -209,9 +211,12 @@ async def _root(q: Queries, saint_id: int) -> int:
 
 async def _replace(q: Queries, saint_id: int, field: str, source_id: int, weight: int,
                    claim: Claim) -> None:
-    await q.execute(
-        "DELETE FROM saint_claims WHERE saint_id = $1 AND field = $2 AND source_id = $3",
-        saint_id, field, source_id)
+    old = "DELETE FROM saint_claims WHERE saint_id = $1 AND field = $2 AND source_id = $3"
+    if claim.complete:
+        await q.execute(old, saint_id, field, source_id)
+    else:
+        for value in claim.values:
+            await q.execute(old + " AND value = $4", saint_id, field, source_id, value)
     now = datetime.now(timezone.utc)
     rows = [(saint_id, field, value, source_id, weight, claim.license, claim.attribution, now)
             for value in dict.fromkeys(claim.values)]
@@ -247,6 +252,41 @@ def julian_copies(claims: Iterable[dict]) -> Set[str]:
     sure = {c["value"] for c in claims
             if c["source"] == "curated" or is_orthocal_source(c["source"])}
     return {d for d in days - sure if to_julian(d) & days}
+
+
+def feast_divergences(claims, qid_by_id=None):
+    """(name, qid, orthocal dates, other dates) where the two sets share nothing.
+
+    `feast_day` is a union field, so orthocal can only *add* a date — it can never
+    correct a wrong Wikidata P841 one, and the saint ends up commemorated twice a
+    year with one of them wrong. Total disagreement is the signal that a curated
+    `feast` correction is needed. Curated claims are excluded: the operator
+    already ruled there, and re-listing it would nag forever. So are Julian
+    copies, which aren't served.
+    """
+    qid_by_id = qid_by_id or {}
+    copies = copies_by_saint(claims)
+    by_saint = {}
+    for r in claims:
+        if r["source"] == "curated" or r["value"] in copies[r["saint_id"]]:
+            continue
+        e = by_saint.setdefault(r["saint_id"],
+                                {"name": r["canonical_name"], "id": r["saint_id"],
+                                 "oc": set(), "other": set()})
+        key = "oc" if is_orthocal_source(r["source"]) else "other"
+        e[key].add(r["value"])
+    return sorted((e["name"], qid_by_id.get(e["id"]) or "",
+                   sorted(e["oc"]), sorted(e["other"]))
+                  for e in by_saint.values()
+                  if e["oc"] and e["other"] and not (e["oc"] & e["other"]))
+
+
+def copies_by_saint(claims) -> dict:
+    """saint id -> the Julian copies among its feast days."""
+    by_saint = {}
+    for r in claims:
+        by_saint.setdefault(r["saint_id"], []).append(r)
+    return {i: julian_copies(rows) for i, rows in by_saint.items()}
 
 
 def reduce_claims(claims: Iterable[dict]) -> Dict[str, List[dict]]:

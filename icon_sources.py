@@ -34,13 +34,12 @@ from typing import AsyncIterator, Dict, List, Optional
 
 from config import IconSourceConfig
 from http_client import Http, HttpError
+from mediawiki import COMMONS_API_URL, WIKIPEDIA_API_URL, api_get, api_pages
 
 log = logging.getLogger("ortho_scraper.icon_sources")
 
 MET_SEARCH_URL = "https://collectionapi.metmuseum.org/public/collection/v1/search"
 MET_OBJECT_URL = "https://collectionapi.metmuseum.org/public/collection/v1/objects/{id}"
-COMMONS_API_URL = "https://commons.wikimedia.org/w/api.php"
-WIKIPEDIA_API_URL = "https://en.wikipedia.org/w/api.php"
 WIKIART_SEARCH_URL = "https://www.wikiart.org/en/api/2/PaintingSearch"
 OPENVERSE_SEARCH_URL = "https://api.openverse.org/v1/images/"
 
@@ -181,21 +180,14 @@ class WikimediaAdapter(SourceAdapter):
         for term in terms:
             if emitted >= self._cfg.max_files:
                 break
-            cont: Dict[str, str] = {}
-            while emitted < self._cfg.max_files:
-                params = {
+            async for data in api_pages(self._http, COMMONS_API_URL, {
                     "action": "query",
-                    "format": "json",
-                    "formatversion": "2",
                     "generator": "search",
                     "gsrsearch": term,
                     "gsrnamespace": "6",        # File:
                     "gsrlimit": "50",
                     "prop": "imageinfo",
-                    "iiprop": "url|extmetadata|mime",
-                    **cont,
-                }
-                data = await self._http.get_json(COMMONS_API_URL, params)
+                    "iiprop": "url|extmetadata|mime"}):
                 pages = data.get("query", {}).get("pages", [])
                 for page in pages:
                     if emitted >= self._cfg.max_files:
@@ -226,8 +218,7 @@ class WikimediaAdapter(SourceAdapter):
                         },
                         raw=page,
                     )
-                cont = data.get("continue", {})
-                if not cont:
+                if emitted >= self._cfg.max_files:
                     break
         log.info("[wikimedia] emitted %d record(s).", emitted)
 
@@ -266,8 +257,8 @@ class WikipediaCategoryAdapter(SourceAdapter):
             if emitted >= self._cfg.max_files:
                 break
             batch = file_titles[i:i + 50]
-            data = await self._http.get_json(WIKIPEDIA_API_URL, {
-                "action": "query", "format": "json", "formatversion": "2",
+            data = await api_get(self._http, WIKIPEDIA_API_URL, {
+                "action": "query",
                 "titles": "|".join(batch),
                 "prop": "imageinfo", "iiprop": "url|mime|extmetadata",
             })
@@ -303,14 +294,13 @@ class WikipediaCategoryAdapter(SourceAdapter):
     async def _collect(self, category: str, depth: int,
                        lead: Dict[str, str], seen_cats: set) -> None:
         """BFS the category: collect article lead images, recurse subcats to depth."""
-        cont: Dict[str, str] = {}
-        while len(lead) < self._cfg.max_files:
-            data = await self._http.get_json(WIKIPEDIA_API_URL, {
-                "action": "query", "format": "json", "formatversion": "2",
+        if len(lead) >= self._cfg.max_files:
+            return
+        async for data in api_pages(self._http, WIKIPEDIA_API_URL, {
+                "action": "query",
                 "generator": "categorymembers", "gcmtitle": category,
                 "gcmtype": "page", "gcmlimit": "50",
-                "prop": "pageimages", "piprop": "name", **cont,
-            })
+                "prop": "pageimages", "piprop": "name"}):
             for p in data.get("query", {}).get("pages", []):
                 pi = p.get("pageimage")
                 if not pi:
@@ -320,27 +310,20 @@ class WikipediaCategoryAdapter(SourceAdapter):
                 # File:title -> article lookup matches (pageimage uses underscores).
                 ft = ft.replace("_", " ")
                 lead.setdefault(ft, p.get("title"))
-            cont = data.get("continue", {})
-            if not cont:
-                break
+            if len(lead) >= self._cfg.max_files:
+                return
         if depth <= 0:
             return
-        subcont: Dict[str, str] = {}
-        while True:
-            data = await self._http.get_json(WIKIPEDIA_API_URL, {
-                "action": "query", "format": "json", "formatversion": "2",
+        async for data in api_pages(self._http, WIKIPEDIA_API_URL, {
+                "action": "query",
                 "list": "categorymembers", "cmtitle": category,
-                "cmtype": "subcat", "cmlimit": "50", **subcont,
-            })
+                "cmtype": "subcat", "cmlimit": "50"}):
             for m in data.get("query", {}).get("categorymembers", []):
                 title = m.get("title")
                 if not title or title in seen_cats:
                     continue
                 seen_cats.add(title)
                 await self._collect(title, depth - 1, lead, seen_cats)
-            subcont = data.get("continue", {})
-            if not subcont:
-                break
 
 
 class WikiArtAdapter(SourceAdapter):
