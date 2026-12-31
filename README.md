@@ -575,6 +575,8 @@ list behind it. Everything can be searched, filtered and sorted.
   one, with everything about them; only one of them may have a Wikidata id. "Separate" on the
   saint's page undoes it. "Same fact: combine" keeps one of several facts of one saint that
   say the same; it takes over the sources of the others, which are rejected.
+- **Filters** of each list are remembered in the browser. "Facts" leaves out rejected ones
+  until you choose another status; "Not checked" also leaves out those you accepted.
 - **A fact filed under the wrong saint**: "Someone else's" beside it, then pick whose it is.
   Only that fact moves, and it waits to be checked there; "Move back" reverses it. Moving a
   calendar entry takes its feast days along, so the saint it leaves may become a candidate.
