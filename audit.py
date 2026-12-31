@@ -220,7 +220,8 @@ class Model:
             q("pairs", "warning", "pairs", "Pairs of names that may be one saint",
               "Decided on the approval page.", [None] * pairs),
             q("unlinked", "warning", "entry", "Calendar entries without a saint",
-              "They name several people, or an event. Link the saints, or say it is about nobody.",
+              "They name several people, an event, or somebody who may be here under another name. "
+              "Link the saints, or say it is about nobody; settle a name on the approval page.",
               [e["id"] for e in entries if e["unlinked"]]),
             q("candidates", "warning", "saint", "Candidates",
               "No Eastern Orthodox church is known to keep them, so they aren't released. Add the church "

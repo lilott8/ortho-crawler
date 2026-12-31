@@ -11,7 +11,7 @@ import tempfile
 import curation
 from config import DatabaseConfig
 from dedupe import (apply, build_saints, fetch_articles, fold, is_group, plan, preview,
-                    _years)
+                    told_apart, _years)
 from http_client import HttpError
 from saint_ledger import Claim, SaintLedger
 from storage import create_storage
@@ -136,6 +136,32 @@ def test_wikipedia_redirects():
 def test_human_decisions():
     rows = [("Mary of Egypt", ["04-01"], "Q1"), ("Ven. Mary of Egypt", ["04-01"])]
     assert apart(*rows, different=[("Q1", "Ven. Mary of Egypt")])
+
+
+def test_listed_side_by_side():
+    """oca.org has several of one first name on a day: they are different people."""
+    def claims(day, *names, source="oca"):
+        return [{"claimed_as": n, "value": day, "source": source} for n in names]
+    alexandria, great = "Venerable Macarius of Alexandria", "Venerable Macarius the Great of Egypt"
+    caves = "Venerable Macarius the Deacon of the Kiev Caves"
+    known = ("Macarius of Alexandria", ["01-19"], "Q1", "Macarius was a monk in Egypt, near Kiev.")
+    names = [(n, ["01-19"]) for n in (alexandria, great, caves)]
+    different = told_apart(claims("01-19", alexandria, great, caves))
+    merges, unsure = run(known, *names, different=different)
+    assert merges == {alexandria: known[0]}, merges
+    assert not unsure, unsure
+    # Before, all three were him.
+    assert len(run(known, *names)[0]) == 3
+    # Two that fit him equally well are left to a person, whichever comes first.
+    recluse, wonderworker = ("Venerable Gregory the Recluse, of the Kiev Caves",
+                             "Venerable Gregory, Wonderworker of the Kiev Caves")
+    for pair in ((recluse, wonderworker), (wonderworker, recluse)):
+        merges, unsure = run(("Gregory of the Kiev Caves", ["01-08"], "Q2"), *[(n, ["01-08"]) for n in pair],
+                             different=told_apart(claims("01-08", *pair)))
+        assert merges == {} and len(unsure) == 2, (merges, unsure)
+    # Other days and other sources say nothing: orthocal lists one man twice.
+    assert not told_apart(claims("01-08", recluse) + claims("01-09", wonderworker))
+    assert not told_apart(claims("01-08", recluse, wonderworker, source="orthocal_greek"))
 
 
 def test_reading_names():

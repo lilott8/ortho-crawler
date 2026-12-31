@@ -10,14 +10,20 @@ from datetime import date, timedelta
 from functools import lru_cache
 from typing import Iterable, Set
 
+import oca
 from orthocal import is_orthocal_source
 
 CURATED = "curated"         # the source of corrections made by a person
 
 
+def is_calendar(source: str) -> bool:
+    """Whether a source is a church's calendar: dates on the Gregorian one, kept by somebody."""
+    return source == oca.SOURCE or is_orthocal_source(source)
+
+
 def gives_gregorian(source: str) -> bool:
     """Whether this source's dates are surely Gregorian; others mix in Julian ones."""
-    return source == CURATED or is_orthocal_source(source)
+    return source == CURATED or is_calendar(source)
 
 
 def to_julian(day: str) -> Set[str]:
@@ -38,7 +44,7 @@ def julian_copies(claims: Iterable[dict]) -> Set[str]:
 
     We serve the date of a feast kept on the Gregorian calendar (04-28). Kept on the Julian
     one it falls 13 days later (Gregorian 05-11), and Wikidata mixes those in unlabelled.
-    Having both is the proof. orthocal and the operator never give the later one, so what
+    Having both is the proof. Calendars and the operator never give the later one, so what
     they say is never a copy."""
     claims = list(claims)
     days = {c["value"] for c in claims}
@@ -47,9 +53,9 @@ def julian_copies(claims: Iterable[dict]) -> Set[str]:
 
 
 def feast_divergences(claims, qid_by_id=None):
-    """(name, qid, orthocal dates, other dates) where the two sets share nothing.
+    """(name, qid, the calendars' dates, other dates) where the two sets share nothing.
 
-    `feast_day` is a union field, so orthocal can only *add* a date — it can never
+    `feast_day` is a union field, so a calendar can only *add* a date — it can never
     correct a wrong Wikidata P841 one, and the saint ends up commemorated twice a
     year with one of them wrong. Total disagreement is the signal that a curated
     `feast` correction is needed. Curated claims are excluded: the operator
@@ -65,7 +71,7 @@ def feast_divergences(claims, qid_by_id=None):
         e = by_saint.setdefault(r["saint_id"],
                                 {"name": r["canonical_name"], "id": r["saint_id"],
                                  "oc": set(), "other": set()})
-        key = "oc" if is_orthocal_source(r["source"]) else "other"
+        key = "oc" if is_calendar(r["source"]) else "other"
         e[key].add(r["value"])
     return sorted((e["name"], qid_by_id.get(e["id"]) or "",
                    sorted(e["oc"]), sorted(e["other"]))

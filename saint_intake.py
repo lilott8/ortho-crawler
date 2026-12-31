@@ -1,6 +1,6 @@
-"""Brings saints in from their three sources: Wikipedia (``run_saints``), the crawled
-OrthodoxWiki pages (``run_enrich``, also the end of ``run_saints``) and the calendar
-(``run_calendar``).
+"""Brings saints in from their sources: Wikipedia (``run_saints``), the crawled
+OrthodoxWiki pages (``run_enrich``, also the end of ``run_saints``) and the churches'
+calendars (``run_calendar``, ``run_oca``).
 
 Each run finds out who a source is talking about and hands what it says to the
 :class:`~saint_ledger.SaintLedger`. A failed request may leave something out but must
@@ -15,11 +15,12 @@ import time
 from dataclasses import dataclass, field
 
 import curation
+import oca
 from config import select_policy
 from feast_days import feast_divergences
 from http_client import Http
 from orthocal import (ORTHOCAL_ATTRIBUTION, ORTHOCAL_LICENSE, clean_commemoration,
-                      fetch_tradition_year, is_orthocal_source, source_name)
+                      fetch_tradition_year, source_name)
 from saint_ledger import Claim, SaintLedger
 from saint_rule import classify
 from saint_sources import (ORTHODOXWIKI_LICENSE, WIKIPEDIA_LICENSE, build_name_index,
@@ -281,7 +282,7 @@ async def run_enrich(config, db, http: Http) -> None:
 
 @dataclass
 class CalendarRunStats:
-    """Per-run counters for the orthocal calendar ingest."""
+    """Per-run counters for a calendar ingest."""
     started: float = field(default_factory=time.monotonic)
     commemorations: int = 0     # distinct strings fetched this run
     created: int = 0            # new saint rows
@@ -290,7 +291,7 @@ class CalendarRunStats:
     merged: int = 0             # duplicate rows merged away by correction
     feast_claims: int = 0
     alias_claims: int = 0
-    missing: int = 0            # orthocal saints whose string didn't reappear
+    missing: int = 0            # names we had whose string didn't reappear
 
     def elapsed(self) -> float:
         return time.monotonic() - self.started
@@ -306,25 +307,12 @@ async def run_calendar(config, db, http: Http) -> None:
     if not oc.enabled:
         log.warning("orthocal.enabled is false in the config; nothing to ingest.")
         return
-    corr = config.corrections
-    ledger = SaintLedger(db, corr)
-    stats = CalendarRunStats()
-
     log.info("=" * 64)
     log.info("Calendar ingest starting | orthocal.info %d | traditions: %s | weight %d",
              oc.year, ", ".join(oc.traditions), oc.weight)
     log.info("=" * 64)
 
-    # Snapshot before writing: which names already exist (created vs updated),
-    # and which saints orthocal already owns (the rename-drift counter).
-    roster = await db.all_saint_names()
-    existing_names = {s["canonical_name"]
-                      for s in await db.all_saint_names(include_merged=True)}
-    qid_index = {s["qid"]: s["id"] for s in roster if s.get("qid")}
-    prior = await db.feast_day_claims()
-    prior_orthocal = {r["claimed_as"] for r in prior if is_orthocal_source(r["source"])}
-
-    per_tradition = {}
+    found = {}
     for tradition in oc.traditions:
         src = await db.upsert_source(
             name=source_name(tradition), base_license=ORTHOCAL_LICENSE,
@@ -333,15 +321,48 @@ async def run_calendar(config, db, http: Http) -> None:
             notes=f"orthocal.info {tradition} calendar, {oc.year} "
                   f"(fixed Menaion; names + dates only, no prose).")
         days, failed = await fetch_tradition_year(http, oc.year, tradition)
-        # Names with a day in a month we couldn't read: what we have of them isn't all.
-        gaps = {c["claimed_as"] for c in prior
-                if c["source"] == source_name(tradition) and c["value"][:2] in failed}
-        per_tradition[tradition] = (src.source_id, days, gaps)
+        found[source_name(tradition)] = (src.source_id, days, failed)
         log.info("[calendar] %s: %d commemoration(s) across the year.",
                  tradition, len(days))
+    await _take_calendars(config, db, found, oc.weight)
 
-    names = sorted(set().union(*(d.keys() for _, d, _ in per_tradition.values()))
-                   if per_tradition else set())
+
+async def run_oca(config, db, http: Http) -> None:
+    """The calendar of the Orthodox Church in America (see oca.py)."""
+    if not config.oca.enabled:
+        log.warning("oca.enabled is false in the config; nothing to ingest.")
+        return
+    src = await db.upsert_source(
+        name=oca.SOURCE, base_license="facts only", attribution_template=None,
+        requires_per_item_check=False,
+        notes="oca.org, the Orthodox Church in America's calendar (names + dates only).")
+    days, failed = await oca.fetch_calendar(http, config.oca.year, config.oca.other_year,
+                                            config.oca.folder)
+    log.info("[calendar] oca.org: %d commemoration(s), %d day(s) couldn't be read.",
+             len(days), len(failed))
+    await _take_calendars(config, db, {oca.SOURCE: (src.source_id, days, failed)},
+                          config.oca.weight)
+
+
+async def _take_calendars(config, db, found: dict, weight: int) -> None:
+    """Hand the ledger what calendars say. ``found``: source name -> (source id, {title:
+    days}, the days or months that couldn't be read)."""
+    corr = config.corrections
+    ledger = SaintLedger(db, corr)
+    stats = CalendarRunStats()
+    # Snapshot before writing: which names already exist (created vs updated),
+    # and which these calendars already had (the rename-drift counter).
+    roster = await db.all_saint_names()
+    existing_names = {s["canonical_name"]
+                      for s in await db.all_saint_names(include_merged=True)}
+    qid_index = {s["qid"]: s["id"] for s in roster if s.get("qid")}
+    prior = await db.feast_day_claims()
+    # Names with a day we couldn't read: what we have of them isn't all.
+    gaps = {source: {c["claimed_as"] for c in prior if c["source"] == source
+                     and c["value"].startswith(tuple(failed))}
+            for source, (_, _, failed) in found.items()}
+
+    names = sorted(set().union(*(days for _, days, _ in found.values())))
     stats.commemorations = len(names)
     total = len(names)
     for i, name in enumerate(names, 1):
@@ -352,17 +373,17 @@ async def run_calendar(config, db, http: Http) -> None:
             else:
                 stats.created += 1
             alias = clean_commemoration(name)
-            for source_id, days, gaps in per_tradition.values():
+            for source, (source_id, days, _) in found.items():
                 dates = sorted(days.get(name) or ())
                 if not dates:
                     continue
                 # Facts, not prose: no license, servable by the FACT_FIELDS rule.
-                claims = {"feast_day": Claim(dates, complete=name not in gaps)}
+                claims = {"feast_day": Claim(dates, complete=name not in gaps[source])}
                 stats.feast_claims += len(dates)
                 if alias:
                     claims["alt_names"] = Claim([alias])
                     stats.alias_claims += 1
-                await ledger.contribute(saint_id, source_id, oc.weight, **claims)
+                await ledger.contribute(saint_id, source_id, weight, **claims)
         except Exception as exc:  # noqa: BLE001 - one bad entry must not sink the run
             log.warning("[calendar] skipping %r after error: %s", name, exc)
         if i % 100 == 0 or i == total:
@@ -371,10 +392,11 @@ async def run_calendar(config, db, http: Http) -> None:
                      "by correction in %.0fs.", i, total, pct, stats.created,
                      stats.updated, stats.attached, stats.elapsed())
 
+    prior_names = {r["claimed_as"] for r in prior if r["source"] in found}
     # Rename drift: a string that stops appearing leaves its old row behind with a
     # stale (but historically correct) feast day. Counted, not reconciled — see
     # the PRD; a stale saint is harmless in a way a stale wiki page is not.
-    stats.missing = len(prior_orthocal - set(names))
+    stats.missing = len(prior_names - set(names))
     await _log_calendar_summary(db, stats)
 
 
@@ -417,7 +439,7 @@ async def _log_calendar_summary(db, stats: CalendarRunStats) -> None:
     log.info("  Review    : %d feast divergence(s) — run `review` to see them",
              len(divergences))
     if stats.missing:
-        log.warning("  Drift     : %d orthocal saint(s) did not reappear this run "
+        log.warning("  Drift     : %d saint(s) did not reappear this run "
                     "(upstream rename?); their rows keep the old feast day.",
                     stats.missing)
     log.info("=" * 64)

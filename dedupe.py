@@ -19,9 +19,11 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from difflib import SequenceMatcher
 from functools import lru_cache
+from itertools import combinations
 from typing import Dict, FrozenSet, Iterable, List, NamedTuple, Optional, Set, Tuple
 
 import curation
+import oca
 from feast_days import days_relation
 from http_client import Http, HttpError
 from orthocal import _strip_honorifics
@@ -66,7 +68,7 @@ _SPELLING = [("ch", "c"), ("ph", "f"), ("th", "t"), ("ck", "c"), ("k", "c"), ("y
 _ENDING = re.compile(r"(?:ius|ios|eus|ian|us|os|as|es|is|on|o|e|a|i)$")
 # Forms of one name that spelling rules can't connect.
 _SAME_NAME = {fold: names[0] for names in (
-    ("john", "ioannes", "ioannis", "ivan", "jovan"), ("james", "iakovos", "iacob"),
+    ("john", "ioannes", "ioannis", "ivan", "jovan"), ("james", "iakovos", "iacob", "jacob"),
     ("demetrius", "dimitry", "dmitry", "dimitri", "demetrios"), ("cyril", "kirill", "kyrillos"),
     ("arsenius", "arsenije", "arsenie"), ("barnabas", "varnava"),
     ("nicetas", "nikita"), ("basil", "vasily", "basilios"), ("sergius", "sergei", "sergios"),
@@ -231,7 +233,7 @@ def build_saints(rows: Iterable[dict], articles: Dict[str, Tuple[str, str]],
     ident.update({o: ident[r["canonical_name"]] for r in rows if not r["merged_into"]
                   for o in merged[r["id"]]})
     for a, b in different:
-        if a in ident and b in ident:
+        if a in ident and b in ident and ident[a] is not ident[b]:
             ident[a].blocked.add(ident[b].name)
             ident[b].blocked.add(ident[a].name)
     return out
@@ -365,6 +367,22 @@ def _evidence(a: Saint, b: Saint, only_ones: Set[str]) -> int:
     return 0
 
 
+def told_apart(claims: Iterable[dict]) -> List[Tuple[str, str]]:
+    """Names oca.org lists side by side on one day: whoever wrote it means two saints."""
+    by_day = defaultdict(set)
+    for c in claims:
+        if c["source"] == oca.SOURCE and c.get("field", "feast_day") == "feast_day":
+            by_day[c["value"]].add(c["claimed_as"])
+    return sorted({p for names in by_day.values() for p in combinations(sorted(names), 2)})
+
+
+def _closeness(a: Saint, b: Saint) -> float:
+    """How much of the shorter name is in the other, titles included, to choose between
+    "Macarius the Great" and "Macarius of Alexandria" for somebody called the latter."""
+    x, y = ({fold(w) for w in _WORD.findall(_PAREN.sub(" ", s.name)) if len(w) > 2} for s in (a, b))
+    return len(_shared(x, y)) / max(1, min(len(x), len(y)))
+
+
 def _only_ones(saints: List[Saint]) -> Set[str]:
     """First names that one person has: no two Wikidata ids, no two different epithets."""
     by_first = defaultdict(list)
@@ -427,6 +445,14 @@ def plan(saints: List[Saint]) -> Plan:
                 unsure.update((s.name, saints[j].name) for j in targets
                               if not _conflict(s, saints[j]))
                 continue
+            # Two who aren't the same can't both be this one: it's the one named most like him.
+            rivals = [k for j in targets for k, e in scores[j].items()
+                      if e >= 2 and k != i and family[k] is not family[i] and _conflict(s, saints[k])
+                      and not saints[k].qid
+                      and _closeness(saints[k], saints[j]) >= _closeness(s, saints[j])]
+            if rivals:
+                unsure.update((s.name, saints[j].name) for j in targets)
+                continue
             for j in targets:
                 together = family[i] | family[j]
                 for k in together:
@@ -442,8 +468,30 @@ def plan(saints: List[Saint]) -> Plan:
             unsure.update((saints[i].name, saints[j].name) for j, e in row.items() if e == 1)
     # Each pair once, the saint with a QID second.
     by_name = {s.name: s for s in saints}
+    index = {s.name: i for i, s in enumerate(saints)}
+
+    def apart(a: str, b: str) -> bool:
+        """Somebody the one was joined to is known not to be the other."""
+        return any(saints[j].name in saints[i].blocked
+                   for i in family[index[a]] for j in family[index[b]])
+    unsure = {p for p in unsure if not apart(*p)}
     pairs = {tuple(sorted(p, key=lambda n: (by_name[n].qid is not None, n))) for p in unsure}
     return Plan(sorted(merges), sorted(pairs))
+
+
+def maybe_known(rows: List[dict], claims: List[dict], decisions: Dict[str, dict]) -> Set[str]:
+    """Names only oca.org gives that may belong to a saint we have under another one."""
+    sources = defaultdict(set)
+    for c in claims:
+        sources[c["claimed_as"]].add(c["source"])
+    new = {r["canonical_name"] for r in rows if not r["qid"] and not r["merged_into"]
+           and sources[r["canonical_name"]] == {oca.SOURCE}}
+    if not new:
+        return new
+    # Without asking Wikipedia, so that the same rows always give the same answer.
+    found = plan(build_saints(rows, {}, list(curation.pairs(decisions, curation.DIFFERENT))
+                              + told_apart(claims)))
+    return new & {name for pair in found.merges + found.unsure for name in pair}
 
 
 def why(a: Set[str], b: Set[str], article: Optional[str]) -> str:
@@ -547,8 +595,9 @@ async def apply(db: Storage, http: Http, decisions: Dict[str, dict]) -> Outcome:
 async def _plan(rows: List[dict], db: Storage, http: Http,
                 decisions: Dict[str, dict]) -> Tuple[Plan, List[Saint]]:
     names = [r["canonical_name"] for r in rows if not r["merged_into"] and not r["qid"]]
+    different = curation.pairs(decisions, curation.DIFFERENT)
     saints = build_saints(rows, await fetch_articles(names, http, db),
-                          curation.pairs(decisions, curation.DIFFERENT))
+                          list(different) + told_apart(await db.feast_day_claims()))
     return plan(saints), saints
 
 
