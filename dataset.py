@@ -30,6 +30,26 @@ _PLAIN = ("place", "saint", "group_member", "external_id", "commemoration")
 # The parts of EDTF used here: year, year-month, day, 03XX, 0304~, [..0787], [0283,0284], [0330..0333].
 YEAR = r"-?\d{4}(-\d\d(-\d\d)?)?"
 EDTF = re.compile(rf"^({YEAR}~?|-?\d\dXX|\[\.\.{YEAR}\]|\[{YEAR}(,|\.\.){YEAR}\])$")
+
+
+def span(date: str) -> tuple:
+    """(first, last) day an EDTF date can mean, as (year, month, day)."""
+    def ends(part: str) -> tuple:
+        m = re.fullmatch(r"(-?\d\d)XX|(-?\d{4})(?:-(\d\d)(?:-(\d\d))?)?~?", part)
+        if m[1]:
+            return (int(m[1]) * 100, 1, 1), (int(m[1]) * 100 + 99, 12, 31)
+        year, month, day = int(m[2]), m[3] and int(m[3]), m[4] and int(m[4])
+        return (year, month or 1, day or 1), (year, month or 12, day or 31)
+    parts = [ends(p) if p else ((-10000, 1, 1),) for p in re.split(r"\.\.|,", date.strip("[]"))]
+    return parts[0][0], parts[-1][-1]
+
+
+def contains(vague: str, exact: str) -> bool:
+    """Whether everything ``exact`` can mean is also meant by ``vague``."""
+    (a, b), (x, y) = span(vague), span(exact)
+    return a <= x and y <= b
+
+
 DAYS = [31, 29, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]
 
 

@@ -35,6 +35,7 @@ from curate import build_pairs, load_items, serve
 from dataset_release import run_dataset
 from export import run_export
 import saint_intake
+import saint_life
 from saint_sources import build_name_index, normalize_name
 from saint_story import is_story
 from orthocal import is_orthocal_source
@@ -89,6 +90,11 @@ async def run_saints(config, db) -> None:
 async def run_enrich(config, db) -> None:
     async with _open_http(config, config.saints.rate_limit) as http:
         await saint_intake.run_enrich(config, db, http)
+
+
+async def run_life(config, db) -> None:
+    async with _open_http(config, config.saints.rate_limit) as http:
+        await saint_life.run_life(config, db, http)
 
 
 async def run_calendar(config, db) -> None:
@@ -258,12 +264,12 @@ def _print_worklist(saint_names, owiki_titles, possible_duplicates=(), divergenc
 # reports and the one-shot export). 'all' runs these except 'enrich', which
 # 'saints' already covers internally when orthodoxwiki_weight > 0.
 _INGEST_FUNCS = {"wiki": run_wiki, "icons": run_icons, "saints": run_saints,
-                 "enrich": run_enrich, "calendar": run_calendar, "dedupe": run_dedupe,
+                 "enrich": run_enrich, "life": run_life, "calendar": run_calendar, "dedupe": run_dedupe,
                  "notify": run_notify}
 # 'dedupe' needs everything 'saints' and 'calendar' bring; both sit before 'notify' so the new feast days reach sync_recurring_events
 # in the same pass.
 # Icons link only to saints that already exist, so saints come first.
-_ALL_SEQUENCE = ["wiki", "saints", "calendar", "dedupe", "icons", "notify"]
+_ALL_SEQUENCE = ["wiki", "saints", "life", "calendar", "dedupe", "icons", "notify"]
 # New names arrive with these, so their duplicates are joined right away.
 _THEN_DEDUPE = ("saints", "calendar")
 
@@ -431,6 +437,10 @@ def _build_parser() -> argparse.ArgumentParser:
                    help="OrthodoxWiki enrichment only, skipping the Wikipedia ingest "
                         "phase — reuses saints/pages already in the DB.")
 
+    sub.add_parser("life", parents=[loopable, decisions],
+                   help="When and where the saints were born and died, from Wikidata, for the "
+                        "data set.")
+
     sub.add_parser("calendar", parents=[loopable, decisions],
                    help="orthocal.info calendar ingest: Orthodox feast days (and the "
                         "commemorations themselves) from the fixed Menaion.")
@@ -454,7 +464,7 @@ def _build_parser() -> argparse.ArgumentParser:
                         "needs-review pile, and approved saints with little text.")
 
     all_p = sub.add_parser("all", parents=[loopable, decisions],
-                           help="Run wiki, saints, calendar, dedupe, icons, then notify in "
+                           help="Run wiki, saints, life, calendar, dedupe, icons, then notify in "
                                 "sequence (enrich is already covered by saints).")
     all_p.add_argument("--force-recrawl", action="store_true",
                        help="Icons: ignore icons.recrawl_after and re-fetch every "
@@ -519,7 +529,7 @@ def main() -> int:
         coro = main_ingest_async(args, _ALL_SEQUENCE)
     elif args.command == "dedupe" and args.dry_run:
         coro = main_readonly_async(args, partial(run_dedupe, dry_run=True))
-    else:  # wiki, icons, saints, enrich, calendar, dedupe, notify
+    else:  # wiki, icons, saints, enrich, life, calendar, dedupe, notify
         coro = main_ingest_async(
             args, [args.command] + ["dedupe"] * (args.command in _THEN_DEDUPE))
 

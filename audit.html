@@ -449,7 +449,7 @@ function addFact(sid, record, preset = {}) {
     if (r.other_saint) r.other_saint = r.other_saint.match(/s\d{6}/)?.[0] ?? r.other_saint;
     if (r.place) {
       const known = D.places.find(p => fold(p.name) === fold(r.place));
-      const id = known?.id ?? "p" + String(Math.max(0, ...D.places.map(p => +p.id.slice(1))) + 1).padStart(6, "0");
+      const id = known?.id ?? "p" + String(Math.max(0, ...D.places.filter(p => p.id[0] === "p").map(p => +p.id.slice(1))) + 1).padStart(6, "0");
       if (!known) decisions[`place:${id}`] = { name: r.place };
       r.place = id;
     }
