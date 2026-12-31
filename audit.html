@@ -353,6 +353,7 @@ const picked = new Set();
 // Whom a fact is about; who keeps a calendar entry is about the saint it means, if that is one.
 const aboutOf = f => f.saint ?? (E[f.entry]?.saints.length === 1 ? E[f.entry].saints[0] : null);
 function picks2(rows, changed) {
+  let last = null;
   const boxes = new Map(), can = rows.filter(aboutOf);
   const all = h("input", { type: "checkbox", "aria-label": `Pick all ${rows.length} listed`, onchange: () => {
     for (const r of can) all.checked ? picked.add(r.id) : picked.delete(r.id);
@@ -363,8 +364,15 @@ function picks2(rows, changed) {
   const sync = () => { const some = can.filter(r => picked.has(r.id)).length; all.checked = some > 0 && some === can.length; all.indeterminate = some > 0 && some < can.length; };
   sync();
   return { all, one: r => {
-    const box = h("input", { type: "checkbox", "aria-label": "Pick " + words(r.says), disabled: !aboutOf(r), title: aboutOf(r) ? null : "It is about no single saint", onchange: () => {
-      box.checked ? picked.add(r.id) : picked.delete(r.id); mark(box, box.checked); sync(); changed(); } });
+    const box = h("input", { type: "checkbox", "aria-label": "Pick " + words(r.says), disabled: !aboutOf(r), title: aboutOf(r) ? null : "It is about no single saint",
+      onmousedown: e => { if (e.shiftKey) e.preventDefault(); },      // or the browser selects the text between
+      onclick: e => {                 // with Shift: everything from the last one clicked to this one
+        const from = e.shiftKey ? can.indexOf(last) : -1, to = can.indexOf(r), on = box.checked;
+        for (const x of from < 0 ? [r] : can.slice(Math.min(from, to), Math.max(from, to) + 1)) {
+          on ? picked.add(x.id) : picked.delete(x.id);
+          if (boxes.has(x.id)) mark(boxes.get(x.id), on);
+        }
+        last = r; sync(); changed(); } });
     box.checked = picked.has(r.id); boxes.set(r.id, box); return box;
   } };
 }
