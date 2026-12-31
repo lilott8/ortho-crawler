@@ -5,7 +5,13 @@
 <title>Approve saints, icons and duplicates</title>
 <style>
   :root { color-scheme: light dark; }
-  body { font: 16px/1.5 system-ui; max-width: 760px; margin: 0 auto; padding: 16px 16px 96px; }
+  body { font: 16px/1.5 system-ui; margin: 0; padding-bottom: 96px; --width: 760px; }
+  body > :not(nav, footer) { box-sizing: border-box; max-width: var(--width); margin: 0 auto; padding: 16px 16px 0; }
+  /* The same bar as in audit.html. */
+  nav { position: sticky; top: 0; z-index: 5; display: flex; gap: 4px; flex-wrap: wrap; padding: 8px 20px; font-size: 15px;
+        background: light-dark(#fff, #191919); border-bottom: 1px solid light-dark(#e7e7e7, #303030); }
+  nav a { padding: 6px 12px; border-radius: 6px; color: light-dark(#666, #9c9c9c); text-decoration: none; }
+  nav a[aria-current] { color: light-dark(#191919, #efefef); background: light-dark(#efefef, #262626); font-weight: 600; }
   header { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
   header span { margin-left: auto; }
   img { display: block; max-width: 100%; max-height: 55vh; margin: 12px auto; }
@@ -14,7 +20,7 @@
   #find { flex: 1; min-width: 140px; }
   #name, #pick { width: 100%; box-sizing: border-box; }
   #text { white-space: pre-wrap; }
-  #credit { font-size: 13px; opacity: .75; overflow-wrap: anywhere; }
+  #credit { white-space: pre-line; font-size: 13px; opacity: .75; overflow-wrap: anywhere; }
   #saints button { margin: 6px 6px 0 0; }
   footer { position: fixed; inset: auto 0 0; padding: 12px; background: Canvas; border-top: 1px solid GrayText;
            display: flex; gap: 8px; justify-content: center; }
@@ -24,9 +30,14 @@
   #sides h2 { font-size: 18px; margin: 0; }
   #sides p { margin: 8px 0; }
   #sides .text { white-space: pre-wrap; max-height: 40vh; overflow: auto; }
-  body.pair { max-width: 1100px; }
+  body.pair { --width: 1100px; }
   [hidden] { display: none !important; }
 </style>
+<nav aria-label="Pages">
+  <a href="/#/">Overview</a><a href="/#/todo">To do</a><a href="/#/saints">Saints</a><a href="/#/entries">Calendar</a>
+  <a href="/#/facts">Facts</a><a href="/#/icons">Icons</a><a href="/#/release">Release</a><a href="/#/history">History</a>
+  <a href="/approve" aria-current="page">Approve for the app</a>
+</nav>
 <header>
   <select id="kind" aria-label="What to review">
     <option value="saint">Saints</option><option value="icon">Icons</option>
@@ -132,7 +143,7 @@ function render() {
   $("auto").hidden = !saved?.auto;
   $("name").value = saved?.name ?? item.name;
   $("text").textContent = item.text;
-  $("credit").textContent = item.credit;
+  $("credit").textContent = icon ? `${item.credit}\nLicense: ${item.license}\n${item.uri}` : item.credit;
   $("feasts").textContent = item.feast_days?.length ? "Feast days: " + item.feast_days.join(", ") : "";
   $("image").hidden = $("links").hidden = !icon;
   $("image").src = icon ? "/image/" + item.key : "";
@@ -197,7 +208,7 @@ async function decide(button) {
   busy = true;
   const from = queue;
   const entry = { status, name: $("name").value };
-  if (item.kind === "icon") entry.saints = linked;
+  if (item.kind === "icon") Object.assign(entry, { saints: linked, check: item.check });
   try {
     const r = await fetch("/decide", { method: "POST", body: JSON.stringify({ key: item.key, ...entry }) });
     if (!r.ok) throw new Error((await r.json()).error || r.status);
@@ -209,9 +220,9 @@ async function decide(button) {
 }
 
 async function load() {
-  const r = await fetch("/data");
-  if (!r.ok) throw new Error(r.status);
-  ({ items, decisions } = await r.json());
+  const r = await fetch("/data"), reply = await r.json();
+  if (!r.ok) throw new Error(reply.error || r.status);
+  ({ items, decisions } = reply);
 }
 
 async function apply() {
@@ -242,6 +253,13 @@ addEventListener("keydown", e => {
   if (e.target.matches("input, select") || e.metaKey || e.ctrlKey || e.altKey || e.repeat) return;
   ({ a: $("approve"), r: $("reject"), s: $("skip") })[e.key.toLowerCase()]?.click();
 });
-load().then(pickKind);
+onhashchange = () => location.reload();
+// #pair or #saint:Name opens that list, or that search.
+load().then(() => {
+  const [kind, find] = decodeURIComponent(location.hash.slice(1)).split(/:(.*)/s);
+  if (KINDS[kind]) $("kind").value = kind;
+  $("find").value = find ?? "";
+  pickKind();
+}).catch(e => { $("error").textContent = e.message; });
 </script>
 </html>

@@ -91,7 +91,15 @@ Flat module layout; the crawl pipeline lives in `scraper.py`.
   Ids (`saint:<QID>`, `icon:<sha1 of uri>`) are saved in people's apps; never change them.
   It also decides pairs of names (`pair:<hash>`, status `same`/`different`); its Apply
   button runs `main.run_dedupe`, which obeys them. This is the
-  one page for every review task: add to it rather than starting another service.
+  one site for every review task: add to it rather than starting another service.
+- `audit.py` + `audit.html` — the site's front page. `audit.Model` derives every number, queue and
+  page from one `dataset_build.build`, so it shows what a release would contain; `audit.Site.save`
+  builds and checks the whole data set with the new decisions before writing them.
+  `Site.join`/`separate` decide a pair and hand `main` the names to merge or split in the
+  database right away, by the rules of `run_dedupe`; everything else only writes decisions.
+  Signing off (`checked:`) stores `dataset.digest` of each fact seen: changing what `digest`
+  covers, or `icon_facts`, un-checks everything a person checked. Page text goes in through
+  `h()` as text, never as HTML. Self-check: `test_audit.py`.
 - `saint_rule.py` — `run_saints` approves/rejects clear cases into `decisions.jsonl` with
   `"auto": true`, only for keys with no entry (hand decisions always win, nothing flips).
   A failed Wikidata lookup (`facts is None`) must never count as "not a saint".

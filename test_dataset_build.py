@@ -305,6 +305,55 @@ def test_decisions_follow_a_merge():
     assert built.report["unused"] == [old]
 
 
+def test_sign_off():
+    saints, claims, bios, decisions = example()
+    known = build(saints, claims, bios, decisions, []).new_ids
+    nicholas = next(x["id"] for x in known if "Q1" in x["keys"])
+
+    def built(**more):
+        return build(saints, claims, bios, {**decisions, **more}, known)
+
+    def mine(b):
+        return {dataset.fact_key(r): r for r in b.records if r.get("saint") == nicholas and "status" in r}
+    before = mine(built())
+    check = {f"checked:{nicholas}": {"facts": {k: dataset.digest(r) for k, r in before.items()}}}
+    b = built(**check)
+    load(b.records)
+    assert {r["status"] for r in mine(b).values()} == {"accepted"} and not b.report["unused"]
+
+    # Something else said later isn't checked, though its id is the same.
+    text = next(k for k in before if k.startswith("text:"))
+    bios[0]["bio_text"] = "He was a bishop."
+    assert mine(built(**check))[text]["status"] == "imported"
+    bios[0]["bio_text"] = "He was bishop."
+    name = f"name:{nicholas}:Nikolaos"
+    ruled = built(**check, **{f"fact:{name}": {"status": "disputed", "note": "x"}})
+    assert mine(ruled)[name]["status"] == "disputed", "a ruling on one fact wins"
+    assert built(**{"checked:s000099": check[f"checked:{nicholas}"]}).report["unused"] == ["checked:s000099"]
+
+    # Checked under an id that was joined to another since.
+    joined = known + [{"id": "s000099", "keys": ["Old"], "merged_into": nicholas}]
+    old = {"checked:s000099": {"facts": {k.replace(nicholas, "s000099"): v for k, v in
+                                         check[f"checked:{nicholas}"]["facts"].items()}}}
+    b = build(saints, claims, bios, {**decisions, **old}, joined)
+    assert {r["status"] for r in mine(b).values()} == {"accepted"} and not b.report["unused"]
+
+
+def test_name_and_place():
+    saints, claims, bios, decisions = example()
+    known = build(saints, claims, bios, decisions, []).new_ids
+    pionius = next(x["id"] for x in known if x["keys"][0].startswith("Holy Martyr Pionius"))
+    born = {"record": "life_event", "saint": pionius, "kind": "birth", "date": "0200~", "place": "p000001",
+            "evidence": [{"source": "x", "locator": "y", "retrieved": "2026-12-30"}]}
+    b = build(saints, claims, bios, {
+        **decisions, f"name:{pionius}": {"name": "Pionius of Smyrna"},
+        "place:p000001": {"name": "Smyrna", "modern_country": "Turkey"},
+        "fact:" + dataset.fact_key(born): {"record": born}}, known)
+    doc = dataset.flat(load(b.records), pionius)
+    assert doc["name"] == "Pionius of Smyrna" and doc["life"][0]["place"] == "Smyrna"
+    assert not b.report["unused"]
+
+
 def test_claims_query():
     async def go():
         db = await create_storage(DatabaseConfig(

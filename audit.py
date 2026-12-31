@@ -1,0 +1,522 @@
+"""What the data set holds and what in it needs a person: the numbers, lists and pages
+behind ``curate``. Reads what ``dataset_build`` builds, so it shows exactly what a release
+would contain, and saves edits as lines in ``decisions.jsonl``.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import os
+import re
+import subprocess
+import threading
+from collections import Counter, defaultdict
+from datetime import date
+from typing import Dict, Iterable, List, Optional, Tuple
+
+import curation
+import dataset_release
+import saint_ids
+from dataset import FACTS, combinable, digest, fact_key, moved
+from dataset_build import Built, _follow_merges, build, passed
+
+log = logging.getLogger("ortho_scraper.audit")
+
+LIVE = ("imported", "accepted")
+# Where a calendar is only known as a tradition, no church is named.
+_NO_CHURCH = {"eastern_orthodox", "slavic_tradition", "greek_tradition"}
+# What this page may write. App approvals and pairs go through the approval page.
+_MAY_SAVE = {"entry", "scope", "fact", "name", "place", "checked", "feast"}
+
+
+# --- Icons: signed off like saints, though they aren't in the data set yet ---
+
+def icon_facts(icon: dict) -> Dict[str, str]:
+    """{what we say about the icon: digest}. Images are stored under the hash of their bytes."""
+    said = {f: icon[f] for f in ("title", "description", "license", "attribution", "uri")}
+    said["image"] = os.path.basename(icon["local_path"] or "")
+    return {f: digest({"said": v}) for f, v in said.items()}
+
+
+def icon_state(icon: dict, decisions: Dict[str, dict]) -> str:
+    """held (by the license gate), undecided, rejected, unchecked, changed or checked."""
+    key = curation.icon_key(icon["uri"])
+    if icon["crawl_status"] != "approved":
+        return "held"
+    status = decisions.get(key, {}).get("status")
+    if status != curation.APPROVED:
+        return "rejected" if status else "undecided"
+    seen = decisions.get(f"checked:{key}")
+    if not seen:
+        return "unchecked"
+    return "checked" if seen["facts"] == icon_facts(icon) else "changed"
+
+
+# --- The data set ------------------------------------------------------------
+
+def _says(r: dict, places: Dict[str, dict]) -> str:
+    """A fact in one line."""
+    kind = r["record"]
+    if kind == "text":
+        return f"{r['kind']}, {len(r['body']):,} characters, {r['license']}"
+    if kind == "commemoration_saint":
+        return "is meant by this calendar entry"
+    fields = {"name": ("text", "kind"), "life_event": ("kind", "date", "place", "manner"),
+              "veneration": ("church", "veneration", "title", "glorified"),
+              "observance": ("day", "church", "occasion"), "classification": ("type",),
+              "relationship": ("kind", "other_saint")}[kind]
+    return " · ".join(places[r[f]]["name"] if f == "place" and r[f] in places else str(r[f])
+                      for f in fields if r.get(f))
+
+
+class Model:
+    """Everything the pages show, from one build. ``known`` includes the build's new ids."""
+
+    def __init__(self, built: Built, decisions: Dict[str, dict], known: List[dict],
+                 claims: List[dict], icons: List[dict], released: Dict[str, str]):
+        self.built, self.decisions, self.known, self.icons = built, decisions, known, icons
+        self.released = released
+        self.written = _follow_merges(decisions, known)
+        self.passed = passed(decisions, known)
+        self.arrived = defaultdict(list)    # fact id -> the ids it had under other saints
+        for now, key in self.written.items():
+            to = decisions[key].get("moved_to")
+            if to and key not in built.report["unused"]:
+                old = now[len("fact:"):]
+                new = moved(old, saint_ids.final(known, to))
+                if new != old:
+                    self.arrived[new].append(old)
+        self.signed = {saint_ids.final(known, k[len("checked:"):])
+                       for k in decisions if k.startswith("checked:s")}
+        self.by = defaultdict(list)
+        for r in built.records:
+            self.by[r["record"]].append(r)
+        self.people = {p["id"]: p for p in self.by["saint"] if not p.get("merged_into")}
+        self.title = {c["id"]: c["title"] for c in self.by["commemoration"]}
+        self.place = {p["id"]: p for p in self.by["place"]}
+        self.own, self.kept, self.who = defaultdict(list), defaultdict(list), defaultdict(list)
+        for kind in FACTS:
+            for f in self.by[kind]:
+                if kind == "observance":
+                    self.kept[f["commemoration"]].append(f)
+                else:
+                    self.own[f["saint"]].append(f)
+                if kind == "commemoration_saint":
+                    self.who[f["commemoration"]].append(f)
+        self.qid = {x["saint"]: x["value"] for x in self.by["external_id"] if x["scheme"] == "wikidata"}
+        self.read = {}                      # source -> when we last read it
+        for c in claims:
+            self.read[c["source"]] = max(self.read.get(c["source"], ""), str(c["observed_at"])[:10])
+        self.pictured = {s for k, d in decisions.items() if k.startswith("icon:")
+                         and d["status"] == curation.APPROVED for s in d["saints"]}
+        self.saints = {id_: self._row(p) for id_, p in self.people.items()}
+
+    def facts_of(self, sid: str) -> List[dict]:
+        """A saint's own facts, and who keeps the calendar entries that mean them."""
+        own = self.own[sid]
+        entries = [f["commemoration"] for f in own
+                   if f["record"] == "commemoration_saint" and f["status"] in LIVE]
+        return own + [o for e in entries for o in self.kept[e]]
+
+    def check_of(self, sid: str) -> Dict[str, str]:
+        """What signing this saint off says was seen: {fact id: digest}."""
+        return {f"saint:{sid}": digest(self.people[sid]),
+                **{fact_key(f): digest(f) for f in self.facts_of(sid) if f["status"] != "rejected"}}
+
+    def _row(self, p: dict) -> dict:
+        sid, facts = p["id"], self.facts_of(p["id"])
+        live = [f for f in facts if f["status"] in LIVE]
+        said = [f for f in facts if f["status"] != "rejected"]      # disputed ones are released too
+        kinds = {(f["record"], f.get("kind")) for f in said}
+        feasts = [f for f in live if f["record"] == "observance"]
+        churches = {f["church"] for f in feasts} | {
+            f["church"] for f in live if f["record"] == "veneration" and f["veneration"] != "not_venerated"}
+        unchecked = sum(f["status"] == "imported" for f in facts) + (
+            (f"saint:{sid}", digest(p)) not in self.passed)
+        qid = self.qid.get(sid)
+        app = self.decisions.get(curation.saint_key(qid), {}) if qid else {}
+        has = {"feast": bool(feasts), "church": bool(churches - _NO_CHURCH),
+               "text": ("text", "life") in kinds, "names": any(k == "name" for k, _ in kinds),
+               "wikidata": bool(qid), "birth": ("life_event", "birth") in kinds,
+               "repose": bool({("life_event", "repose"), ("life_event", "taken_up")} & kinds),
+               "place": any(f.get("place") for f in said if f["record"] == "life_event"),
+               "type": any(k == "classification" for k, _ in kinds),
+               "icon": bool(qid) and curation.saint_key(qid) in self.pictured}
+        return {"id": sid, "name": p["name"], "kind": p["kind"], "scope": p["scope"], "qid": qid,
+                "state": "checked" if not unchecked else "changed" if sid in self.signed else "unchecked",
+                "unchecked": unchecked, "facts": len(facts),
+                "disputed": sum(f["status"] == "disputed" for f in facts),
+                "days": sorted({f["day"] for f in feasts}), "churches": sorted(churches),
+                "sources": len({e["source"] for f in facts for e in f["evidence"]}),
+                "names": [f["text"] for f in live if f["record"] == "name"],
+                "app": app.get("status"), "auto": bool(app.get("auto")),
+                "missing": [k for k, v in has.items() if not v]}
+
+    # --- lists ---
+
+    def entries(self) -> List[dict]:
+        nobody = set(self.built.report["unlinked"])
+        out = []
+        for id_, title in self.title.items():
+            kept = self.kept[id_]
+            out.append({"id": id_, "title": title, "days": sorted({o["day"] for o in kept}),
+                        "churches": sorted({o["church"] for o in kept}),
+                        "occasion": kept[0]["occasion"] if kept else "",
+                        "saints": [f["saint"] for f in self.who[id_] if f["status"] in LIVE],
+                        "ruled": f"entry:{title}" in self.decisions, "unlinked": title in nobody})
+        return out
+
+    def icon_rows(self) -> List[dict]:
+        out = []
+        for i in self.icons:
+            key = curation.icon_key(i["uri"])
+            d = self.decisions.get(key, {})
+            out.append({"key": key, "name": d.get("name") or i["title"], "title": i["title"],
+                        "description": i["description"], "license": i["license"], "credit": i["attribution"],
+                        "uri": i["uri"], "source": i["source"], "state": icon_state(i, self.decisions),
+                        "held": i["quarantine_reason"], "saints": d.get("saints", []),
+                        "file": bool(i["local_path"]) and os.path.exists(i["local_path"]),
+                        "check": icon_facts(i),
+                        "on": self.decisions.get(f"checked:{key}", {}).get("on")})
+        return out
+
+    def fact_rows(self) -> List[dict]:
+        return [{"id": fact_key(f), "kind": k, "saint": f.get("saint"), "entry": f.get("commemoration"),
+                 "says": _says(f, self.place), "status": f["status"], "note": f.get("note"),
+                 "sources": sorted({e["source"] for e in f["evidence"]})}
+                for k in FACTS for f in self.by[k]]
+
+    def queues(self, entries: List[dict], icons: List[dict], pairs: int) -> List[dict]:
+        """What to do, most serious first. ``kind`` says what the items are."""
+        saints = self.saints.values()
+        confirmed = [s for s in saints if s["scope"] == "confirmed"]
+        lost = dataset_release.disappeared(self.released, {s["id"]: s for s in confirmed},
+                                           self.known, self.decisions)
+        lost = [re.search(r"\((s\d{6})\)$", x)[1] for x in lost]
+
+        def q(id_, level, kind, title, why, items):
+            return {"id": id_, "level": level, "kind": kind, "title": title, "why": why, "items": items}
+
+        def missing(field):
+            return [s["id"] for s in confirmed if field in s["missing"]]
+        found = [
+            q("lost", "critical", "saint", "Would disappear from the next release",
+              "Released before, but no church is known to keep them now. This stops a release. If many "
+              "are listed, the calendar import is probably out of date.", lost),
+            q("unused", "critical", "decision", "Decisions that match nothing any more",
+              "What they were about was renamed or is gone, so they do nothing.", self.built.report["unused"]),
+            q("disputed", "serious", "saint", "Disputed facts",
+              "Sources or people disagree; released as disputed.", [s["id"] for s in saints if s["disputed"]]),
+            q("changed", "serious", "saint", "Changed since you checked them",
+              "Something was imported or edited after the sign-off.",
+              [s["id"] for s in saints if s["state"] == "changed" and s["scope"] != "out_of_scope"]),
+            q("icons-changed", "serious", "icon", "Icons changed since you checked them",
+              "Title, license, credit or image is no longer what you approved.",
+              [i["key"] for i in icons if i["state"] == "changed"]),
+            q("icons-broken", "serious", "icon", "Approved icons without an image file",
+              "They can't be published.", [i["key"] for i in icons if not i["file"]
+                                           and i["state"] in ("checked", "changed", "unchecked")]),
+            q("pairs", "warning", "pairs", "Pairs of names that may be one saint",
+              "Decided on the approval page.", [None] * pairs),
+            q("unlinked", "warning", "entry", "Calendar entries without a saint",
+              "They name several people, or an event. Link the saints, or say it is about nobody.",
+              [e["id"] for e in entries if e["unlinked"]]),
+            q("candidates", "warning", "saint", "Candidates",
+              "No Eastern Orthodox church is known to keep them, so they aren't released. Add the church "
+              "that does, or rule them out.", [s["id"] for s in saints if s["scope"] == "candidate"
+                                               and f"scope:{s['id']}" not in self.written]),
+            q("no-church", "warning", "text", "Feast days left out",
+              "The source gives a day but names no church.", self.built.report["no_church"]),
+            q("app-undecided", "warning", "approve", "Saints undecided for the app",
+              "Have a Wikidata id and a life, but no approval either way.",
+              [s["id"] for s in saints if s["qid"] and "text" not in s["missing"] and not s["app"]]),
+            q("icons-undecided", "warning", "icon", "Icons to decide", "Never looked at.",
+              [i["key"] for i in icons if i["state"] == "undecided"]),
+            q("icons-unchecked", "warning", "icon", "Approved icons nobody signed off",
+              "Approved before sign-offs were recorded.", [i["key"] for i in icons if i["state"] == "unchecked"]),
+            q("icons-nobody", "info", "icon", "Approved icons linked to no saint",
+              "Fine for feasts and crosses; otherwise say who is shown.",
+              [i["key"] for i in icons if not i["saints"] and i["state"] in ("checked", "changed", "unchecked")]),
+            q("icons-held", "info", "icon", "Icons held back by the license gate",
+              "Their license or image couldn't be confirmed.", [i["key"] for i in icons if i["state"] == "held"]),
+            q("no-text", "info", "saint", "Confirmed saints without a life", "Nothing to read about them yet.",
+              missing("text")),
+            q("no-wikidata", "info", "saint", "Confirmed saints without a Wikidata id",
+              "Harder for others to match with their own data.", missing("wikidata")),
+            q("unchecked", "info", "saint", "Confirmed saints nobody has checked",
+              "The sign-off itself.", [s["id"] for s in confirmed if s["state"] == "unchecked"])]
+        return [x for x in found if x["items"]]
+
+    def overview(self, icons: List[dict]) -> dict:
+        saints = list(self.saints.values())
+        confirmed = [s for s in saints if s["scope"] == "confirmed"]
+        facts = [f for k in FACTS for f in self.by[k]]
+        now = {s["id"]: s["name"] for s in confirmed}
+        titles = {"feast": "Feast day", "names": "Other names", "text": "Life", "wikidata": "Wikidata id",
+                  "icon": "Approved icon", "church": "A named church", "repose": "Date of repose",
+                  "birth": "Date of birth", "place": "Place", "type": "Type of saint"}
+        kept_by = Counter(("slavic_tradition" in s["churches"], "greek_tradition" in s["churches"])
+                          for s in confirmed)
+        return {
+            "scope": Counter(s["scope"] for s in saints),
+            "state": Counter(s["state"] for s in confirmed),
+            "fields": [{"id": f, "title": t, "have": sum(f not in s["missing"] for s in confirmed)}
+                       for f, t in titles.items()],
+            "facts": len(facts), "status": Counter(f["status"] for f in facts),
+            "kinds": {k: Counter(f["status"] for f in self.by[k]) for k in FACTS},
+            "sources": Counter(e["source"] for f in facts for e in f["evidence"]).most_common(),
+            "evidence": Counter(min(len({e["source"] for e in f["evidence"]}), 3) for f in facts),
+            "churches": Counter(c for s in confirmed for c in s["churches"]).most_common(),
+            "occasions": Counter(o["occasion"] for o in self.by["observance"]).most_common(),
+            "traditions": {"both": kept_by[True, True], "slavic": kept_by[True, False],
+                           "greek": kept_by[False, True], "neither": kept_by[False, False]},
+            "icons": Counter(i["state"] for i in icons),
+            "licenses": Counter(i["license"] or "none" for i in icons).most_common(),
+            "read": self.read,
+            "release": {"last": len(self.released), "next": len(now),
+                        "added": sorted(now.keys() - self.released.keys()),
+                        "gone": [[k, v] for k, v in sorted(self.released.items()) if k not in now],
+                        "renamed": [[k, self.released[k], v] for k, v in sorted(now.items())
+                                    if self.released.get(k, v) != v]}}
+
+    # --- one saint ---
+
+    def without_move(self, key: Optional[str]) -> dict:
+        """What to write to take back that a fact is another one, or somebody else's."""
+        d = self.decisions.get(key, {})
+        rest = {k: v for k, v in d.items() if k not in ("same_as", "moved_to")}
+        return rest if rest and rest != d else {"undo": True}
+
+    def saint(self, sid: str) -> Optional[dict]:
+        sid = saint_ids.final(self.known, sid)
+        if sid not in self.people:
+            return None
+
+        def shown(f):
+            key = fact_key(f)
+            written = self.written.get(f"fact:{key}")
+            ruling = self.decisions.get(written, {})
+            return {**f, "id": key, "undo": self.without_move(written), "arrived": [
+                        {"saint": re.search(r"(?<=:)s\d{6}", old)[0], "key": self.written[f"fact:{old}"],
+                         "undo": self.without_move(self.written[f"fact:{old}"])} for old in self.arrived.get(key, ())],
+                    "says": _says(f, self.place), "decided": written,
+                    "by_hand": "record" in ruling and not {"same_as", "moved_to"} & ruling.keys(),
+                    "entry_title": self.title.get(f.get("commemoration"))}
+        lines = {line["id"]: line["keys"] for line in self.known
+                 if saint_ids.final(self.known, line["id"]) == sid}
+        qid = self.qid.get(sid)
+        about = {"name": self.written.get(f"name:{sid}"), "scope": self.written.get(f"scope:{sid}"),
+                 "feast": f"feast:{qid}" if f"feast:{qid}" in self.decisions else None}
+        return {**self.saints[sid], "scope_note": self.people[sid].get("scope_note"),
+                "facts": [shown(f) for f in self.facts_of(sid)], "ids": lines,
+                "decided": {k: {"key": key, **self.decisions[key]} for k, key in about.items() if key},
+                "on": max((d.get("on") or "" for k, d in self.decisions.items() if k.startswith("checked:s")
+                           and saint_ids.final(self.known, k[len("checked:"):]) == sid), default=""),
+                "check": self.check_of(sid)}
+
+
+def history(path: str) -> List[dict]:
+    """Every line of the decisions file, newest first; ``when`` is its commit's day, or
+    None if it isn't committed."""
+    if not os.path.exists(path):
+        return []
+    with open(path, encoding="utf-8") as fh:
+        lines = [(n, json.loads(x)) for n, x in enumerate(fh, 1) if x.strip() and not x.startswith("#")]
+    when = {}
+    try:
+        blame = subprocess.run(["git", "blame", "--line-porcelain", "--", os.path.basename(path)],
+                               cwd=os.path.dirname(os.path.abspath(path)), capture_output=True,
+                               timeout=20, check=True).stdout.decode("utf-8", "replace")
+        line, commit = 0, ""
+        for text in blame.split("\n"):
+            head = re.match(r"([0-9a-f]{40}) \d+ (\d+)", text)
+            if head:
+                commit, line = head[1], int(head[2])
+            elif text.startswith("author-time ") and commit.strip("0"):
+                when[line] = date.fromtimestamp(int(text.split()[1])).isoformat()
+    except (OSError, subprocess.SubprocessError):
+        when = {n: "" for n, _ in lines}        # not in git: no dates, rather than "not committed"
+    return [{"line": n, "when": when.get(n), "key": d.pop("key"), "decision": d} for n, d in reversed(lines)]
+
+
+# --- What the page talks to --------------------------------------------------
+
+class Site:
+    """The current model, rebuilt when the decisions file changes, whoever changed it."""
+
+    def __init__(self, decisions_path: str, ids_path: str):
+        self.decisions_path, self.ids_path = decisions_path, ids_path
+        self.released_path = os.path.join(os.path.dirname(os.path.abspath(ids_path)), "released.txt")
+        self.lock = threading.RLock()       # also held for every write to the decisions file
+        self.data, self.model, self.error, self._built_from = None, None, None, None
+
+    def feed(self, saints: List[dict], claims: List[dict], bios: List[dict], icons: List[dict]) -> None:
+        """New rows from the database."""
+        with self.lock:
+            self.data, self._built_from = (saints, claims, bios, icons), None
+
+    def _files(self) -> tuple:
+        def stamp(path):
+            return (os.stat(path).st_mtime_ns, os.stat(path).st_size) if os.path.exists(path) else None
+        return stamp(self.decisions_path), stamp(self.ids_path), stamp(self.released_path)
+
+    def _try(self, decisions: Dict[str, dict]) -> tuple:
+        """(model, why it can't be released or None)"""
+        saints, claims, bios, icons = self.data
+        known = saint_ids.load(self.ids_path)
+        built = build(saints, claims, bios, decisions, known)
+        error = None
+        try:
+            dataset_release.load(built.records, ":memory:").close()
+        except ValueError as exc:
+            error = str(exc)
+        return Model(built, decisions, known + built.new_ids, claims, icons,
+                     dataset_release.read_released(self.released_path)), error
+
+    def current(self) -> Model:
+        with self.lock:
+            files = self._files()
+            if self._built_from != files:
+                self.model, self.error = self._try(curation.load(self.decisions_path))
+                self._built_from = files
+            return self.model
+
+    def save(self, entries: Dict[str, dict], add: Iterable[dict] = ()) -> None:
+        """Write decisions, and new facts (``add``), if a release could still be made with
+        them. ValueError if not."""
+        with self.lock:
+            before = self.current()
+            entries = {k: dict(v) for k, v in entries.items()}
+            there = {fact_key(f) for kind in FACTS for f in before.by[kind]}
+            for r in add:
+                if r.get("record") not in FACTS or not r.get("evidence"):
+                    raise ValueError("a new fact needs its kind of record and its evidence")
+                if fact_key(r) in there:
+                    raise ValueError("this fact is already there; accept or dispute that one")
+                entries[f"fact:{fact_key(r)}"] = {"record": r}
+            if not entries:
+                raise ValueError("nothing to save")
+            for key, d in entries.items():
+                curation.check(key, d)
+                if key.partition(":")[0] not in _MAY_SAVE or key.startswith("checked:icon:"):
+                    raise ValueError(f"{key} can't be decided here")
+                if key.startswith("checked:") and not d.get("undo"):
+                    sid = key[len("checked:"):]
+                    if sid not in before.people or d["facts"] != before.check_of(sid):
+                        raise ValueError("this saint changed since you opened the page; reload and look again")
+                    entries[key] = {"facts": d["facts"], "on": date.today().isoformat()}
+            decisions = {**before.decisions, **entries}
+            decisions = {k: d for k, d in decisions.items() if not d.get("undo")}
+            after, error = self._try(decisions)
+            nothing = set(after.built.report["unused"]) & set(entries)
+            if nothing:
+                raise ValueError(f"matches nothing in the data set: {', '.join(sorted(nothing))}")
+            if error and not self.error:
+                raise ValueError(error)
+            # An id must be written down before anything names it, or it could go to somebody else.
+            if any(line["id"] in json.dumps(entries) for line in before.built.new_ids):
+                saint_ids.append(self.ids_path, before.built.new_ids)
+            curation.append(self.decisions_path, entries)
+            self.model, self.error, self._built_from = after, error, self._files()
+
+    def combine(self, keep: str, others: List[str]) -> None:
+        """Say that ``others`` are the fact ``keep`` in other words."""
+        with self.lock:
+            m = self.current()
+            facts = {fact_key(f): f for kind in FACTS for f in m.by[kind]}
+            for id_ in [keep, *others]:
+                if id_ not in facts or facts[id_]["status"] == "rejected":
+                    raise ValueError("one of these facts is gone or rejected; reload and look again")
+            if not others or not all(combinable(o, keep) for o in others):
+                raise ValueError("only facts of one kind, about one saint, can be combined")
+            entries = {}
+            for other in others:
+                key = m.written.get(f"fact:{other}", f"fact:{other}")
+                old = m.decisions.get(key, {})
+                entries[key] = {**({"record": old["record"]} if "record" in old else {}), "same_as": keep}
+            self.save(entries)
+
+    def move(self, id_: str, to: str) -> None:
+        """Say that a fact is about the saint ``to``. Only that fact moves."""
+        with self.lock:
+            m = self.current()
+            facts = {fact_key(f): f for kind in FACTS for f in m.by[kind]}
+            f, own = facts.get(id_), facts.get(moved(id_, to))
+            if f is None or f["status"] == "rejected":
+                raise ValueError("this fact is gone or rejected; reload and look again")
+            if to not in m.people or to in (f.get("saint"), f.get("other_saint")):
+                raise ValueError("pick another saint")
+            if id_ in m.arrived:
+                raise ValueError("this fact was moved here; move it back first")
+            if any(e["locator"].startswith("feast:") for e in f["evidence"]):
+                raise ValueError("this feast day is a correction; change it with Correct feast days")
+            if own and own["status"] == "rejected":
+                raise ValueError("that saint has this fact already, rejected; restore it there first")
+            if own and digest(own) != digest(f):
+                raise ValueError("that saint has such a fact already, and it says something else; settle that one first")
+            key = m.written.get(f"fact:{id_}", f"fact:{id_}")
+            self.save({key: {**m.decisions.get(key, {}), "moved_to": to}})
+
+    def _row_of(self, sid: str) -> dict:
+        """The database's saint behind an id."""
+        m = self.current()
+        if sid not in m.people:
+            raise ValueError("one of these saints is gone; reload and look again")
+        keys = {k for line in m.known if saint_ids.final(m.known, line["id"]) == sid for k in line["keys"]}
+        return next(r for r in self.data[0] if not r["merged_into"]
+                    and (r["qid"] in keys or r["canonical_name"] in keys))
+
+    def saint(self, sid: str) -> Optional[dict]:
+        with self.lock:
+            found = self.current().saint(sid)
+            if found:
+                row = self._row_of(found["id"])
+                found["joined"] = [r["canonical_name"] for r in self.data[0] if r["merged_into"] == row["id"]]
+            return found
+
+    def join(self, main: str, others: List[str]) -> List[Tuple[str, int]]:
+        """Decide that ``others`` are the saint ``main``; returns the (name, row id of the
+        main saint) that the database has to merge."""
+        with self.lock:
+            winner, losers = self._row_of(main), [self._row_of(s) for s in dict.fromkeys(others)]
+            if not losers or winner in losers:
+                raise ValueError("joining needs two different saints")
+            if any(r["qid"] for r in losers):
+                raise ValueError("a saint with a Wikidata id has to be the main one, and two of "
+                                 "them can't be joined: they are different people there")
+            self._decide_pairs(winner, losers, curation.SAME)
+            return [(r["canonical_name"], winner["id"]) for r in losers]
+
+    def separate(self, main: str, name: str) -> List[str]:
+        """Decide that ``name`` is somebody else after all; returns the names to split."""
+        with self.lock:
+            winner = self._row_of(main)
+            row = next((r for r in self.data[0] if r["canonical_name"] == name
+                        and r["merged_into"] == winner["id"]), None)
+            if row is None:
+                raise ValueError("this name isn't joined to that saint")
+            self._decide_pairs(winner, [row], curation.DIFFERENT)
+            return [name]
+
+    def _decide_pairs(self, winner: dict, rows: List[dict], status: str) -> None:
+        def ident(r):
+            return r["qid"] or r["canonical_name"]
+        entries = {}
+        if status == curation.DIFFERENT:        # or an older answer would join them again
+            theirs = {x for r in rows for x in (r["qid"], r["canonical_name"]) if x}
+            entries = {k: {"undo": True} for k, d in curation.load(self.decisions_path).items()
+                       if k.startswith("pair:") and d["status"] == curation.SAME and theirs & set(d["pair"])}
+        for r in rows:
+            entries[curation.pair_key(ident(r), ident(winner))] = {
+                "status": status, "name": f"{r['canonical_name']} = {winner['canonical_name']}",
+                "pair": [ident(r), ident(winner)]}
+        curation.append(self.decisions_path, entries)
+
+    def summary(self, pairs: int) -> dict:
+        with self.lock:
+            m = self.current()
+            entries, icons = m.entries(), m.icon_rows()
+            return {"saints": list(m.saints.values()), "entries": entries, "icons": icons,
+                    "places": list(m.place.values()), "queues": m.queues(entries, icons, pairs),
+                    "overview": m.overview(icons), "error": self.error}

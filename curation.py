@@ -18,7 +18,7 @@ from datetime import date
 from typing import Dict, List, Tuple
 
 from config import Corrections
-from dataset import FACTS, LISTS, fact_key
+from dataset import COMBINABLE, FACTS, LISTS, fact_key
 
 APPROVED = "approved"
 REJECTED = "rejected"
@@ -117,14 +117,49 @@ def _check_scope(ident: str, d: dict) -> None:
 
 
 def _check_fact(ident: str, d: dict) -> None:
+    if "moved_to" in d:
+        if not _is_saint_id(d["moved_to"]) or ident.startswith("observance:") or "same_as" in d:
+            raise ValueError("moved_to needs a saint id, and a fact that is about a saint")
+    if "same_as" in d:
+        other = d["same_as"]
+        kind = ident.partition(":")[0]
+        if not (isinstance(other, str) and kind in COMBINABLE and other.startswith(kind + ":")
+                and other != ident):
+            raise ValueError("same_as needs the id of another fact of the same kind")
     if "record" in d:
         r = d["record"]
         if not (isinstance(r, dict) and r.get("record") in FACTS and r.get("evidence")):
             raise ValueError("a new fact needs its kind of record and its evidence")
         if fact_key(r) != ident:
             raise ValueError(f"the key of this fact is fact:{fact_key(r)}")
-    elif d.get("status") not in ("accepted", "disputed", "rejected") or not d.get("note"):
+    elif ("status" in d or not {"same_as", "moved_to"} & d.keys()) and (
+            d.get("status") not in ("accepted", "disputed", "rejected") or not d.get("note")):
         raise ValueError("status must be accepted, disputed or rejected, with a note")
+
+
+def _check_name(ident: str, d: dict) -> None:
+    if not _is_saint_id(ident):
+        raise ValueError("a name needs a saint id, like s000001")
+    if not (isinstance(d.get("name"), str) and d["name"].strip()):
+        raise ValueError("a name is needed")
+
+
+def _check_place(ident: str, d: dict) -> None:
+    if not re.fullmatch(r"p\d{6}", ident):
+        raise ValueError("a place needs an id like p000001")
+    if not (isinstance(d.get("name"), str) and d["name"].strip()):
+        raise ValueError("a place needs a name")
+    if d.get("wikidata") and not _QID.fullmatch(str(d["wikidata"])):
+        raise ValueError(f"not a Wikidata id: {d['wikidata']!r}")
+
+
+def _check_checked(ident: str, d: dict) -> None:
+    if not (_is_saint_id(ident) or re.fullmatch(r"icon:[0-9a-f]{12}", ident)):
+        raise ValueError("checked needs a saint id or an icon")
+    facts = d.get("facts")
+    if not (isinstance(facts, dict) and facts and all(
+            isinstance(v, str) and re.fullmatch(r"[0-9a-f]{12}", v) for v in facts.values())):
+        raise ValueError("checked needs its facts, each with the digest of what it said")
 
 
 def _is_saint_id(value) -> bool:
@@ -135,18 +170,22 @@ _QID = re.compile(r"Q[1-9]\d*")
 # What each kind of decision must say. The key is "<kind>:<what it is about>".
 _KINDS = {"saint": _check_item, "icon": _check_icon, "pair": _check_pair, "feast": _check_feast,
           "qid": _check_qid(), "owiki": _check_qid("none"), "orthocal": _check_qid(),
-          "entry": _check_entry, "scope": _check_scope, "fact": _check_fact}
+          "entry": _check_entry, "scope": _check_scope, "fact": _check_fact,
+          "name": _check_name, "place": _check_place, "checked": _check_checked}
 
 
-def _check(key, decision) -> None:
+def check(key, decision) -> None:
     kind, _, ident = key.partition(":") if isinstance(key, str) else ("", "", "")
     if kind not in _KINDS or not ident:
         raise ValueError(f"unknown kind of decision: {key!r}")
+    if decision.get("undo") is True:        # withdrawn: as if never decided
+        return
     _KINDS[kind](ident, decision)
 
 
 def load(path: str) -> Dict[str, dict]:
-    """All decisions by key; the last line for a key wins. A missing file is a first
+    """All decisions by key; the last line for a key wins, and ``"undo": true`` withdraws
+    the lines above it. A missing file is a first
     run. A damaged or impossible line raises: skipping it would quietly bring back
     what somebody corrected."""
     if not os.path.exists(path):
@@ -161,10 +200,13 @@ def load(path: str) -> Dict[str, dict]:
                 if not isinstance(decision, dict):
                     raise ValueError("not a JSON object")
                 key = decision.pop("key", None)
-                _check(key, decision)
+                check(key, decision)
             except ValueError as exc:
                 raise ValueError(f"{path}, line {n}: {exc}") from exc
-            decisions[key] = decision
+            if decision.get("undo") is True:
+                decisions.pop(key, None)
+            else:
+                decisions[key] = decision
     return decisions
 
 
@@ -202,9 +244,10 @@ def append(path: str, entries: Dict[str, dict]) -> int:
     """Add a line for each decision that is new or changed; return how many. Lines
     already there are never touched, so a crash can't cost an earlier decision."""
     current = load(path)
-    new = {k: v for k, v in entries.items() if current.get(k) != v}
+    new = {k: v for k, v in entries.items()
+           if (k in current if v.get("undo") is True else current.get(k) != v)}
     for key, decision in new.items():
-        _check(key, decision)
+        check(key, decision)
     append_lines(path, [{"key": k, **v} for k, v in new.items()])
     return len(new)
 

@@ -136,7 +136,7 @@ ship with the next export even if nobody has looked at them.** The rule finds sa
 specifically Orthodox ones. Icons are always decided by hand.
 
 ```sh
-# 1. Decide saints, icons and possible duplicates, all at http://127.0.0.1:8765
+# 1. Decide saints, icons and possible duplicates at http://127.0.0.1:8765, "Approve for the app"
 ./.venv/bin/python main.py curate
 
 # 2. Write the app's database and the resized images
@@ -527,6 +527,32 @@ it isn't sure about are decided in `curate`, under "Possible duplicates", where 
 also undo a join; nothing is deleted. Wikipedia's answers are kept for a month, so only
 the first run (of `dedupe`, `review` or `curate`) takes a few minutes.
 
+### Audit the data set (`curate`)
+
+`curate` opens on an overview of the data set exactly as the next release would have it:
+whether that release would pass, how much you have checked, what saints lack, the church
+year, sources, and a to-do list with the most serious things first. Every number opens the
+list behind it. Everything can be searched, filtered and sorted.
+
+- **To check a saint**, open one (or press "Check the next one"), dispute or reject what is
+  wrong, add what is missing with its source, then "Everything is right". Its facts become
+  `accepted`. If anything about the saint changes later, only that is unchecked again, and
+  the saint returns to the list. Keys: A accepts, J and K move through a list.
+- **Icons** work the same way: approving one signs off its title, license, credit and image.
+  Those approved before this existed still need it.
+- **To merge**, tick facts under "Facts". "Same saint: join" makes the saints they belong to
+  one, with everything about them; only one of them may have a Wikidata id. "Separate" on the
+  saint's page undoes it. "Same fact: combine" keeps one of several facts of one saint that
+  say the same; it takes over the sources of the others, which are rejected.
+- **A fact filed under the wrong saint**: "Someone else's" beside it, then pick whose it is.
+  Only that fact moves, and it waits to be checked there; "Move back" reverses it. Moving a
+  calendar entry takes its feast days along, so the saint it leaves may become a candidate.
+- **Every edit is a line in `decisions.jsonl`**; only joining and separating also change the
+  database, at once. A save that
+  would break a release is refused. "History" shows every line, and which aren't committed.
+  Commit `dataset/saint_ids.jsonl` with them.
+- The database is read when `curate` starts: restart it after an import.
+
 ### Corrections & review (`review`)
 
 Automation can't resolve everything: some saints get no Wikidata QID from
@@ -550,8 +576,14 @@ decision per line, is read at the start of every run, and Git keeps its history:
 | `entry:<commemoration>` | `saints`: ids like `s000001`, may be empty; `occasion` | Data set only: whom a calendar entry is about, when it names several people or an event. |
 | `scope:<saint id>` | `scope`: `candidate` or `out_of_scope`, `note` | Data set only: keeps a saint out, whatever the calendars say. |
 | `fact:<id of the fact>` | `status`: `accepted`, `disputed` or `rejected`, `note` | Data set only: rules on one fact, such as `fact:name:s000001:Amos`. |
+| `fact:<id of the fact>` | `moved_to`: a saint id | Data set only: the fact is about that saint. It stays rejected under the wrong one. |
+| `fact:<id of the fact>` | `same_as`: the id of another fact of that saint | Data set only: the same fact in other words. The other one gets its evidence. |
 | `fact:<id of the fact>` | `record`: the whole fact, with its `evidence` | Data set only: adds a fact no source gives us. `test_dataset.jsonl` has examples of every kind. |
+| `name:<saint id>` | `name` | Data set only: the name to show. |
+| `place:<place id>` | `name`; `modern_country`, `wikidata` | A place that life events point to, such as `p000001`. |
+| `checked:<saint id>`, `checked:<icon key>` | `facts`: each with a hash of what it said; `on` | Signed off by a person. Made in `curate`, not by hand. |
 
+`{"key": "...", "undo": true}` withdraws what was decided for a key.
 Any decision can have a `note`. To change one, edit its line or add another below:
 the last line for a key wins. A line that can't be right (an unknown key, February 30)
 stops the run and is named. Lines starting with `#` are ignored.
@@ -608,7 +640,8 @@ the quick answer to "what do we actually have, and where are the gaps."
 | [`main.py`](main.py) | CLI entry point: one subcommand per operation (`wiki`, `icons`, `saints`, `enrich`, `calendar`, `dedupe`, `notify`, `stats`, `review`, `all`, `curate`, `export`, `dataset`). |
 | [`orthocal.py`](orthocal.py) | orthocal.info calendar source: month fetch, rubric denylist, commemoration-string cleaning. |
 | [`dedupe.py`](dedupe.py) | Finds different names of one saint. |
-| [`curate.py`](curate.py), [`curate.html`](curate.html) | The local approval page. |
+| [`curate.py`](curate.py), [`curate.html`](curate.html) | The local site's server, and its approval page. |
+| [`audit.py`](audit.py), [`audit.html`](audit.html) | The site's front: numbers, to-do lists, and pages to check and correct the data set. |
 | [`saint_rule.py`](saint_rule.py) | Decides clear-cut saints automatically. |
 | [`curation.py`](curation.py) | Reads, checks and adds to `decisions.jsonl`; makes the permanent ids. |
 | [`export.py`](export.py) | Writes the approved catalog and its images for the Android app. |

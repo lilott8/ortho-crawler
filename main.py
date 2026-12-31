@@ -31,6 +31,7 @@ from scraper import Scraper
 from icon_pipeline import IconPipeline
 from notifications import run_daily_notifications
 from http_client import Http, open_http, open_session
+import audit
 from curate import build_pairs, load_items, serve
 from dataset_release import run_dataset
 from export import run_export
@@ -838,7 +839,9 @@ async def main_dataset_async(args) -> int:
 
 def main_curate(args) -> int:
     """Not async: the page is served from the main thread once items are read."""
-    async def load(apply=False):
+    site = audit.Site(args.curation, args.ids)
+
+    async def load(apply=False, join=(), split=()):
         config = load_config(args.config)
         config.saints.curation_path = args.curation
         _read_decisions(config)
@@ -846,14 +849,22 @@ def main_curate(args) -> int:
         try:
             await db.apply_schema()
             done = f"Done: {await run_dedupe(config, db)}." if apply else ""
+            ledger = SaintLedger(db, config.corrections)
+            for name in split:
+                await ledger.split(name)
+            for name, winner_id in join:
+                await ledger.merge(name, winner_id)
             plan, saints = await _plan_dedupe(config, db)
+            site.feed(await db.all_saint_names(include_merged=True), await db.dataset_claims(),
+                      await db.export_saints(), await db.audit_icons())
             return await load_items(db) + build_pairs(
                 plan, saints, await db.all_saint_names(include_merged=True),
                 await db.feast_day_claims(), curation.load(args.curation)), done
         finally:
             await db.close()
     serve(asyncio.run(load())[0], args.curation, args.port,
-          lambda: asyncio.run(load(apply=True)))
+          lambda: asyncio.run(load(apply=True)), site,
+          lambda join, split: asyncio.run(load(join=join, split=split))[0])
     return 0
 
 
@@ -932,8 +943,8 @@ def _build_parser() -> argparse.ArgumentParser:
 
     curate = sub.add_parser(
         "curate", parents=[common, decisions],
-        help="Open the local page to approve saints and icons for the app, and to "
-             "decide and join names that are one saint.")
+        help="Open the local site to audit and correct the data set, approve saints and "
+             "icons for the app, and join names that are one saint.")
     curate.add_argument("--port", type=int, default=8765)
 
     export = sub.add_parser(
@@ -953,8 +964,9 @@ def _build_parser() -> argparse.ArgumentParser:
     data.add_argument("--version", required=True, help="Version of this release, like 0.1.0.")
     data.add_argument("--output", default="build/dataset", metavar="DIR",
                       help="Folder of the release; replaced every run (default: build/dataset).")
-    data.add_argument("--ids", default="dataset/saint_ids.jsonl", metavar="PATH",
-                      help="The permanent ids. Commit it (default: dataset/saint_ids.jsonl).")
+    for command in (curate, data):
+        command.add_argument("--ids", default="dataset/saint_ids.jsonl", metavar="PATH",
+                             help="The permanent ids. Commit it (default: dataset/saint_ids.jsonl).")
     data.add_argument("--allow-losses", action="store_true",
                       help="Release even if saints disappear without a decision or a join.")
 

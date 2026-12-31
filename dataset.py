@@ -6,6 +6,7 @@ carry ``status``, ``note`` and ``evidence``. ``test_dataset.jsonl`` has real exa
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -50,6 +51,36 @@ def fact_key(record: dict) -> str:
     if kind == "text":
         parts.append(record["evidence"][0]["source"])
     return ":".join([kind, *map(str, parts)])
+
+
+# Facts that can turn out to be the same one, said differently. Not texts, whose evidence is
+# where the words were copied from, nor calendar entries, which are what a calendar says.
+COMBINABLE = ("name", "life_event", "veneration", "classification", "relationship")
+
+
+def combinable(a: str, b: str) -> bool:
+    """Whether two facts, by id, are of one kind and about one saint (and one event)."""
+    x, y = a.split(":"), b.split(":")
+    same = 3 if x[0] in ("life_event", "relationship") else 2
+    return a != b and x[0] in COMBINABLE and x[:same] == y[:same]
+
+
+def moved(fact_id: str, saint: str) -> str:
+    """The id a fact has once it is about ``saint`` instead."""
+    return re.sub(r"(?<=:)s\d{6}(?=:|$)", saint, fact_id, count=1)
+
+
+# Not part of what a record says: how sure it is, where it's from, and whom it's about
+# (the fact's id has that, and it changes when two saints are joined).
+_UNSAID = {"record", "id", "scope", "scope_note", "merged_into", "saint", "other_saint",
+           "status", "note", "evidence"}
+
+
+def digest(record: dict) -> str:
+    """Short hash of what a record says, to notice when it says something else."""
+    said = {k: v for k, v in record.items() if k not in _UNSAID and v is not None}
+    text = json.dumps(said, sort_keys=True, ensure_ascii=False)
+    return hashlib.sha1(text.encode("utf-8")).hexdigest()[:12]
 
 
 def create(path: str) -> sqlite3.Connection:
