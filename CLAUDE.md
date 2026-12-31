@@ -284,7 +284,9 @@ SQLite rebuilds the derived ledger). Keep both backends in lockstep.
   - **5xx / network / timeout** (`aiohttp.ClientError`, `asyncio.TimeoutError`):
     *transient* — retry with jittered exponential backoff, log retries at DEBUG,
     warn only on exhaustion (`http_client.Http` does this).
-  - **429**: *transient* — wait for `Retry-After`, then retry. Wikipedia
+  - **429**: *transient* — wait for `Retry-After` (30s, doubling, if absent), then retry;
+    every request to that host waits along. A crawl batch that still fails is skipped
+    until the next run. Wikipedia
     sends it on long saint runs, and skipping would lose saints.
   - **Other 4xx** (404 deleted/missing, 403, ...): *permanent* — do **not** retry.
     Skip the one bad item, log at DEBUG/WARNING, and keep the batch/loop going.

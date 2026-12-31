@@ -20,7 +20,7 @@ from ratelimit import RateLimiter
 async def serving(*replies, timeout=5):
     """Yields (http, url, requests, waits). Each request gets the next reply; the
     last one repeats. Waits between tries are recorded, not slept."""
-    requests, waits = [], []
+    requests, waits, now = [], [], [0.0]
 
     async def handler(request):
         requests.append(request)
@@ -33,6 +33,8 @@ async def serving(*replies, timeout=5):
 
     async def record(seconds):
         waits.append(seconds)
+        now[0] += seconds
+        await asyncio.sleep(0)
 
     app = web.Application()
     app.router.add_get("/", handler)
@@ -43,7 +45,8 @@ async def serving(*replies, timeout=5):
     port = site._server.sockets[0].getsockname()[1]
     session = aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=timeout))
     try:
-        yield (Http(session, RateLimiter(1000, 100), max_retries=2, sleep=record),
+        yield (Http(session, RateLimiter(1000, 100), max_retries=2, sleep=record,
+                    clock=lambda: now[0]),
                f"http://127.0.0.1:{port}/", requests, waits)
     finally:
         await session.close()
@@ -86,6 +89,32 @@ async def test_429_waits_as_told():
     async with serving((429, "", {"Retry-After": "7"}), (200, "{}")) as (http, url, _, waits):
         assert await http.get_json(url) == {}
         assert len(waits) == 1 and 7 <= waits[0] <= 14, waits
+
+
+async def test_429_without_a_time_waits_long():
+    async with serving((429,), (429,), (200, "{}")) as (http, url, _, waits):
+        assert await http.get_json(url) == {}
+        assert 30 <= waits[0] <= 32 and 60 <= waits[1] <= 64, waits
+
+
+async def test_429_holds_back_every_request_to_that_host():
+    async with serving((429, "", {"Retry-After": "7"}), (200, "{}")) as (http, url, requests, _):
+        advance, resume, held = http._sleep, asyncio.Event(), []
+
+        async def wait(seconds):
+            held.append(seconds)
+            await resume.wait()
+            await advance(seconds)
+        http._sleep = wait
+        tasks = [asyncio.ensure_future(http.get_json(url))]
+        while len(held) < 1:
+            await asyncio.sleep(0.001)
+        tasks.append(asyncio.ensure_future(http.get_json(url)))
+        while len(held) < 2 and len(requests) < 2:
+            await asyncio.sleep(0.001)
+        assert len(requests) == 1, "sent a request during the pause"
+        resume.set()
+        assert await asyncio.gather(*tasks) == [{}, {}] and len(requests) == 3
 
 
 async def test_broken_json_is_retried():
