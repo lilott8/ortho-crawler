@@ -11,7 +11,7 @@ import tempfile
 import curation
 from config import DatabaseConfig
 from dedupe import (apply, build_saints, fetch_articles, fold, is_group, plan, preview,
-                    _years)
+                    told_apart, _years)
 from http_client import HttpError
 from saint_ledger import Claim, SaintLedger
 from storage import create_storage
@@ -136,6 +136,65 @@ def test_wikipedia_redirects():
 def test_human_decisions():
     rows = [("Mary of Egypt", ["04-01"], "Q1"), ("Ven. Mary of Egypt", ["04-01"])]
     assert apart(*rows, different=[("Q1", "Ven. Mary of Egypt")])
+
+
+def test_listed_side_by_side():
+    """oca.org has several of one first name on a day: they are different people."""
+    def claims(day, *names, source="oca"):
+        return [{"claimed_as": n, "value": day, "source": source} for n in names]
+    alexandria, great = "Venerable Macarius of Alexandria", "Venerable Macarius the Great of Egypt"
+    caves = "Venerable Macarius the Deacon of the Kiev Caves"
+    known = ("Macarius of Alexandria", ["01-19"], "Q1", "Macarius was a monk in Egypt, near Kiev.")
+    names = [(n, ["01-19"]) for n in (alexandria, great, caves)]
+    different = told_apart(claims("01-19", alexandria, great, caves))
+    merges, unsure = run(known, *names, different=different)
+    assert merges == {alexandria: known[0]}, merges
+    assert not unsure, unsure
+    # Before, all three were him.
+    assert len(run(known, *names)[0]) == 3
+    # Two that fit him equally well are left to a person, whichever comes first.
+    recluse, wonderworker = ("Venerable Gregory the Recluse, of the Kiev Caves",
+                             "Venerable Gregory, Wonderworker of the Kiev Caves")
+    for pair in ((recluse, wonderworker), (wonderworker, recluse)):
+        merges, unsure = run(("Gregory of the Kiev Caves", ["01-08"], "Q2"), *[(n, ["01-08"]) for n in pair],
+                             different=told_apart(claims("01-08", *pair)))
+        assert merges == {} and len(unsure) == 2, (merges, unsure)
+    # On different days they are two only if nothing but the first name is the same.
+    assert not told_apart(claims("01-18", "Saint Athanasius the Great, Archbishop of Alexandria")
+                          + claims("05-02", "Saint Athanasius the Great, Patriarch of Alexandria"))
+    assert not told_apart(claims("05-15", "Venerable Pachomius the Great") + claims("05-16", "Pachomius of Egypt"))
+    georges = ["Saint George the Confessor, Bishop of Mytilene",
+               "Saint George the Confessor and Bishop of Antioch, in Pisidia"]
+    different = told_apart(claims("04-07", georges[0]) + claims("04-19", georges[1]))
+    assert len(different) == 1
+    assert len(run(("George the Confessor", ["04-07", "04-19"]), *zip(georges, (["04-07"], ["04-19"])),
+                   different=different)[0]) <= 1
+    # Other sources say nothing: orthocal lists one man twice.
+    assert not told_apart(claims("01-08", recluse, wonderworker, source="orthocal_greek"))
+
+
+def test_one_name_says_more():
+    merges, unsure = run(("Adrian of Poshekhonye", [], "Q1"),
+                         ("Monastic Martyr Adrian of Poshekhonye, Yaroslavl", ["03-05"]))
+    assert not merges and len(unsure) == 1, "for a person to say"
+    merges, unsure = run(("Paulinus of Nola", ["06-22"], "Q1"), ("Saint Paulinus the Merciful, Bishop of Nola", ["01-23"]))
+    assert not merges and len(unsure) == 1
+    # A great see has had many of one name.
+    assert run(("Athanasius of Constantinople", ["10-28"], "Q1"),
+               ("Saint Athanasius of Lubensk, Patriarch of Constantinople", ["05-02"])) == ({}, [])
+
+
+def test_a_birth_and_a_death():
+    patrick = ("Saint Patrick", ["03-17"], "Q1", "Patrick was born around 390 (likely in 387) and brought to Ireland.")
+    assert together(patrick, ("St Patrick, Enlightener of Ireland (ca. 461)", ["03-17"]))
+    assert apart(patrick, ("St Patrick, Enlightener of Ireland (ca. 561)", ["03-17"]))
+
+
+def test_words_that_are_no_names():
+    assert apart(("Monastic Martyr Luke of Saint Anne's Skete on Mount Athos", ["03-23"]),
+                 ("Monastic Martyr Euthymius of Prodromou, Mount Athos", ["03-22"]))
+    assert apart(("John of Gorze", ["02-27"], "Q1", "John was a monk, also called a diplomat."),
+                 ("Saint John of Khakhuli the Oqropiri, also called Chrysostom", ["02-27"]))
 
 
 def test_reading_names():

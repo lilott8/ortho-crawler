@@ -353,6 +353,20 @@ class SaintsConfig:
 
 
 @dataclass
+class OcaConfig:
+    """The Orthodox Church in America's calendar, from oca.org (see oca.py)."""
+    enabled: bool = False
+    year: int = 2028            # a leap year, for February 29
+    other_year: int = 2026      # an entry on another date here moves with Pascha
+    folder: str = "build/oca"   # every day read; delete it to read them anew
+    pages_per_run: int = 60     # ten minutes; the next run goes on from there
+    weight: int = 150
+    # robots.txt: Crawl-delay: 10
+    rate_limit: RateLimitConfig = field(default_factory=lambda: RateLimitConfig(
+        requests_per_second=0.1, burst=1, max_concurrency=1))
+
+
+@dataclass
 class OrthocalConfig:
     """orthocal.info calendar ingest — the fixed-Menaion feast-day source.
 
@@ -410,6 +424,7 @@ class Config:
     icons: IconsConfig = field(default_factory=IconsConfig)
     saints: SaintsConfig = field(default_factory=SaintsConfig)
     orthocal: OrthocalConfig = field(default_factory=OrthocalConfig)
+    oca: OcaConfig = field(default_factory=OcaConfig)
     license_policies: List[LicensePolicy] = field(default_factory=list)
     corrections: Corrections = field(default_factory=Corrections)
 
@@ -598,6 +613,20 @@ def _load_orthocal(conf) -> OrthocalConfig:
     )
 
 
+def _load_oca(conf) -> OcaConfig:
+    node, d = conf.get("oca", {}), OcaConfig()
+    year, other_year = int(node.get("year", d.year)), int(node.get("other_year", d.other_year))
+    if not is_leap_year(year):
+        raise ValueError(f"oca.year must be a leap year (got {year}), or February 29 is missing.")
+    if year == other_year:
+        raise ValueError("oca.other_year must differ from oca.year: it shows which feasts move.")
+    # The speed isn't a setting: it's what oca.org asks for.
+    return OcaConfig(enabled=bool(node.get("enabled", False)), year=year, other_year=other_year,
+                     folder=expand_path(str(node.get("folder", d.folder))),
+                     pages_per_run=int(node.get("pages_per_run", d.pages_per_run)),
+                     weight=int(node.get("weight", d.weight)))
+
+
 def load_config(path: str) -> Config:
     conf = ConfigFactory.parse_file(path)
     _refuse_corrections(conf)
@@ -642,5 +671,5 @@ def load_config(path: str) -> Config:
     )
 
     return Config(scraper=scraper, database=database, icons=_load_icons(conf),
-                  saints=_load_saints(conf), orthocal=_load_orthocal(conf),
+                  saints=_load_saints(conf), orthocal=_load_orthocal(conf), oca=_load_oca(conf),
                   license_policies=_load_license_policies(conf))

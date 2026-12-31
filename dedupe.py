@@ -19,9 +19,11 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from difflib import SequenceMatcher
 from functools import lru_cache
+from itertools import combinations
 from typing import Dict, FrozenSet, Iterable, List, NamedTuple, Optional, Set, Tuple
 
 import curation
+import oca
 from feast_days import days_relation
 from http_client import Http, HttpError
 from orthocal import _strip_honorifics
@@ -48,7 +50,7 @@ _GENERIC = frozenset("""
     abbot abbess igumen monk nun hermit ascetic anchorite hesychast confessor unmercenary
     wonderworker wonder worker thaumaturgus enlightener equal king queen prince princess
     tsar emperor empress right believing rt blv first church biblical figure century
-    archangel archdeacon elder hierarch fool christ passion bearer new newly younger neomartyr """.split())
+    monastic also called archangel archdeacon elder hierarch fool christ passion bearer new newly younger neomartyr """.split())
 # These do tell two apart: "George the New" is somebody other than George.
 _NEWER = re.compile(r"(?i)\b(?:new|younger|neo-?martyr)\b")
 # A commemoration of something that happened, not another name for the person.
@@ -66,7 +68,7 @@ _SPELLING = [("ch", "c"), ("ph", "f"), ("th", "t"), ("ck", "c"), ("k", "c"), ("y
 _ENDING = re.compile(r"(?:ius|ios|eus|ian|us|os|as|es|is|on|o|e|a|i)$")
 # Forms of one name that spelling rules can't connect.
 _SAME_NAME = {fold: names[0] for names in (
-    ("john", "ioannes", "ioannis", "ivan", "jovan"), ("james", "iakovos", "iacob"),
+    ("john", "ioannes", "ioannis", "ivan", "jovan"), ("james", "iakovos", "iacob", "jacob"),
     ("demetrius", "dimitry", "dmitry", "dimitri", "demetrios"), ("cyril", "kirill", "kyrillos"),
     ("arsenius", "arsenije", "arsenie"), ("barnabas", "varnava"),
     ("nicetas", "nikita"), ("basil", "vasily", "basilios"), ("sergius", "sergei", "sergios"),
@@ -231,7 +233,7 @@ def build_saints(rows: Iterable[dict], articles: Dict[str, Tuple[str, str]],
     ident.update({o: ident[r["canonical_name"]] for r in rows if not r["merged_into"]
                   for o in merged[r["id"]]})
     for a, b in different:
-        if a in ident and b in ident:
+        if a in ident and b in ident and ident[a] is not ident[b]:
             ident[a].blocked.add(ident[b].name)
             ident[b].blocked.add(ident[a].name)
     return out
@@ -280,7 +282,7 @@ def _conflict(a: Saint, b: Saint) -> bool:
                 return True
     for p, q in ((a, b), (b, a)):
         if p.years and len(q.about_years) >= 1 and not q.years:
-            early, late = min(q.about_years) - 60, max(q.about_years) + 60
+            early, late = min(q.about_years) - 60, max(q.about_years) + 80     # a birth, perhaps
             if all(hi < early or lo > late for lo, hi in p.years):
                 return True
     return False
@@ -358,11 +360,38 @@ def _evidence(a: Saint, b: Saint, only_ones: Set[str]) -> int:
         named = a.own.epithets - _GREAT_SEES or _same_year(a, b)
         if days == 1 or (days is None and equal and named):
             return 3
-        return 1 if equal else 0
+        # "Adrian of Poshekhonye, Yaroslavl" only says more than "Adrian of Poshekhonye".
+        fewer = min(a.own.epithets, b.own.epithets, key=len)
+        return int(equal or bool(named and fewer) and len(_shared(fewer, a.own.epithets)) ==
+                   len(_shared(fewer, b.own.epithets)) == len(fewer))
     if days is None and not newer and first in only_ones and a.own.first == b.own.first:
         # The roster has one Jason, so "Saint Jason" is him.
         return 2 if _only_one_fits(a, b) or _only_one_fits(b, a) else 1
     return 0
+
+
+def told_apart(claims: Iterable[dict]) -> List[Tuple[str, str]]:
+    """Names oca.org means two saints by: side by side on one day, or on different days with
+    nothing in common but the first name ("George of Mytilene", "George of Pisidia")."""
+    by_day, by_first = defaultdict(set), defaultdict(set)
+    for c in claims:
+        if c["source"] == oca.SOURCE and c.get("field", "feast_day") == "feast_day":
+            by_day[c["value"]].add(c["claimed_as"])
+            by_first[read_name(c["claimed_as"]).first].add(c["claimed_as"])
+    pairs = {p for names in by_day.values() for p in combinations(sorted(names), 2)}
+    for first, names in by_first.items():
+        for a, b in combinations(sorted(names), 2) if first else ():
+            x, y = read_name(a).epithets, read_name(b).epithets
+            if x and y and not _shared(x, y) and not (_EVENT.search(a) or _EVENT.search(b)):
+                pairs.add((a, b))
+    return sorted(pairs)
+
+
+def _closeness(a: Saint, b: Saint) -> float:
+    """How much of the shorter name is in the other, titles included, to choose between
+    "Macarius the Great" and "Macarius of Alexandria" for somebody called the latter."""
+    x, y = ({fold(w) for w in _WORD.findall(_PAREN.sub(" ", s.name)) if len(w) > 2} for s in (a, b))
+    return len(_shared(x, y)) / max(1, min(len(x), len(y)))
 
 
 def _only_ones(saints: List[Saint]) -> Set[str]:
@@ -427,6 +456,14 @@ def plan(saints: List[Saint]) -> Plan:
                 unsure.update((s.name, saints[j].name) for j in targets
                               if not _conflict(s, saints[j]))
                 continue
+            # Two who aren't the same can't both be this one: it's the one named most like him.
+            rivals = [k for j in targets for k, e in scores[j].items()
+                      if e >= 2 and k != i and family[k] is not family[i] and _conflict(s, saints[k])
+                      and not saints[k].qid
+                      and _closeness(saints[k], saints[j]) >= _closeness(s, saints[j])]
+            if rivals:
+                unsure.update((s.name, saints[j].name) for j in targets)
+                continue
             for j in targets:
                 together = family[i] | family[j]
                 for k in together:
@@ -442,8 +479,30 @@ def plan(saints: List[Saint]) -> Plan:
             unsure.update((saints[i].name, saints[j].name) for j, e in row.items() if e == 1)
     # Each pair once, the saint with a QID second.
     by_name = {s.name: s for s in saints}
+    index = {s.name: i for i, s in enumerate(saints)}
+
+    def apart(a: str, b: str) -> bool:
+        """Somebody the one was joined to is known not to be the other."""
+        return any(saints[j].name in saints[i].blocked
+                   for i in family[index[a]] for j in family[index[b]])
+    unsure = {p for p in unsure if not apart(*p)}
     pairs = {tuple(sorted(p, key=lambda n: (by_name[n].qid is not None, n))) for p in unsure}
     return Plan(sorted(merges), sorted(pairs))
+
+
+def maybe_known(rows: List[dict], claims: List[dict], decisions: Dict[str, dict]) -> Set[str]:
+    """Names only oca.org gives that may belong to a saint we have under another one."""
+    sources = defaultdict(set)
+    for c in claims:
+        sources[c["claimed_as"]].add(c["source"])
+    new = {r["canonical_name"] for r in rows if not r["qid"] and not r["merged_into"]
+           and sources[r["canonical_name"]] == {oca.SOURCE}}
+    if not new:
+        return new
+    # Without asking Wikipedia, so that the same rows always give the same answer.
+    found = plan(build_saints(rows, {}, list(curation.pairs(decisions, curation.DIFFERENT))
+                              + told_apart(claims)))
+    return new & {name for pair in found.merges + found.unsure for name in pair}
 
 
 def why(a: Set[str], b: Set[str], article: Optional[str]) -> str:
@@ -547,8 +606,9 @@ async def apply(db: Storage, http: Http, decisions: Dict[str, dict]) -> Outcome:
 async def _plan(rows: List[dict], db: Storage, http: Http,
                 decisions: Dict[str, dict]) -> Tuple[Plan, List[Saint]]:
     names = [r["canonical_name"] for r in rows if not r["merged_into"] and not r["qid"]]
+    different = curation.pairs(decisions, curation.DIFFERENT)
     saints = build_saints(rows, await fetch_articles(names, http, db),
-                          curation.pairs(decisions, curation.DIFFERENT))
+                          list(different) + told_apart(await db.feast_day_claims()))
     return plan(saints), saints
 
 

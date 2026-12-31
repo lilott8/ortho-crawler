@@ -8,17 +8,19 @@ object, several people) keeps its day but gets no saint until a decision says wh
 from __future__ import annotations
 
 import hashlib
+import json
 import re
 from collections import defaultdict
 from datetime import date
 from typing import Dict, Iterable, List, NamedTuple, Optional, Set, Tuple
 
 import curation
+import oca
 import saint_ids
-from dataset import LISTS, combinable, digest, fact_key, moved
-from dedupe import is_group, read_name
-from feast_days import CURATED
-from orthocal import API_BASE, SOURCE_PREFIX, clean_commemoration, is_orthocal_source, is_rubric
+from dataset import LISTS, combinable, contains, digest, fact_key, moved
+from dedupe import is_group, maybe_known, read_name
+from feast_days import CURATED, is_calendar
+from orthocal import API_BASE, SOURCE_PREFIX, clean_commemoration, is_rubric
 
 YEAR = 2024                 # any leap year: only for the address of a calendar day
 
@@ -90,8 +92,13 @@ def _seen(source: str, locator: str, claim: Optional[dict]) -> dict:
             "retrieved": str(claim["observed_at"])[:10] if claim else date.today().isoformat()}
 
 
-def _calendar_page(tradition: str, day: str) -> str:
-    return f"{API_BASE}/{tradition}/gregorian/{YEAR}/{int(day[:2])}/{int(day[3:])}/"
+def _calendar_page(source: str, day: str) -> Tuple[str, str, str]:
+    """(whose calendar, where it was read, address) of a calendar's day."""
+    if source == oca.SOURCE:
+        return "oca", "oca.org", oca.day_page(YEAR, day)
+    tradition = source[len(SOURCE_PREFIX):]
+    return (f"{tradition}_tradition", "orthocal.info",
+            f"{API_BASE}/{tradition}/gregorian/{YEAR}/{int(day[:2])}/{int(day[3:])}/")
 
 
 def _article(attribution: str) -> tuple:
@@ -135,6 +142,14 @@ def _kind(name: str) -> str:
     return "angel" if "archangel" in name.lower() else "group" if is_group(name) else "person"
 
 
+def _at_odds(a: dict, b: dict) -> bool:
+    """Whether two accounts of one event can't both be right."""
+    if a.get("place") and b.get("place") and a["place"] != b["place"]:
+        return True
+    return bool(a.get("date") and b.get("date") and not contains(a["date"], b["date"])
+                and not contains(b["date"], a["date"]))
+
+
 def build(saints: List[dict], claims: List[dict], bios: List[dict],
           decisions: Dict[str, dict], known_ids: List[dict]) -> Built:
     corrections = curation.corrections(decisions)
@@ -163,20 +178,23 @@ def build(saints: List[dict], claims: List[dict], bios: List[dict],
     linked = {sid for k, d in decisions.items() if k.startswith("entry:") for sid in d["saints"]}
     linked |= {saint_ids.final(known_ids, sid) for sid in linked}
 
+    doubtful = maybe_known(saints, claims, decisions)
+
     # Which saints there are, and what the calendars say of each.
     entries, chosen = {}, []                    # row id -> its calendar claims; row ids
     for id_, s in row.items():
         if s["merged_into"]:
             continue
         entries[id_] = [c for c in by_saint[id_]
-                        if c["field"] == "feast_day" and is_orthocal_source(c["source"])
+                        if c["field"] == "feast_day" and is_calendar(c["source"])
                         and not is_rubric(c["claimed_as"])]
         # An entry that somebody linked by hand says nothing about this row any more.
         titles = {c["claimed_as"] for c in entries[id_] if f"entry:{c['claimed_as']}" not in decisions}
         if s["qid"]:
             is_saint = decisions.get(curation.saint_key(s["qid"]), {}).get("status") != curation.REJECTED
         else:
-            is_saint = any(names_one_person(t, first_names) for t in titles) or any(
+            is_saint = s["canonical_name"] not in doubtful and any(
+                names_one_person(t, first_names) for t in titles) or any(
                 id_of.get(n) in linked for n in names[id_])
         if is_saint:
             chosen.append(id_)
@@ -218,12 +236,24 @@ def build(saints: List[dict], claims: List[dict], bios: List[dict],
     pages = {}                                  # title -> [(page, day)]
     for c in sorted((c for them in entries.values() for c in them),
                     key=lambda c: (c["claimed_as"], c["source"], c["value"])):
-        tradition, title = c["source"][len(SOURCE_PREFIX):], c["claimed_as"]
-        page = _seen("orthocal.info", _calendar_page(tradition, c["value"]), c)
+        title = c["claimed_as"]
+        church, where, address = _calendar_page(c["source"], c["value"])
+        page = _seen(where, address, c)
         pages.setdefault(title, []).append((page, c["value"]))
         fact("observance", page, commemoration=entry(_entry_id(title), title),
-             church=f"{tradition}_tradition", day=c["value"],
+             church=church, day=c["value"],
              occasion=decision("entry", title).get("occasion") or occasion_of(title))
+
+    # Places somebody wrote down come first; an import only adds the ones they don't have.
+    place_ids = {d["wikidata"]: key[len("place:"):] for key, d in sorted(decisions.items())
+                 if key.startswith("place:") and d.get("wikidata")}
+
+    def place_id(place: dict) -> str:
+        qid = place["wikidata"]
+        if qid not in place_ids:
+            place_ids[qid] = qid
+            plain.append({"record": "place", "id": qid, **place})
+        return place_ids[qid]
 
     # What somebody added by hand, and the entries they linked.
     days_of = defaultdict(set)                  # saint -> the days a calendar gives
@@ -270,10 +300,15 @@ def build(saints: List[dict], claims: List[dict], bios: List[dict],
                 if called != name:
                     fact("name", page, saint=sid, text=called, kind="variant", language="en")
         for c in by_saint[id_]:
-            if c["field"] == "alt_names" and qid and not is_orthocal_source(c["source"]) \
+            if c["field"] == "alt_names" and qid and not is_calendar(c["source"]) \
                     and c["value"] != name:
                 fact("name", _seen("wikidata", f"https://www.wikidata.org/wiki/{qid}", c),
                      saint=sid, text=c["value"], kind="variant", language="en")
+        for c in by_saint[id_]:
+            if c["field"] == "life_event":
+                e = json.loads(c["value"])
+                fact("life_event", _seen("wikidata", f"https://www.wikidata.org/wiki/{qid}", c),
+                     saint=sid, **{**e, **({"place": place_id(e["place"])} if "place" in e else {})})
         if id_ in bio:
             b = bio[id_]
             source, url = _article(b["bio_attribution"])
@@ -370,8 +405,17 @@ def build(saints: List[dict], claims: List[dict], bios: List[dict],
         explained = days_of[sid] | set(days) | set(corrections.feast_remove.get(qid, []))
         report["no_church"] += {
             f"{person['name']}: {c['value']}" for c in by_saint[id_]
-            if c["field"] == "feast_day" and not is_orthocal_source(c["source"])
+            if c["field"] == "feast_day" and not is_calendar(c["source"])
             and c["value"] not in explained}
+
+    # Two dates, or two places, for one birth: somebody has to say which.
+    events = defaultdict(list)
+    for f in live("life_event"):
+        events[f["saint"], f["kind"]].append(f)
+    for them in events.values():
+        for f in them:
+            if f["status"] == "imported" and any(_at_odds(f, other) for other in them):
+                f["status"] = "disputed"
 
     signed_off = passed(decisions, known_ids)
     for key, f in facts.items():

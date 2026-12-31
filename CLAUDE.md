@@ -39,8 +39,8 @@ python3 -m venv .venv
 ./.venv/bin/python main.py wiki --config scraper.conf -v     # debug logging
 ```
 
-One subcommand per operation: `wiki`, `icons`, `saints`, `enrich`, `calendar`,
-`dedupe`, `notify`, `stats`, `review`, `all` (wiki→saints→calendar→dedupe→icons→notify
+One subcommand per operation: `wiki`, `icons`, `saints`, `enrich`, `life`, `calendar`, `oca`,
+`dedupe`, `notify`, `stats`, `review`, `all` (wiki→saints→life→calendar→oca→dedupe→icons→notify
 in sequence), `curate`, `export`, `dataset`. See the README's "Usage" section for the full list and
 which flags each accepts.
 
@@ -122,7 +122,7 @@ Flat module layout; the crawl pipeline lives in `scraper.py`.
   Never write a release into `published/`, which is public. Self-checks: `test_dataset*.py`,
   `test_saint_ids.py`.
 
-### Icon & Saints data layer (subcommands: `saints` / `icons` / `enrich` / `calendar` / `notify` / `stats` / `review`)
+### Icon & Saints data layer (subcommands: `saints` / `icons` / `enrich` / `life` / `calendar` / `oca` / `notify` / `stats` / `review`)
 
 A licensing-first consumer data layer independent of the wiki scraper, in the
 same DB, **disabled by default** (`saints.enabled` / `icons.enabled`). Two
@@ -141,7 +141,7 @@ per-field reducer materializes the winners into `saints.*`. Modules:
   two *different* saint ids — a bare Wikidata alias shared across saints (e.g.
   "John") must never silently misattach a bio; a missed match is safe, a wrong
   one isn't.
-- `saint_intake.py` — `run_saints`, `run_enrich`, `run_calendar`, each `(config, db, http)`;
+- `saint_intake.py` — `run_saints`, `run_enrich`, `run_calendar`, `run_oca`, each `(config, db, http)`;
   `main` only opens the HTTP connection. Rule: a failed request may leave something out but
   never takes away what an earlier run found, so an answer with a gap goes in as
   `Claim(..., complete=False)`. Self-check: `test_saint_claims.py`.
@@ -168,6 +168,16 @@ per-field reducer materializes the winners into `saints.*`. Modules:
   `merge` points the duplicate's `merged_into` at the main saint, whose columns are then
   built from the claims of all its names; `split` undoes it. The row must stay: imports
   find it by name and would otherwise create the duplicate again.
+- `saint_life.py` — `life`: birth and repose from Wikidata as `life_event` claims (JSON), which
+  the ledger records but doesn't serve; only `dataset_build` reads them. Two that can't both be
+  right become `disputed`. Self-check: `test_saint_life.py`.
+- `oca.py` — `oca`: oca.org's calendar, titles and dates only (its texts are "all rights
+  reserved"), one request per 10 seconds as its robots.txt asks: never make that a setting.
+  A run reads `oca.pages_per_run` pages and imports the days it has; days not read yet withdraw
+  nothing. `feast_days.is_calendar` says which sources are churches' calendars.
+  Entries on one day are different people (`dedupe.told_apart`); a name only oca.org gives
+  that may be a known saint gets no saint in the data set (`dedupe.maybe_known`).
+  Self-check: `test_oca.py`.
 - `dedupe.py` — joins and splits names: `apply(db, http, decisions)` carries out people's
   pairs, then its own `plan`; `preview` only looks (`--dry-run`, `review`, `curate`).
   `plan` decides which names are one person, from first name, epithet,

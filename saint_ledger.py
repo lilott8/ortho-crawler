@@ -40,6 +40,9 @@ _SAINT_FIELD_COLUMNS = {
     "description": ("description", None, None),
 }
 
+# Kept with their source for the data set, but not served: no column in saints.
+_RECORDED_FIELDS = frozenset({"life_event"})
+
 # Weight for human corrections (the `curated` source). Far above any producer so
 # an explicit operator decision always wins the reducer.
 CURATED_WEIGHT = 1_000_000
@@ -66,7 +69,7 @@ class SaintLedger:
                          **claims: Claim) -> None:
         """Replace what a source says about the named fields; other fields keep
         what it said before. ``Claim([])`` withdraws a field, unless it's incomplete."""
-        unknown = set(claims) - set(_SAINT_FIELD_COLUMNS)
+        unknown = set(claims) - set(_SAINT_FIELD_COLUMNS) - _RECORDED_FIELDS
         if unknown:
             raise ValueError(f"unknown saint field(s): {', '.join(sorted(unknown))}")
         curated = await self._curated_source()
