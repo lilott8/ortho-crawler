@@ -123,6 +123,19 @@ async def test_notified_once_per_utc_day():
     await db.close()
 
 
+async def test_rows_hold_lists():
+    db = await fresh()
+    saint = await db.upsert_saint("Mary of Egypt")
+    for raw, days in (('["04-01"]', ["04-01"]), (None, []), ("", []), ("null", []),
+                      ("04-01", []), ('"04-01"', [])):
+        await db.driver.execute("UPDATE saints SET feast_day = $1 WHERE id = $2", raw, saint)
+        assert (await db.all_saint_names())[0]["feast_day"] == days, raw
+        if raw is not None:
+            assert (await db.export_saints())[0]["feast_day"] == days, raw
+    assert (await db.all_saint_names())[0]["alt_names"] == []
+    await db.close()
+
+
 async def test_merge_after_a_notification_was_sent():
     db = await fresh()
     cal = await source(db, "orthocal_slavic")
@@ -155,7 +168,7 @@ async def test_merged_names_share_one_saint_and_can_be_split():
     exported = await db.export_saints()
     assert [s["id"] for s in exported] == [main]
     assert exported[0]["bio_attribution"] == "credit", "credit follows the text"
-    assert json.loads(exported[0]["alt_names"]) == ["Ven. Mary", "St Mary"]
+    assert exported[0]["alt_names"] == ["Ven. Mary", "St Mary"]
     assert (await db.coverage())["saints_total"] == 1
     assert {(c["saint_id"], c["claimed_as"]) for c in await db.feast_day_claims()} == {
         (main, "Mary of Egypt"), (main, "Ven. Mary"), (main, "St Mary")}

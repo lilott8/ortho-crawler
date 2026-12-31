@@ -31,15 +31,15 @@ MAX_BODY = 1024 * 1024         # a whole life, or the sign-off of a saint with m
 
 def build_items(saints: List[dict], icons: List[dict], links: List[dict]) -> List[dict]:
     """Everything that can be decided on, saints first so icons have something to
-    link to. Saints need an identity and a bio; the rest can't ship anyway."""
+    link to. Only saints that can ship are offered."""
     items, key_by_id = [], {}
     for s in saints:
-        if not (s["qid"] and s["bio_text"]):
+        if not curation.can_ship(s):
             continue
         key = key_by_id[s["id"]] = curation.saint_key(s["qid"])
         items.append({"key": key, "kind": "saint", "name": s["canonical_name"],
-                      "alt_names": json.loads(s["alt_names"] or "[]"),
-                      "text": s["bio_text"], "feast_days": json.loads(s["feast_day"] or "[]"),
+                      "alt_names": s["alt_names"],
+                      "text": s["bio_text"], "feast_days": s["feast_day"],
                       "credit": s["bio_attribution"]})
     suggested = {}
     for link in links:
@@ -67,7 +67,7 @@ def build_pairs(plan, saints, rows: List[dict], claims: List[dict],
 
     def side(row, days):
         return {"name": row["canonical_name"], "qid": row["qid"], "feast_days": sorted(days),
-                "other_names": json.loads(row["alt_names"] or "[]"),
+                "other_names": row["alt_names"],
                 "text": row["bio_text"] or row["description"] or ""}
 
     out = {}
@@ -78,7 +78,7 @@ def build_pairs(plan, saints, rows: List[dict], claims: List[dict],
         if key in out:
             return
         days = [own_days.get(r["canonical_name"], set()) if joined
-                else set(json.loads(r["feast_day"] or "[]")) for r in (a, b)]
+                else set(r["feast_day"]) for r in (a, b)]
         s, t = by_name.get(a["canonical_name"]), by_name.get(b["canonical_name"])
         article = s.article if s and t and s.article == t.article else None
         out[key] = {"key": key, "kind": "pair", "auto": auto, "joined": joined,

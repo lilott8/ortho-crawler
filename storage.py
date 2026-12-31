@@ -7,6 +7,8 @@ config picks one. Saint claims are written only by ``saint_ledger.SaintLedger``.
 
 from __future__ import annotations
 
+import json
+import logging
 import os
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
@@ -15,6 +17,8 @@ from typing import Dict, Iterable, List, Optional, Tuple
 from config import DatabaseConfig
 from db_driver import Driver
 from mediawiki import PageContent
+
+log = logging.getLogger("ortho_scraper.storage")
 
 _SCHEMA_DIR = os.path.dirname(__file__)
 
@@ -29,6 +33,21 @@ class MediaRecord:
     source_url: Optional[str]
     license_name: Optional[str]
     redistribution: str              # one of licenses.REDISTRIBUTION_LEVELS
+
+
+def _with_lists(saints: List[dict]) -> List[dict]:
+    """Saint rows with the columns that store a JSON array as lists, never None."""
+    for row in saints:
+        for column in ("alt_names", "feast_day"):
+            try:
+                value = json.loads(row[column] or "[]")
+            except ValueError:
+                value = None
+            if not isinstance(value, list):
+                log.warning("saint %s: unreadable %s %r is left out", row["id"], column, row[column])
+                value = []
+            row[column] = value
+    return saints
 
 
 # --- Icon & Saints data layer rows ------------------------------------------
@@ -509,10 +528,11 @@ class Storage:
         bio_text} for building
         name and QID indexes (OrthodoxWiki enrichment matches crawled pages by
         name, then QID; the calendar ingest matches commemoration strings).
+        ``alt_names`` and ``feast_day`` are lists.
         ``include_merged`` adds the other names of a saint, marked by ``merged_into``."""
-        return await self.driver.fetch(
+        return _with_lists(await self.driver.fetch(
             "SELECT id, canonical_name, alt_names, qid, feast_day, description, bio_text, "
-            "merged_into FROM saints" + ("" if include_merged else " WHERE merged_into IS NULL"))
+            "merged_into FROM saints" + ("" if include_merged else " WHERE merged_into IS NULL")))
 
     async def saints_with_claim(self, field: str, source_id: int) -> List[int]:
         rows = await self.driver.fetch(
@@ -582,12 +602,12 @@ class Storage:
     async def export_saints(self) -> List[dict]:
         """Saints passing the export threshold: {id, canonical_name, qid,
         description, alt_names, feast_day, bio_text, bio_license,
-        bio_attribution}.
+        bio_attribution}. ``alt_names`` and ``feast_day`` are lists.
 
         Per-row, ``bio_text`` is already nulled out when ``bio_license IS NULL``
         — never leak withheld prose past this method.
         """
-        return await self.driver.fetch(
+        return _with_lists(await self.driver.fetch(
             f"""SELECT id, canonical_name, qid, description, alt_names, feast_day,
                        CASE WHEN bio_license IS NOT NULL THEN bio_text END AS bio_text,
                        bio_license,
@@ -597,7 +617,7 @@ class Storage:
                           AND c.field = 'bio'
                           AND c.source_id = saints.bio_source_id
                           AND c.value = saints.bio_text LIMIT 1) AS bio_attribution
-                FROM saints WHERE {SAINT_EXPORT_THRESHOLD_SQL}""")
+                FROM saints WHERE {SAINT_EXPORT_THRESHOLD_SQL}"""))
 
     async def export_icons(self) -> List[dict]:
         """Approved icons: {id, uri, title, description, license,

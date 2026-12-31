@@ -10,7 +10,6 @@ Design and measurements: docs/superpowers/specs/2026-12-29-saint-dedupe-design.m
 
 from __future__ import annotations
 
-import json
 import logging
 import re
 import unicodedata
@@ -188,13 +187,6 @@ class Saint:
         return read_name(self.name)
 
 
-def _load(raw: Optional[str]) -> list:
-    try:
-        return list(json.loads(raw or "[]"))
-    except (ValueError, TypeError):
-        return []
-
-
 def build_saints(rows: Iterable[dict], articles: Dict[str, Tuple[str, str]],
                  different: Iterable[Tuple[str, str]] = ()) -> List[Saint]:
     """Main saints from ``all_saint_names(include_merged=True)`` rows and
@@ -212,11 +204,11 @@ def build_saints(rows: Iterable[dict], articles: Dict[str, Tuple[str, str]],
         name, others = r["canonical_name"], merged[r["id"]]
         # Only the opening: the rest of a life is full of other saints and places.
         about = f"{r['description'] or ''} {(r['bio_text'] or '')[:800]}"
-        names = {read_name(name)} | {n for n in map(read_name, _load(r["alt_names"]) + others)
+        names = {read_name(name)} | {n for n in map(read_name, r["alt_names"] + others)
                                      if n.epithets}     # a bare alias fits too many people
         looked_up, article = articles.get(name) or ("", name if r["qid"] else None)
         out.append(Saint(
-            name=name, qid=r["qid"], days=set(_load(r["feast_day"])), names=names,
+            name=name, qid=r["qid"], days=set(r["feast_day"]), names=names,
             about={fold(w) for w in _WORD.findall(about)},
             about_years=[int(y) for y in re.findall(r"\b\d{3,4}\b", about)],
             years=[y for y in map(_years, [name] + others) if y],
@@ -228,7 +220,7 @@ def build_saints(rows: Iterable[dict], articles: Dict[str, Tuple[str, str]],
                            or re.search(r"(?i)\b(?:seventy|the (?:apostle|prophet))\b", name)),
                       bool(_BIBLICAL_RE.search(about))),
             saintly=bool(re.search(r"(?i)\b(?:saint|martyr|venerated|canoni[sz]ed)\b", about)),
-            firsts={read_name(n).first for n in [name] + _load(r["alt_names"]) + others},
+            firsts={read_name(n).first for n in [name] + r["alt_names"] + others},
             article=article, looked_up=looked_up))
     ident = {k: s for s in out for k in (s.name, s.qid) if k}
     ident.update({o: ident[r["canonical_name"]] for r in rows if not r["merged_into"]

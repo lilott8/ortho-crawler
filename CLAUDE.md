@@ -82,7 +82,8 @@ Flat module layout; the crawl pipeline lives in `scraper.py`.
   (`.transient` = worth another run). No other module imports aiohttp
   (`test_http_client.py` enforces it).
 - `storage.py` — `Storage`: every query, written once in Postgres SQL (`$1`), plus
-  `create_storage()` and `parse_ts`. `db_driver.py` is the seam;
+  `create_storage()` and `parse_ts`. Saint rows come out with `alt_names` and `feast_day` as
+  lists; nobody else decodes them. `db_driver.py` is the seam;
   `storage_postgres.py` (asyncpg) and `storage_sqlite.py` (aiosqlite) are drivers.
 - `content_store.py` — `ContentStore`: files named by the sha1 of their actual bytes,
   written atomically, with a refreshed `.json` sidecar. Used by wiki media and icons.
@@ -217,7 +218,7 @@ Invariants here: **only `crawl_status='approved'` is servable** (icons); the gat
 fails closed; **the saint export threshold is `qid IS NOT NULL OR feast_day IS
 NOT NULL`** — deliberately not `qid` alone, or the ~1600 QID-less calendar saints
 would drop out of the servable set (the app is stricter: `curate` offers only saints
-with a QID and a bio); **different saint fields
+that pass `curation.can_ship`: a QID and a credited bio); **different saint fields
 carry different licensing contracts** —
 prose (`bio`) is withheld while its `*_license` IS NULL, while facts (`feast_day`,
 `alt_names`, CC0 `description`) are core data served without a license; corrections

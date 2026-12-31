@@ -21,9 +21,9 @@ from storage import create_storage
 
 def run(*rows, articles=None, different=()):
     """rows: (name, days, qid, about). Returns ({name: main}, unsure pairs)."""
-    saints = [dict(id=i, canonical_name=r[0], feast_day=json.dumps(r[1]) if r[1] else None,
+    saints = [dict(id=i, canonical_name=r[0], feast_day=r[1],
                    qid=r[2] if len(r) > 2 else None, bio_text=r[3] if len(r) > 3 else None,
-                   alt_names=json.dumps(r[4]) if len(r) > 4 else None,
+                   alt_names=r[4] if len(r) > 4 else [],
                    description=None, merged_into=None) for i, r in enumerate(rows, 1)]
     got = plan(build_saints(saints, articles or {}, different))
     return dict(got.merges), got.unsure

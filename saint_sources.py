@@ -287,15 +287,10 @@ def build_name_index(saints) -> dict:
     whichever saint was seen first — a silent misattribution (one saint's bio
     attached under another's name) is worse than a missed match; QID resolution
     is the recovery path for the pages this costs."""
-    import json
     own: dict = {}
     aliases: dict = {}
     for s in saints:
-        try:
-            alt_names = list(json.loads(s.get("alt_names") or "[]"))
-        except (ValueError, TypeError):
-            alt_names = []
-        for names, table in (([s.get("canonical_name")], own), (alt_names, aliases)):
+        for names, table in (([s.get("canonical_name")], own), (s["alt_names"], aliases)):
             for key in filter(None, map(normalize_name, names)):
                 table.setdefault(key, set()).add(s["id"])
     index = {}

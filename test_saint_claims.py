@@ -269,8 +269,8 @@ def test_build_name_index_ambiguous_alias():
     entirely, not assigned to whichever saint happened to come first — a wrong
     OrthodoxWiki bio attach is worse than a missed match."""
     saints = [
-        {"id": 1, "canonical_name": "John Chrysostom", "alt_names": json.dumps(["John"])},
-        {"id": 2, "canonical_name": "John Climacus", "alt_names": json.dumps(["John"])},
+        {"id": 1, "canonical_name": "John Chrysostom", "alt_names": ["John"]},
+        {"id": 2, "canonical_name": "John Climacus", "alt_names": ["John"]},
     ]
     index = build_name_index(saints)
     assert "john" not in index, index                  # ambiguous -> dropped
@@ -280,8 +280,8 @@ def test_build_name_index_ambiguous_alias():
 
 def test_own_name_beats_alias():
     index = build_name_index([
-        {"id": 1, "canonical_name": "John Climacus", "alt_names": json.dumps(["John Scholasticus"])},
-        {"id": 2, "canonical_name": "John Scholasticus", "alt_names": None}])
+        {"id": 1, "canonical_name": "John Climacus", "alt_names": ["John Scholasticus"]},
+        {"id": 2, "canonical_name": "John Scholasticus", "alt_names": []}])
     assert index["john scholasticus"] == 2, index
 
 
