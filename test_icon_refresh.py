@@ -140,6 +140,20 @@ async def test_link_waits_for_the_saint(w):
     assert await w.db.linked_saints(icon["id"]) == [saint] and len(w.http.etags) == 1
 
 
+async def test_a_late_link_is_news_once(w):
+    icon = await w.run()
+    await w.db.driver.execute("DELETE FROM events")          # approved some earlier day
+    await w.run()
+    events = "SELECT target_type, target_id FROM events"
+    assert await w.db.driver.fetch(events) == [], "still nobody to tell"
+    await w.db.upsert_saint_by_qid("Q1", "Nicholas")
+    await w.run()
+    assert await w.db.driver.fetch(events) == [{"target_type": "icon", "target_id": icon["id"]}]
+    await w.db.driver.execute("DELETE FROM events")
+    await w.run()
+    assert await w.db.driver.fetch(events) == [], "an unchanged run has no news"
+
+
 async def test_all_collects_saints_before_icons(w):
     order = main._ALL_SEQUENCE
     assert order.index("saints") < order.index("icons") < order.index("notify")

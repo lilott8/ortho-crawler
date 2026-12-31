@@ -180,9 +180,11 @@ per-field reducer materializes the winners into `saints.*`. Modules:
 - `icon_pipeline.py` — three separate decisions per icon: license (override/gate,
   **every** run), image (only if approved and new, missing, due or forced; a failed
   refresh keeps the old one), saint link (to an **already-seeded** QID only, never
-  create; unlinked ones retried) → `store_icon` → `new_icon_added` event.
-- `notifications.py` — daily job; recurring events match `MM-DD`, one-offs today;
-  once-per-day-per-user dedup. Reads `saints.feast_day` (a JSON array) via
+  create; unlinked ones retried) → `store_icon` → `notifications.icon_added`, also for a late link.
+- `notifications.py` — daily job; recurring events match `MM-DD`, once per day per user.
+  New icons: one event per *icon*, sent for `ICON_NEWS_DAYS` to whoever followed one of its
+  saints by then, one message per user per pass, never twice. Self-check:
+  `test_notifications.py`. Reads `saints.feast_day` (a JSON array) via
   `sync_recurring_events`.
 
 **The calendar is a third saint source, and the odd one out** (`orthocal.py` +

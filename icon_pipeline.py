@@ -15,8 +15,7 @@ Flow per source:
         saint:   linked when the icon is new; icons without a link are retried
                  at the end of the run
         store the icon if anything changed (idempotent by source + uri)
-        if newly approved AND the saint already has followers:
-            write a one-off new_icon_added event (picked up by the notify job)
+        if newly approved, or linked late: tell the notify job (notifications.icon_added)
 
 All HTTP goes through :class:`~http_client.Http`.
 """
@@ -40,6 +39,7 @@ from content_store import ContentStore, TooLarge
 from http_client import Http, HttpError
 from icon_sources import RawRecord, build_adapters
 from license_gate import APPROVED, GateResult, LicenseGate, QUARANTINED, REJECTED, Source
+from notifications import icon_added
 from saint_sources import resolve_qid
 from storage import IconRow, Storage, StoredIcon
 
@@ -66,7 +66,6 @@ class IconRunStats:
     image_deduped: int = 0       # byte-identical on disk, or 304 Not Modified
     image_skipped: int = 0
     image_failed: int = 0
-    events: int = 0
     saints: int = 0
 
     def elapsed(self) -> float:
@@ -87,7 +86,6 @@ class IconPipeline:
         self._source_http = source_http
         self._saint_cache: Dict[str, int] = {}
         self._unlinked: Dict[str, List[int]] = {}        # saint name -> stored icon ids
-        self._pending: set = set()                       # in-flight fan-out tasks
         self._stats = IconRunStats()
 
     async def run(self) -> None:
@@ -137,11 +135,6 @@ class IconPipeline:
 
         await self._retry_links()
 
-        # Drain in-flight new_icon_added fan-out tasks before we summarize/return,
-        # so none are cancelled at shutdown and their exceptions surface.
-        if self._pending:
-            await asyncio.gather(*self._pending, return_exceptions=True)
-
         self._log_summary()
 
     async def _ingest(self, adapter, source: Source, source_id: int) -> None:
@@ -177,14 +170,12 @@ class IconPipeline:
 
             saint_id = None if prior else await self._resolve_saint(record)
             res = await self._db.store_icon(row)
-            # Link the auto-resolved saint (0 or 1) BEFORE fan-out so the task
-            # reads a committed icon_saints row (the "committed first" constraint).
             if saint_id is not None:
                 await self._db.link_icon_saint(res.icon_id, saint_id)
             self._stats.by_status[row.crawl_status] += 1
             if res.newly_approved:
                 self._stats.approved_new += 1
-                self._spawn_fanout(res.icon_id)
+                await icon_added(self._db, res.icon_id)
             log.info("[%s %d] %-12s %s", adapter.name, n, row.crawl_status, record.title)
         log.info("Source %r: processed %d record(s).", adapter.name, n)
 
@@ -196,6 +187,8 @@ class IconPipeline:
             saint_id = await self._saint_for(name)
             if saint_id is not None:
                 for icon_id in self._unlinked[name]:
+                    # First, so a crash in between means twice announced, not never.
+                    await icon_added(self._db, icon_id)
                     await self._db.link_icon_saint(icon_id, saint_id)
         if names:
             log.info("Retried saint links for %d of %d name(s) without one.",
@@ -261,37 +254,6 @@ class IconPipeline:
             self._stats.unresolved += 1
         self._saint_cache[name] = saint_id
         return saint_id
-
-    def _spawn_fanout(self, icon_id: int) -> None:
-        """Offload new_icon_added fan-out to a background task (not an OS thread —
-        the DB driver is async). Hold a ref so it isn't GC'd; run() gathers them."""
-        task = asyncio.create_task(self._fan_out_events(icon_id))
-        self._pending.add(task)
-        task.add_done_callback(self._pending.discard)
-
-    async def _fan_out_events(self, icon_id: int) -> None:
-        """Write a new_icon_added event for every linked saint that has followers.
-
-        An icon may depict several saints (m2m); each followed saint gets an
-        event. The notify job's once-per-user-per-day dedup keeps a user who
-        follows two of them from being pinged twice for the same day.
-        """
-        try:
-            saint_ids = await self._db.linked_saints(icon_id)
-            # UTC to match notifications_sent timestamps, so the notify job's
-            # same-day dedup compares like with like.
-            today = datetime.now(timezone.utc).date().isoformat()
-            for saint_id in saint_ids:
-                if await self._db.count_followers("saint", saint_id) <= 0:
-                    continue
-                event_id = await self._db.record_event(
-                    "saint", saint_id, "new_icon_added", today)
-                if event_id is not None:
-                    self._stats.events += 1
-                    log.info("new_icon_added event for saint %d (icon %d).",
-                             saint_id, icon_id)
-        except Exception as exc:  # noqa: BLE001 - a fan-out hiccup must not kill the run
-            log.warning("new_icon_added fan-out failed for icon %d: %s", icon_id, exc)
 
     async def _with_image(self, row: IconRow, record: RawRecord,
                           prior: Optional[StoredIcon]) -> IconRow:
@@ -369,7 +331,6 @@ class IconPipeline:
                  s.approved_new, s.saints, s.unresolved)
         log.info("  Images    : %d downloaded, %d already-on-disk, %d skipped, %d failed",
                  s.image_downloaded, s.image_deduped, s.image_skipped, s.image_failed)
-        log.info("  Events    : %d new_icon_added written", s.events)
         log.info("=" * 64)
 
 

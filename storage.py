@@ -332,7 +332,7 @@ class Storage:
                ON CONFLICT DO NOTHING""", icon_id, saint_id)
 
     async def linked_saints(self, icon_id: int) -> List[int]:
-        """Saint ids linked to an icon (for new_icon_added fan-out)."""
+        """Saint ids linked to an icon."""
         rows = await self.driver.fetch(
             "SELECT saint_id FROM icon_saints WHERE icon_id = $1", icon_id)
         return [r["saint_id"] for r in rows]
@@ -358,12 +358,6 @@ class Storage:
                     f"ON CONFLICT DO NOTHING", owner_id, tag_id)
 
     # --- Followers, events, notifications ------------------------------------
-
-    async def count_followers(self, target_type: str, target_id: int) -> int:
-        """Number of users following a saint/icon (for new_icon_added gating)."""
-        return await self.driver.fetchval(
-            "SELECT COUNT(*) FROM follows WHERE target_type = $1 AND target_id = $2",
-            target_type, target_id)
 
     async def get_followers(self, target_type: str, target_id: int) -> List[int]:
         """User ids following a target."""
@@ -403,11 +397,24 @@ class Storage:
                  AND (e.event_type <> 'feast_day' OR s.feast_day LIKE $2)""",
             today_md, f'%"{today_md}"%')
 
-    async def due_new_icon_events(self, today_date: str) -> List[dict]:
-        """one-off new_icon_added events created today (YYYY-MM-DD)."""
+    async def unsent_icon_news(self, since: str, until: str) -> List[dict]:
+        """{user_id, event_id, icon_id} for icons that became news between two dates
+        (YYYY-MM-DD) and whose saint the user already followed then, without icons the
+        user has ever been told of. Sorted by user."""
         return await self.driver.fetch(
-            "SELECT * FROM events WHERE event_type = 'new_icon_added' AND event_date = $1",
-            today_date)
+            """SELECT DISTINCT f.user_id, e.id AS event_id, e.target_id AS icon_id
+               FROM events e
+               JOIN icons i ON i.id = e.target_id AND i.crawl_status = 'approved'
+               JOIN icon_saints l ON l.icon_id = i.id
+               JOIN follows f ON f.target_type = 'saint' AND f.target_id = l.saint_id
+                             AND f.created_at <= e.created_at
+               WHERE e.target_type = 'icon' AND e.event_type = 'new_icon_added'
+                 AND e.event_date BETWEEN $1 AND $2
+                 AND NOT EXISTS (
+                     SELECT 1 FROM notifications_sent n JOIN events told ON told.id = n.event_id
+                     WHERE n.user_id = f.user_id AND told.target_type = 'icon'
+                       AND told.event_type = 'new_icon_added' AND told.target_id = e.target_id)
+               ORDER BY f.user_id, icon_id, event_id""", since, until)
 
     async def already_notified(self, user_id: int, event_id: int, day: str) -> bool:
         """True if this user was notified of this event on ``day`` (YYYY-MM-DD, UTC)."""
@@ -417,11 +424,11 @@ class Storage:
                WHERE user_id = $1 AND event_id = $2 AND sent_at >= $3 AND sent_at < $4""",
             user_id, event_id, start, start + timedelta(days=1)) > 0
 
-    async def record_notification(self, user_id: int, event_id: int) -> None:
-        """Persist that a notification was dispatched."""
-        await self.driver.execute(
+    async def record_notifications(self, user_id: int, event_ids: List[int]) -> None:
+        """Persist that a user was told of these events."""
+        await self.driver.executemany(
             "INSERT INTO notifications_sent (user_id, event_id, sent_at) VALUES ($1, $2, $3)",
-            user_id, event_id, _now())
+            [(user_id, event_id, _now()) for event_id in event_ids])
 
     # --- Saints (identity and reads; claims are saint_ledger's) --------------
 
