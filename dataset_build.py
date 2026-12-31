@@ -15,7 +15,7 @@ from typing import Dict, Iterable, List, NamedTuple, Optional, Set, Tuple
 
 import curation
 import saint_ids
-from dataset import LISTS, combinable, digest, fact_key
+from dataset import LISTS, combinable, digest, fact_key, moved
 from dedupe import is_group, read_name
 from orthocal import API_BASE, SOURCE_PREFIX, clean_commemoration, is_orthocal_source, is_rubric
 
@@ -200,7 +200,7 @@ def build(saints: List[dict], claims: List[dict], bios: List[dict],
                 facts[key]["evidence"].append(evidence)
             return
         ruling = decision("fact", key)
-        facts[key] = {**r, **({} if "same_as" in ruling else ruling)}
+        facts[key] = {**r, **{f: ruling[f] for f in ("status", "note") if f in ruling}}
 
     def entry(id_: str, title: str) -> str:
         if id_ not in listed:
@@ -284,18 +284,60 @@ def build(saints: List[dict], claims: List[dict], bios: List[dict],
     # Facts found to be another one in other words: that one takes over their evidence.
     same_as = {now[len("fact:"):]: _now(known_ids, decisions[key]["same_as"])
                for now, key in written.items() if "same_as" in decisions[key]}
-    for fact_id, other in sorted(same_as.items()):
-        seen = {fact_id}
-        while other in same_as and other not in seen:
-            seen.add(other)
-            other = same_as[other]
-        if fact_id not in facts or other not in facts or other in seen or not combinable(fact_id, other):
-            used.discard(written[f"fact:{fact_id}"])
-            continue
+
+    def hand_over(fact_id: str, other: str, note: str) -> None:
         there = {e["locator"] for e in facts[other]["evidence"]}
         facts[other]["evidence"] = facts[other]["evidence"] + [
             e for e in facts[fact_id]["evidence"] if e["locator"] not in there]
-        facts[fact_id].update(status="rejected", note=f"Same as {other}")
+        facts[fact_id].update(status="rejected", note=note)
+
+    def combine(pending: Dict[str, str]) -> Dict[str, str]:
+        """Returns those that weren't possible."""
+        left = {}
+        for fact_id, other in sorted(pending.items()):
+            seen = {fact_id}
+            while other in same_as and other not in seen:
+                seen.add(other)
+                other = same_as[other]
+            if fact_id in facts and other in facts and other not in seen and combinable(fact_id, other):
+                hand_over(fact_id, other, f"Same as {other}")
+            else:
+                left[fact_id] = other
+        return left
+    left = combine(same_as)
+
+    # Facts filed under the wrong saint: the right one gets them, to be checked there. After
+    # combining, so that a fact brings what it took over; then again for the facts that arrived.
+    moves = {now[len("fact:"):]: saint_ids.final(known_ids, decisions[key]["moved_to"])
+             for now, key in written.items() if "moved_to" in decisions[key]}
+    failed = set()
+    for fact_id, sid in sorted(moves.items()):
+        there = moved(fact_id, sid)
+        f, own = facts.get(fact_id), facts.get(there)
+        if there == fact_id:
+            continue                            # the two saints were joined since
+        if f is None or sid not in ids or there in moves or f.get("other_saint") == sid or own and (
+                own["status"] == "rejected" or digest(own) != digest(f)):
+            failed.add(fact_id)
+            continue
+        entry_id = f.get("commemoration")
+        if own is None:
+            ruling = {**{"status": "imported" if f["status"] == "rejected" else f["status"], "note": None},
+                      **{k: v for k, v in decisions[written[f"fact:{fact_id}"]].items() if k in ("status", "note")},
+                      **{k: v for k, v in decision("fact", there).items() if k in ("status", "note")}}
+            if entry_id and decision("scope", sid).get("note"):
+                ruling = {"status": "rejected", "note": decision("scope", sid)["note"]}
+            facts[there] = {**f, "saint": sid, **ruling, "evidence": list(f["evidence"])}
+        hand_over(fact_id, there, f"Belongs to {sid}")
+        if entry_id:
+            days = {o["day"] for o in facts.values()
+                    if o["record"] == "observance" and o["commemoration"] == entry_id}
+            others = {x["commemoration"] for x in facts.values() if x["record"] == "commemoration_saint"
+                      and x["saint"] == f["saint"] and fact_key(x) not in moves}
+            days_of[sid] |= days
+            days_of[f["saint"]] -= days - {o["day"] for o in facts.values() if o["record"] == "observance"
+                                           and o["commemoration"] in others}
+    failed |= combine(left).keys()
 
     # A saint is confirmed by what an Eastern Orthodox church keeps, after every decision.
     def live(kind: str) -> List[dict]:
@@ -334,6 +376,7 @@ def build(saints: List[dict], claims: List[dict], bios: List[dict],
     for key, f in facts.items():
         if f["status"] == "imported" and (key, digest(f)) in signed_off:
             f["status"] = "accepted"
+    used -= {written[f"fact:{fact_id}"] for fact_id in failed}
     used |= {k for k in decisions if k.startswith("checked:s")
              and saint_ids.final(known_ids, k[len("checked:"):]) in ids}
 

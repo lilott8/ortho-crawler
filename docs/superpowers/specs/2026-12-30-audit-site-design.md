@@ -39,6 +39,7 @@ recorded what was seen.
 |---|---|---|
 | `name:<saint id>` | `name` | Renames a saint in the data set; most confirmed saints have no Wikidata id, so `saint:` can't. |
 | `place:<place id>` | `name`, `modern_country?`, `wikidata?` | Life events need places, and no import brings any. |
+| `fact:<fact id>` | `moved_to` | The fact is about that saint instead. |
 | `fact:<fact id>` | `same_as` | The same fact as another one of that saint, in other words. |
 | any key | `"undo": true` | Withdraws a decision; the earlier lines stay as history. |
 

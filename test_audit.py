@@ -202,6 +202,84 @@ def test_combine():
                 raise AssertionError((keep, others))
 
 
+def test_move():
+    with tempfile.TemporaryDirectory() as d:
+        s = site(d)
+        nicholas, pionius, undecided = (id_of(s, x) for x in ("Nicholas", "Pionius", "Undecided"))
+
+        def facts(sid):
+            return {f["id"]: f for f in s.saint(sid)["facts"]}
+
+        def cannot(fact, to):
+            size = os.path.getsize(s.decisions_path)
+            try:
+                s.move(fact, to)
+            except ValueError:
+                assert os.path.getsize(s.decisions_path) == size
+            else:
+                raise AssertionError((fact, to))
+
+        def back(sid, fact):
+            for a in facts(sid)[fact]["arrived"]:
+                s.save({a["key"]: a["undo"]})
+        old, new = f"name:{nicholas}:Nikolaos", f"name:{undecided}:Nikolaos"
+        other = next(k for k in facts(nicholas) if k.startswith("name:") and "Wonderworker" in k)
+        before = facts(nicholas)
+        s.combine(old, [other])                         # what it took over goes with it
+        sources = {e["locator"] for k in (old, other) for e in before[k]["evidence"]}
+        assert not facts(nicholas)[old]["arrived"]
+        s.move(old, undecided)
+        assert facts(nicholas)[old]["status"] == "rejected"
+        assert facts(nicholas)[old]["note"] == f"Belongs to {undecided}"
+        assert facts(undecided)[new]["status"] == "imported", "to be checked there"
+        assert {e["locator"] for e in facts(undecided)[new]["evidence"]} == sources
+        assert facts(undecided)[new]["arrived"][0]["saint"] == nicholas
+        cannot(new, pionius)                            # no chains: move it back first
+        cannot(old, pionius)
+        s.save({f"fact:{new}": {"status": "disputed", "note": "x"}})
+        assert facts(undecided)[new]["status"] == "disputed", "a ruling on it there counts"
+        s.save({f"fact:{new}": {"undo": True}})
+        back(undecided, new)
+        assert new not in facts(undecided) and facts(nicholas)[old]["status"] == "imported"
+
+        # A ruling and a fact added by hand survive the trip there and back.
+        s.save({f"fact:{old}": {"status": "disputed", "note": "sure?"}})
+        s.move(old, undecided)
+        assert (facts(undecided)[new]["status"], facts(undecided)[new]["note"]) == ("disputed", "sure?")
+        back(undecided, new)
+        assert (facts(nicholas)[old]["status"], facts(nicholas)[old]["note"]) == ("disputed", "sure?")
+        seen = [{"source": "me", "locator": "book", "retrieved": "2026-12-30"}]
+        mine = {"record": "life_event", "saint": nicholas, "kind": "birth", "date": "0270", "evidence": seen}
+        s.save({}, [mine])
+        s.move(fact_key(mine), undecided)
+        assert facts(undecided)[f"life_event:{undecided}:birth:0270"]["status"] == "accepted"
+        # Another that says something else is there already.
+        s.save({}, [{**mine, "saint": pionius, "manner": "x"}])
+        cannot(f"life_event:{pionius}:birth:0270", undecided)
+        s.save({facts(nicholas)[fact_key(mine)]["decided"]: facts(nicholas)[fact_key(mine)]["undo"]})
+        assert facts(nicholas)[fact_key(mine)]["by_hand"]
+
+        # A calendar entry takes its feast, and the church, along.
+        entry = next(k for k in facts(pionius) if k.startswith("commemoration_saint:"))
+        with open(s.released_path, "w", encoding="utf-8") as fh:
+            fh.write(f"{pionius} Pionius\n")
+        s.move(entry, undecided)
+        assert s.saint(undecided)["scope"] == "confirmed" and "03-11" in s.saint(undecided)["days"]
+        assert s.saint(pionius)["scope"] == "candidate" and not s.saint(pionius)["days"]
+        assert not queue(s, "lost"), "a decision explains it"
+        assert not queue(s, "unused")
+
+        for fact, to in ((other, nicholas), (other, "s000500"), ("name:s000099:X", undecided),
+                         (next(k for k in facts(nicholas) if k.startswith("observance:")), undecided)):
+            cannot(fact, to)
+        related = {"record": "relationship", "saint": nicholas, "kind": "sibling",
+                   "other_saint": pionius, "evidence": seen}
+        s.save({}, [related])
+        cannot(fact_key(related), pionius)              # nobody is their own brother
+        s.move(fact_key(related), undecided)
+        assert facts(undecided)[f"relationship:{undecided}:sibling:{pionius}"]
+
+
 def test_join_and_separate():
     with tempfile.TemporaryDirectory() as d:
         s = site(d)
@@ -297,6 +375,7 @@ def test_server():
         assert call("POST", "/join", join)[0] == 200
         assert merged == [([("Holy Martyr Pionius (250)", 1)], [])]
         assert call("POST", "/combine", {"keep": "x", "others": ["y"]})[0] == 400
+        assert call("POST", "/move", {"fact": "x", "to": nicholas})[0] == 400
 
         icon = {"key": items[0]["key"], "status": "approved", "name": "Icon", "saints": [], "check": items[0]["check"]}
         assert call("POST", "/decide", {**icon, "check": {}})[0] == 400

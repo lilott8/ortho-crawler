@@ -197,6 +197,9 @@ def make_server(items: List[dict], decisions_path: str, port: int,
                 if self.path == "/combine":
                     site.combine(body["keep"], body["others"])
                     return self._json(200, {})
+                if self.path == "/move":
+                    site.move(body["fact"], body["to"])
+                    return self._json(200, {})
                 site.save(body.get("decisions", {}), body.get("add", []))
             except (ValueError, KeyError, TypeError, AttributeError) as exc:
                 return self._json(400, {"error": str(exc)})
@@ -241,7 +244,7 @@ def make_server(items: List[dict], decisions_path: str, port: int,
         def do_POST(self):
             if self._local() and self.path == "/apply" and apply:
                 return self._apply()
-            if self._local() and self.path in ("/save", "/combine") and site:
+            if self._local() and self.path in ("/save", "/combine", "/move") and site:
                 return self._save()
             if self._local() and self.path in ("/join", "/separate") and site and merge:
                 return self._merge()

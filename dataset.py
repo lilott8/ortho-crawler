@@ -65,6 +65,11 @@ def combinable(a: str, b: str) -> bool:
     return a != b and x[0] in COMBINABLE and x[:same] == y[:same]
 
 
+def moved(fact_id: str, saint: str) -> str:
+    """The id a fact has once it is about ``saint`` instead."""
+    return re.sub(r"(?<=:)s\d{6}(?=:|$)", saint, fact_id, count=1)
+
+
 # Not part of what a record says: how sure it is, where it's from, and whom it's about
 # (the fact's id has that, and it changes when two saints are joined).
 _UNSAID = {"record", "id", "scope", "scope_note", "merged_into", "saint", "other_saint",

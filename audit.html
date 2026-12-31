@@ -60,8 +60,7 @@
   th button { all: unset; cursor: pointer; } td.n, th.n { text-align: right; font-variant-numeric: tabular-nums; } td { overflow-wrap: anywhere; }
   .queue { display: grid; grid-template-columns: 74px 1fr auto; gap: 14px; align-items: center; padding: 12px 16px; background: var(--card); border: 1px solid var(--line); border-radius: 10px; text-decoration: none; color: var(--ink); }
   .queue b { font-size: 22px; font-weight: 600; }
-  .fact { display: grid; grid-template-columns: 1fr auto; gap: 4px 12px; align-items: start; padding: 8px 0; border-top: 1px solid var(--line); overflow-wrap: anywhere; } .fact > div { min-width: 0; }
-  @media (max-width: 560px) { .fact { grid-template-columns: 1fr; } }
+  .fact { display: flex; flex-wrap: wrap; gap: 4px 12px; align-items: start; padding: 8px 0; border-top: 1px solid var(--line); overflow-wrap: anywhere; } .fact > div { min-width: 0; } .fact > div:first-child { flex: 1 1 200px; }
   .fact.rejected .says { text-decoration: line-through; color: var(--soft); }
   .life { white-space: pre-wrap; max-height: 420px; overflow: auto; max-width: 75ch; }
   .cols { display: grid; gap: 16px; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); align-items: start; } @media (max-width: 860px) { .cols { grid-template-columns: 1fr; } nav input { margin-left: 0; } }
@@ -414,6 +413,17 @@ function rule(f, status) {
   ask(`${status === "rejected" ? "Reject" : "Dispute"}: ${words(f.says)}`, [{ ...because, node: area(f.note ?? "") }],
     v => save({ decisions: { ["fact:" + f.id]: { status, note: v.note } } }), status === "rejected" ? "It stays on record with your reason, and imports can't bring it back." : "It is released, marked as disputed.");
 }
+// Saint ids in a text, as links with their names.
+const linked = text => text.split(/\b(s\d{6})\b/).map((t, i) => i % 2 ? h("a", { href: "#/saint/" + t }, nameOf("saint", t)) : t);
+function moveFact(f, s) {
+  const feasts = s.facts.filter(x => x.record === "commemoration_saint" && ["imported", "accepted"].includes(x.status));
+  const only = f.record === "commemoration_saint" && s.scope === "confirmed" && feasts.length === 1;
+  const chosen = [], pick = picker(chosen, D.saints.filter(x => x.id !== s.id && x.scope !== "out_of_scope"), x => x.id);
+  Object.defineProperty(pick, "value", { get: () => chosen.join(" ") });
+  ask(`Someone else’s: ${f.entry_title ?? words(f.says)}`, [{ id: "to", label: "Whose is it?", node: pick }],
+    v => chosen.length === 1 ? save({ fact: f.id, to: v.to }, `Moved to ${nameOf("saint", v.to)}`, "/move") : (toast("Pick one saint", true), false),
+    `Only this fact moves; ${s.name} stays a saint of their own. It still has to be checked under the other one, where “Move back” reverses this.` + (only ? ` This is the only feast of ${s.name}: without another they may drop out of the release.` : ""));
+}
 const ADD = {
   life_event: ["Life event", () => [{ id: "kind", label: "What happened", node: select(L.life_event) }, { id: "date", label: "Date", optional: true, hint: "1533-08-30, 1533, 0304~ (about), 03XX (4th century), [..0787] (before)" },
     { id: "calendar", label: "Calendar of the date", optional: true, node: select(["julian", "gregorian"], "", "Unknown") }, { id: "place", label: "Place", optional: true, list: "places", hint: "A town; new ones are added" },
@@ -456,10 +466,13 @@ async function saint(id) {
   current = s;
   const of = kind => s.facts.filter(f => f.record === kind), d = s.decided;
   const evidence = f => h("p.soft.small", {}, f.evidence.map((e, i) => [i ? " · " : "", e.supports === false ? "against: " : "", out(e.locator, e.source), ` ${e.retrieved}`]));
-  const actions = f => h("div.row", {}, f.status !== "accepted" && chip(f.status), f.status === "accepted" && chip("accepted", "checked"),
+  const about = f => [f.note && h("p.small", {}, "Note: ", linked(f.note)), f.arrived.map(a => h("p.small", {}, "Moved here from ", linked(a.saint)))];
+  const whose = f => f.arrived.length ? f.arrived.map(a => h("button.quiet", { onclick: () => undo(a.key, a.undo) }, "Move back"))
+    : f.saint && f.status !== "rejected" && !f.evidence.some(e => e.locator.startsWith("feast:")) && h("button.quiet", { onclick: () => moveFact(f, s) }, "Someone else’s…");
+  const actions = f => h("div.row", {}, f.status !== "accepted" && chip(f.status), f.status === "accepted" && chip("accepted", "checked"), whose(f),
     f.by_hand ? h("button.quiet", { onclick: () => undo(f.decided) }, "Remove") : f.decided ? h("button.quiet", { onclick: () => undo(f.decided, f.undo) }, "Undo")
       : [h("button.quiet", { onclick: () => rule(f, "disputed") }, "Dispute"), h("button.quiet", { onclick: () => rule(f, "rejected") }, "Reject")]);
-  const fact = (f, says) => h(`div.fact.${f.status}`, {}, h("div", {}, h("div.says", {}, says), f.note && h("p.small", {}, "Note: " + f.note), evidence(f)), actions(f));
+  const fact = (f, says) => h(`div.fact.${f.status}`, {}, h("div", {}, h("div.says", {}, says), about(f), evidence(f)), actions(f));
   const section = (title, record, rows, empty) => h("section.card", {}, h("div.row", {}, h("h2", {}, title), record && h("button.quiet.push", { onclick: () => addFact(s.id, record) }, "+ Add")), rows.length ? h("div", {}, rows) : h("p.soft.small", {}, empty));
   const place = f => D.places.find(p => p.id === f.place)?.name;
   const lack = { birth: ["life_event", { kind: "birth" }], repose: ["life_event", { kind: "repose" }], place: ["life_event", {}], church: ["veneration", {}], type: ["classification", {}], names: ["name", {}], text: ["text", {}] };
@@ -476,7 +489,7 @@ async function saint(id) {
       return lack[m] ? h("button.quiet", { style: "border-color:var(--edge)", onclick: () => addFact(s.id, ...lack[m]) }, "+ " + t) : h("span.small.soft", {}, t); })),
     h("div.cols", {},
       h("div.stack", {},
-        section("Life", "text", of("text").map(f => h(`div.fact.${f.status}`, {}, h("div.tight", {}, h("p.life", {}, f.body), h("p.soft.small", {}, `${f.license} · ${f.attribution}`), f.note && h("p.small", {}, "Note: " + f.note), evidence(f)), actions(f))), "No text about them yet."),
+        section("Life", "text", of("text").map(f => h(`div.fact.${f.status}`, { style: "display:block" }, h("div.tight", {}, h("p.life", {}, f.body), h("p.soft.small", {}, `${f.license} · ${f.attribution}`), about(f), evidence(f)), actions(f))), "No text about them yet."),
         section("Feasts", null, of("commemoration_saint").map(f => h("div.tight", {}, fact(f, h("a", { href: "#/entry/" + f.commemoration }, f.entry_title)),
           h("div", { style: "padding-left:20px" }, s.facts.filter(o => o.record === "observance" && o.commemoration === f.commemoration).map(o => fact(o, `${day(o.day)} · ${cap(o.church)} · ${cap(o.occasion)}`))))), "No church calendar has them."),
         s.qid && h("div.row", {}, h("button", { onclick: () => ask("Correct feast days", [{ id: "days", label: "Right days, MM-DD, separated by commas", value: (d.feast?.days ?? []).join(", "), optional: true },
@@ -555,7 +568,7 @@ async function past(args) {
   const find = h("input", { type: "search", placeholder: "Search", "aria-label": "Search", value: args.q ?? "", oninput: draw }), who = select(["by hand", "automatic"], "", "Everybody");
   who.addEventListener("input", draw);
   const label = x => { const id = x.key.match(/s\d{6}/)?.[0]; return id && S[id] ? `${S[id].name}: ` : ""; };
-  const what = x => x.decision.undo ? "withdrawn" : x.decision.record ? "added" : x.decision.facts ? `${Object.keys(x.decision.facts).length} facts signed off`
+  const what = x => x.decision.undo ? "withdrawn" : x.decision.moved_to ? `moved to ${nameOf("saint", x.decision.moved_to)}` : x.decision.same_as ? `same as ${x.decision.same_as}` : x.decision.record ? "added" : x.decision.facts ? `${Object.keys(x.decision.facts).length} facts signed off`
     : Object.entries(x.decision).filter(([k]) => k !== "auto").map(([k, v]) => `${k}: ${Array.isArray(v) ? v.join(", ") || "none" : v}`).join(" · ");
   function draw() {
     const w = fold(find.value).split(/\s+/).filter(Boolean);

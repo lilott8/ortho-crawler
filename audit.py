@@ -18,7 +18,7 @@ from typing import Dict, Iterable, List, Optional, Tuple
 import curation
 import dataset_release
 import saint_ids
-from dataset import FACTS, combinable, digest, fact_key
+from dataset import FACTS, combinable, digest, fact_key, moved
 from dataset_build import Built, _follow_merges, build, passed
 
 log = logging.getLogger("ortho_scraper.audit")
@@ -79,6 +79,14 @@ class Model:
         self.released = released
         self.written = _follow_merges(decisions, known)
         self.passed = passed(decisions, known)
+        self.arrived = defaultdict(list)    # fact id -> the ids it had under other saints
+        for now, key in self.written.items():
+            to = decisions[key].get("moved_to")
+            if to and key not in built.report["unused"]:
+                old = now[len("fact:"):]
+                new = moved(old, saint_ids.final(known, to))
+                if new != old:
+                    self.arrived[new].append(old)
         self.signed = {saint_ids.final(known, k[len("checked:"):])
                        for k in decisions if k.startswith("checked:s")}
         self.by = defaultdict(list)
@@ -274,6 +282,12 @@ class Model:
 
     # --- one saint ---
 
+    def without_move(self, key: Optional[str]) -> dict:
+        """What to write to take back that a fact is another one, or somebody else's."""
+        d = self.decisions.get(key, {})
+        rest = {k: v for k, v in d.items() if k not in ("same_as", "moved_to")}
+        return rest if rest and rest != d else {"undo": True}
+
     def saint(self, sid: str) -> Optional[dict]:
         sid = saint_ids.final(self.known, sid)
         if sid not in self.people:
@@ -283,9 +297,11 @@ class Model:
             key = fact_key(f)
             written = self.written.get(f"fact:{key}")
             ruling = self.decisions.get(written, {})
-            return {**f, "id": key, "undo": {"record": ruling["record"]}
-                    if "record" in ruling and "same_as" in ruling else {"undo": True}, "says": _says(f, self.place), "decided": written,
-                    "by_hand": "record" in ruling and "same_as" not in ruling,
+            return {**f, "id": key, "undo": self.without_move(written), "arrived": [
+                        {"saint": re.search(r"(?<=:)s\d{6}", old)[0], "key": self.written[f"fact:{old}"],
+                         "undo": self.without_move(self.written[f"fact:{old}"])} for old in self.arrived.get(key, ())],
+                    "says": _says(f, self.place), "decided": written,
+                    "by_hand": "record" in ruling and not {"same_as", "moved_to"} & ruling.keys(),
                     "entry_title": self.title.get(f.get("commemoration"))}
         lines = {line["id"]: line["keys"] for line in self.known
                  if saint_ids.final(self.known, line["id"]) == sid}
@@ -420,6 +436,27 @@ class Site:
                 old = m.decisions.get(key, {})
                 entries[key] = {**({"record": old["record"]} if "record" in old else {}), "same_as": keep}
             self.save(entries)
+
+    def move(self, id_: str, to: str) -> None:
+        """Say that a fact is about the saint ``to``. Only that fact moves."""
+        with self.lock:
+            m = self.current()
+            facts = {fact_key(f): f for kind in FACTS for f in m.by[kind]}
+            f, own = facts.get(id_), facts.get(moved(id_, to))
+            if f is None or f["status"] == "rejected":
+                raise ValueError("this fact is gone or rejected; reload and look again")
+            if to not in m.people or to in (f.get("saint"), f.get("other_saint")):
+                raise ValueError("pick another saint")
+            if id_ in m.arrived:
+                raise ValueError("this fact was moved here; move it back first")
+            if any(e["locator"].startswith("feast:") for e in f["evidence"]):
+                raise ValueError("this feast day is a correction; change it with Correct feast days")
+            if own and own["status"] == "rejected":
+                raise ValueError("that saint has this fact already, rejected; restore it there first")
+            if own and digest(own) != digest(f):
+                raise ValueError("that saint has such a fact already, and it says something else; settle that one first")
+            key = m.written.get(f"fact:{id_}", f"fact:{id_}")
+            self.save({key: {**m.decisions.get(key, {}), "moved_to": to}})
 
     def _row_of(self, sid: str) -> dict:
         """The database's saint behind an id."""

@@ -81,6 +81,8 @@ def disappeared(released: Dict[str, str], flat: Dict[str, dict], known: List[dic
 
     def explained(id_: str) -> bool:
         return (saint_ids.final(known, id_) in flat or f"scope:{id_}" in decisions
+                or any(k.startswith("fact:commemoration_saint:") and k.endswith(f":{id_}")
+                       and "moved_to" in d for k, d in decisions.items())
                 or any(f"entry:{key}" in decisions
                        or decisions.get(curation.saint_key(key), {}).get("status") == curation.REJECTED
                        for key in now.get(id_, {"keys": ()})["keys"]))
