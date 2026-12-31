@@ -69,9 +69,9 @@ Set `database.backend` to `"postgres"` or `"sqlite"`.
 ## Usage
 
 Each thing the scraper can do is its own subcommand — `wiki`, `icons`,
-`saints`, `enrich`, `calendar`, `dedupe`, `notify`, `stats`, `review`, `all`, `curate`, `export`, `dataset`. All of them
+`saints`, `enrich`, `life`, `calendar`, `oca`, `dedupe`, `notify`, `stats`, `review`, `all`, `curate`, `export`, `dataset`. All of them
 share `-c/--config` and `-v/--verbose`; the ingest subcommands (`wiki`,
-`icons`, `saints`, `enrich`, `calendar`, `dedupe`, `notify`, `all`) also share `--loop` for a
+`icons`, `saints`, `enrich`, `life`, `calendar`, `oca`, `dedupe`, `notify`, `all`) also share `--loop` for a
 continuously-running process, and `icons`/`all` additionally take
 `--force-recrawl`.
 
@@ -97,11 +97,17 @@ continuously-running process, and `icons`/`all` additionally take
 # saints/pages already in the DB — handy after a fresh `wiki` crawl):
 ./.venv/bin/python main.py enrich --config scraper.conf
 
+# When and where saints were born and died, from Wikidata (for the data set):
+./.venv/bin/python main.py life --config scraper.conf
+
+# The Orthodox Church in America's calendar. About two hours the first time:
+./.venv/bin/python main.py oca --config scraper.conf
+
 # Orthodox feast days from the orthocal.info calendar (the fixed Menaion) —
 # also the source of ~1600 commemorations the Wikipedia roster doesn't have:
 ./.venv/bin/python main.py calendar --config scraper.conf
 
-# Join different names of one saint. Also runs after `saints` and `calendar`.
+# Join different names of one saint. Also runs after `saints`, `calendar` and `oca`.
 # --dry-run only lists what it would join:
 ./.venv/bin/python main.py dedupe --config scraper.conf --dry-run
 
@@ -114,7 +120,7 @@ continuously-running process, and `icons`/`all` additionally take
 # Read-only worklist: lines for `decisions.jsonl` for the needs-review pile:
 ./.venv/bin/python main.py review --config scraper.conf
 
-# Everything in one supervised process (wiki, saints, calendar, dedupe, icons,
+# Everything in one supervised process (wiki, saints, life, calendar, dedupe, icons,
 # then notify — 'enrich' is skipped, 'saints' already covers it):
 ./.venv/bin/python main.py all --config scraper.conf --loop 6h
 ```
@@ -193,7 +199,7 @@ All configuration lives in a HOCON `.conf` file. See
 | `scraper.media.*` | Per-category media downloading — see [Media](#media-downloads). |
 | `scraper.attribution.*` | Licensing/credit metadata — see [Licensing & attribution](#licensing--attribution). |
 | `scraper.rate_limit.*` | Sustained req/s, burst allowance, and max concurrent requests. |
-| `scraper.http.*` | Per-request timeout, retry count, and backoff base. Also used by `saints`, `enrich` and `calendar`. |
+| `scraper.http.*` | Per-request timeout, retry count, and backoff base. Also used by `saints`, `enrich`, `life`, `calendar` and `oca`. |
 | `database.backend` | `"postgres"` or `"sqlite"`. |
 | `database.path` | **DB storage path** — SQLite database file (SQLite backend). |
 | `database.host`/`port`/`name`/`user`/`password`/`pool_*` | PostgreSQL connection and pool sizing. |
@@ -514,6 +520,28 @@ value rather than losing it silently), `traditions` (`slavic` and/or `greek`;
 neither is a superset of the other), `weight` (150 — above Wikipedia, so the
 liturgical date sorts first), and `rate_limit`.
 
+### A church's own calendar (`oca`)
+
+orthocal.info says which tradition keeps a saint; [oca.org](https://www.oca.org/saints/lives)
+says which church: the Orthodox Church in America. `oca` reads its page for every day of two
+years and keeps the entries that are on the same date in both. Only names and dates are
+taken; its texts and pictures are "all rights reserved".
+
+It asks once every 10 seconds, as the site's robots.txt wants, so the first run takes about
+two hours. Every day read is saved in `oca.folder`: a stopped run carries on, and a later one
+asks nothing until you delete the folder.
+
+An entry joins its saint as orthocal's do, through `dedupe`. One that may be a saint we
+already have, but isn't surely, gets no saint in the data set until you decide the pair on
+the approval page.
+
+### Birth and repose (`life`)
+
+`life` asks Wikidata (CC0) when and where each saint with a Wikidata id was born and died, 50
+at a time. Only the data set uses it. Dates are in [EDTF](https://www.loc.gov/standards/datetime/):
+`0304~` is about 304, `03XX` the 4th century. When Wikidata gives two dates or places that
+can't both be right, both are `disputed`: accept one on the saint's page.
+
 ### One entry per saint (`dedupe`)
 
 Sources name the same person differently: "Saint Jason", "Jason of the Seventy", "Jason
@@ -592,13 +620,13 @@ stops the run and is named. Lines starting with `#` are ignored.
 
 Run **`review`** to get the worklist: it prints lines to fill in for the needs-review
 pile, unmatched OrthodoxWiki pages, pairs that may be one saint, saints whose
-orthocal and Wikidata feast days disagree completely, and dates that may be Julian
+calendar and Wikidata feast days disagree completely, and dates that may be Julian
 observance (13 days late) — capped to keep you focused on the few that matter.
 
 ### The data set (`dataset`)
 
 A curated data set of the saints of the Eastern Orthodox Church, apart from the app's
-catalog. Run `calendar` first, then:
+catalog. Run `calendar`, `oca` and `life` first, then:
 
 ```sh
 ./.venv/bin/python main.py dataset --config lilott8.conf --version 0.1.0
@@ -632,15 +660,17 @@ be asked first. Don't write it into `published/` either: pushing that folder mak
 `stats` prints a read-only coverage report straight from the ledger:
 saints total, saints with a servable bio, saints with a feast day, needs-review
 count, icons total/approved/linked/orphan, claims in the ledger, plus how many
-saints carry an orthocal feast day and how many feast divergences are pending —
+saints are in a church's calendar and how many feast divergences are pending —
 the quick answer to "what do we actually have, and where are the gaps."
 
 ## Files
 
 | File | Purpose |
 | --- | --- |
-| [`main.py`](main.py) | CLI entry point: one subcommand per operation (`wiki`, `icons`, `saints`, `enrich`, `calendar`, `dedupe`, `notify`, `stats`, `review`, `all`, `curate`, `export`, `dataset`). |
+| [`main.py`](main.py) | CLI entry point: one subcommand per operation (`wiki`, `icons`, `saints`, `enrich`, `life`, `calendar`, `oca`, `dedupe`, `notify`, `stats`, `review`, `all`, `curate`, `export`, `dataset`). |
 | [`orthocal.py`](orthocal.py) | orthocal.info calendar source: month fetch, rubric denylist, commemoration-string cleaning. |
+| [`oca.py`](oca.py) | The Orthodox Church in America's calendar, from oca.org. |
+| [`saint_life.py`](saint_life.py) | Birth and repose from Wikidata. |
 | [`dedupe.py`](dedupe.py) | Finds different names of one saint. |
 | [`curate.py`](curate.py), [`curate.html`](curate.html) | The local site's server, and its approval page. |
 | [`audit.py`](audit.py), [`audit.html`](audit.html) | The site's front: numbers, to-do lists, and pages to check and correct the data set. |
