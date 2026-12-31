@@ -627,8 +627,11 @@ def _load_oca(conf) -> OcaConfig:
                      weight=int(node.get("weight", d.weight)))
 
 
-def load_config(path: str) -> Config:
+def load_config(path: str, overrides: Optional[dict] = None) -> Config:
+    """``overrides``: dotted key -> value, used instead of what the file says."""
     conf = ConfigFactory.parse_file(path)
+    for key, value in (overrides or {}).items():
+        conf.put(key, value)
     _refuse_corrections(conf)
 
     rl = conf.get_config("scraper.rate_limit", {})

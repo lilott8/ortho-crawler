@@ -70,6 +70,9 @@
   .gallery img { width: 100%; height: 170px; object-fit: contain; background: var(--h0); border-radius: 6px; } .big { max-width: 100%; max-height: 65vh; display: block; margin: auto; }
   dialog { border: 1px solid var(--edge); border-radius: 12px; background: var(--card); color: var(--ink); width: min(560px, 94vw); padding: 20px; } dialog::backdrop { background: rgb(0 0 0 / .45); }
   dialog label { display: grid; gap: 4px; font-size: 13px; color: var(--soft); } dialog label > * { font-size: 15px; color: var(--ink); width: 100%; }
+  dialog.wide { width: min(1100px, 94vw); } pre.log { margin: 0; height: 60vh; overflow: auto; font: 12px/1.5 ui-monospace, monospace; white-space: pre-wrap; overflow-wrap: anywhere; background: var(--page); padding: 10px; border-radius: 6px; }
+  dialog label.tick { display: flex; align-items: center; gap: 8px; font-size: 15px; color: var(--ink); } .tick input { width: 17px; height: 17px; }
+  fieldset { border: 1px solid var(--line); border-radius: 8px; display: grid; gap: 10px; min-width: 0; padding: 10px 12px; margin: 0; } legend { font-size: 13px; font-weight: 600; }
   #tip { position: fixed; z-index: 9; pointer-events: none; background: var(--ink); color: var(--page); font-size: 12px; padding: 5px 9px; border-radius: 6px; max-width: 280px; }
   #toast { position: fixed; right: 20px; bottom: 74px; z-index: 9; max-width: 460px; background: var(--card); border: 1px solid var(--edge); border-left: 4px solid var(--c); border-radius: 8px; padding: 10px 14px; white-space: pre-wrap; overflow-wrap: anywhere; }
   [hidden] { display: none !important; }
@@ -226,7 +229,7 @@ function overview() {
       card("What is commemorated", "Entries by occasion; unspecified ones only name somebody.", bars(o.occasions.map(([k, v]) => [cap(k), v, url("entries", { occasion: k })]))),
       card("Icons", "Not in the data set yet; approved ones go to the app.", bars(Object.entries(o.icons).map(([k, v]) => [cap(LABEL[k] ?? k), v, url("icons", { state: k })])),
         h("h3", {}, "Licenses"), bars(o.licenses.map(([k, v]) => [k, v, url("icons", { license: k })]))),
-      card("When each source was last read", "From the database as it was when this site started; restart it after an import.",
+      card("When each source was last read", "From the database as it was when this site started or a runner ended; restart it after an import from a terminal.",
         h("table", {}, h("tbody", {}, Object.entries(o.read).sort((a, b) => a[1] < b[1] ? -1 : 1).map(([s, d]) => h("tr", {}, h("td", {}, s), h("td.n", {}, d))))))));
 }
 function release() {
@@ -582,8 +585,121 @@ async function past(args) {
   return h("div.stack", {}, h("h1", {}, "History"), h("p.soft", {}, `Every line of decisions.jsonl, newest first. Dates are those of the commits.${open ? ` ${n(open)} ${open === 1 ? "isn't" : "aren't"} committed yet.` : ""}`), h("div.row", {}, find, who, count), box);
 }
 
+// ---- runners ----
+let R, runnersTimer, lastRun;
+const span = s => { s = Math.max(0, Math.round(s)); const hh = Math.floor(s / 3600), m = Math.floor(s % 3600 / 60); return hh ? `${hh}h ${m}m` : m ? `${m}m ${s % 60}s` : `${s}s`; };
+const ago = s => s < 60 ? "just now" : s < 3600 ? `${Math.floor(s / 60)}m ago` : s < 86400 ? `${Math.floor(s / 3600)}h ago` : `${Math.floor(s / 86400)}d ago`;
+const when = t => new Date(t * 1000).toLocaleString([], { dateStyle: "medium", timeStyle: "short" });
+const RUN = { running: "var(--s1)", stopping: "var(--warning)", queued: "var(--warning)", waiting: "var(--s3)", finished: "var(--good)", failed: "var(--critical)", stopped: "var(--edge)", idle: "var(--edge)" };
+const runChip = (state, text) => h("span.chip", { c: RUN[state] }, text ?? cap(state));
+const titleOf = id => R.runners.find(r => r.id === id)?.title ?? id;
+const shownValue = v => Array.isArray(v) ? v.join(", ") : v === true ? "yes" : v === false ? "no" : String(v);
+const fieldName = f => (f.group && !f.label.includes(f.group) ? f.group + ": " : "") + f.label;
+function settingsText(run) {
+  const known = R.runners.flatMap(r => r.fields);
+  return Object.entries(run.settings ?? {}).map(([k, v]) => { const f = known.find(f => f.key === k); return `${f ? fieldName(f) : k}: ${shownValue(v)}`; }).join(" · ");
+}
+async function runnersCall(path, body, said) {
+  try { await call(path, body); if (said) toast(said); await readRunners(); return true; }
+  catch (e) { toast(e.message, true); return false; }
+}
+// Looks again while the page is open or something is going on, so that the other pages get new data too.
+async function readRunners() {
+  clearTimeout(runnersTimer);
+  const open = () => $("runners");
+  try {
+    R = await call("/runs");
+    const newest = R.runs.find(r => r.ended && !R.runners.some(c => c.last?.id === r.id && ["running", "stopping"].includes(c.state)))?.id;
+    if (lastRun !== undefined && newest !== lastRun) { const again = load(); again.catch(() => {}); ready = again; }
+    lastRun = newest;
+    if (open()) { $("runnersError").textContent = ""; drawRunners(); }
+  } catch (e) { if (open()) $("runnersError").textContent = "Can't reach the site: " + e.message; }
+  clearTimeout(runnersTimer);
+  if (open() || R?.runners.some(r => r.state !== "idle")) runnersTimer = setTimeout(readRunners, open() ? 1500 : 5000);
+}
+function runnersPage() {
+  setTimeout(readRunners);                    // once this is on the page
+  return h("div.stack", { id: "runners" }, h("h1", {}, "Runners"),
+    h("p.soft", {}, "One run at a time; the others queue. Runs stop when this site is closed. Changed settings are kept here and don't touch the config file."),
+    h("p", { id: "runnersError", role: "alert" }), h("div.grid", { id: "cards" }, h("p.soft", {}, "Reading…")),
+    h("section.card", {}, h("h2", {}, "Recent runs"), h("div.scroll", {}, h("table", {}, h("thead", {}, h("tr", {}, ["Runner", "Started", "Took", "Result", "Warnings", "Settings changed", ""].map(t => h("th", {}, t)))), h("tbody", { id: "past" })))));
+}
+// Only what changed is drawn anew: replacing a button takes the keyboard focus from it.
+function put(node, key, draw) { if (node.dataset.key !== key) { node.dataset.key = key; node.replaceChildren(...[draw()].flat(3).filter(c => c != null && c !== false)); } }
+function drawRunners() {
+  if (!$("card-all")) $("cards").replaceChildren(...R.runners.map(r => h("section.card", { id: "card-" + r.id, "aria-label": r.title }, h("div.tight"), h("div.tight"), h("div.row"))));
+  for (const r of R.runners) {
+    const [head, status, buttons] = $("card-" + r.id).children, run = r.last, changed = r.fields.filter(f => f.changed);
+    put(head, JSON.stringify([r.target, r.problem, changed]), () => [h("h2", {}, r.title), h("p.soft.small", {}, r.about), h("p.small", { style: "overflow-wrap:anywhere" }, r.target),
+      r.problem && h("p.small", { role: "alert" }, "Its settings don't fit the config file any more: " + r.problem),
+      changed.length > 0 && h("p.small", {}, h("b", {}, "Changed: "), changed.map(f => `${fieldName(f)}: ${shownValue(f.value)}`).join(" · "))]);
+    const going = ["running", "stopping"].includes(r.state), now = going && run && !run.ended;
+    const share = now && run.total ? Math.min(100, 100 * run.done / run.total) : null;
+    put(status, JSON.stringify([r.state, r.due && Math.round((r.due - R.now) / 5), run, going ? Math.floor(R.now) : run?.ended && ago(R.now - run.ended)]), () => [
+      h("div.row", {}, r.state === "idle" ? (run ? runChip(run.status) : runChip("idle", "Never run here")) : runChip(r.state),
+        h("span.soft.small", {}, r.state === "waiting" ? `again in ${span(r.due - R.now)}; last one ${run?.status}` : now ? `for ${span(R.now - run.started)}` : going ? "finishing"
+          : r.state === "queued" ? "starts when it is its turn" : run ? `${ago(R.now - run.ended)}, took ${span(run.ended - run.started)}` : ""),
+        run && r.state !== "queued" && run.warnings > 0 && h("span.small", {}, `⚠ ${n(run.warnings)} ${run.warnings === 1 ? "warning" : "warnings"}`)),
+      share != null && h("div.bar", { style: "grid-template-columns:1fr auto", role: "progressbar", "aria-valuenow": Math.round(share), "aria-valuemin": 0, "aria-valuemax": 100, "aria-label": r.title },
+        h("i", {}, h("u", { style: `width:${share}%` })), h("b", {}, `${n(run.done)} of ${n(run.total)}${run.eta ? ", " + run.eta + " left" : ""}`)),
+      now && !run.total && run.done != null && h("p.small", {}, `${n(run.done)} so far`),
+      going && run && h("p.soft.small", { style: "overflow-wrap:anywhere" }, run.line), !going && run?.note && h("p.small", {}, run.note)]);
+    const busyNow = going || r.state === "queued";
+    put(buttons, JSON.stringify([r.state, run?.id, r.fields.length]), () => [
+      !busyNow && h("button.main", { onclick: () => runnersCall("/runs/start", { runner: r.id }), "aria-label": `Start ${r.title}` }, r.state === "waiting" ? "Start now" : "Start"),
+      r.state !== "idle" && h("button", { disabled: r.state === "stopping", onclick: () => runnersCall("/runs/stop", { runner: r.id }), "aria-label": `Stop ${r.title}` },
+        going ? "Stop" : r.state === "queued" ? "Take out of the queue" : "Stop repeating"),
+      r.fields.length > 0 && h("button", { onclick: () => runnerSettings(r.id), "aria-label": `Settings of ${r.title}` }, "Settings"),
+      run && h("button", { onclick: () => runLog(run.id), "aria-label": `Log of ${r.title}` }, "Log")]);
+  }
+  put($("past"), JSON.stringify(R.runs.map(r => [r.id, r.status, r.ended, r.ended && r.warnings])), () => R.runs.length ? R.runs.map(run => h("tr", {}, h("td", {}, titleOf(run.runner)), h("td", {}, when(run.started)),
+    h("td", {}, run.ended ? span(run.ended - run.started) : "–"), h("td", {}, runChip(run.status)), h("td.n", {}, run.ended ? n(run.warnings) : ""), h("td.small", {}, settingsText(run)),
+    h("td", {}, h("button.quiet", { onclick: () => runLog(run.id), "aria-label": `Log of ${titleOf(run.runner)}, ${when(run.started)}` }, "Log")))) : h("tr", {}, h("td.soft", { colspan: 7 }, "Nothing was run from here yet.")));
+}
+function runnerSettings(id) {
+  const r = R.runners.find(r => r.id === id), d = $("dialog"), read = {};
+  const input = f => {
+    const v = f.value;
+    if (f.kind === "bool") { const i = h("input", { type: "checkbox", checked: v }); read[f.key] = () => i.checked; return h("label.tick", {}, i, f.label); }
+    if (f.kind === "choices") { const all = f.choices.map(c => h("input", { type: "checkbox", value: c, checked: v.includes(c) })); read[f.key] = () => all.filter(i => i.checked).map(i => i.value);
+      return h("fieldset", {}, h("legend", {}, f.label), all.map(i => h("label.tick", {}, i, cap(i.value)))); }
+    let i;
+    if (f.kind === "list") { i = h("textarea", { rows: Math.min(8, v.length + 1), style: "min-height:0" }); i.value = v.join("\n"); read[f.key] = () => i.value.split("\n").map(x => x.trim()).filter(Boolean); }
+    else if (f.kind === "int" || f.kind === "number") { i = h("input", { type: "number", min: f.low, max: f.high, step: f.kind === "int" ? 1 : "any", required: true, value: v }); read[f.key] = () => i.valueAsNumber; }
+    else { i = h("input", { value: v, placeholder: f.kind === "duration" ? "6 hours" : null }); read[f.key] = () => i.value.trim(); }
+    return h("label", {}, f.label + (f.kind === "list" ? ", one per line" : ""), i);
+  };
+  const problem = h("p", { role: "alert" }), groups = [...new Set(r.fields.map(f => f.group))];
+  const store = async settings => { try { await call("/runs/settings", { runner: id, settings }); return true; } catch (e) { problem.textContent = e.message; problem.scrollIntoView({ block: "nearest" }); return false; } };
+  const form = h("form.stack", { onsubmit: async e => {
+    e.preventDefault(); const go = e.submitter?.value === "start";
+    if (await store(Object.fromEntries(Object.entries(read).map(([k, f]) => [k, f()])))) { d.close(); go ? runnersCall("/runs/start", { runner: id }) : (toast("Saved for the next run"), readRunners()); }
+  } }, h("h2", {}, r.title + ": settings"), h("p.soft.small", {}, "Kept here for the next runs. The config file stays as it is."),
+    groups.map(g => { const own = r.fields.filter(f => f.group === g).map(input); return g ? h("fieldset", {}, h("legend", {}, g), own) : own; }), problem,
+    h("div.row", {}, ["idle", "waiting"].includes(r.state) && h("button.main", { value: "start" }, "Save and start"), h("button", { value: "save" }, "Save"), h("button", { type: "button", onclick: () => d.close() }, "Cancel"),
+      h("button.quiet.push", { type: "button", onclick: async () => { if (await store({})) { d.close(); toast("Back to the config file's settings"); readRunners(); } } }, "Reset to the config file")));
+  d.replaceChildren(form); d.showModal();
+}
+async function runLog(id) {
+  const d = $("dialog"), pre = h("pre.log", { tabindex: 0, "aria-label": "Log" }), head = h("h2"), box = h("div.stack", {}, head, pre, h("div.row", {}, h("button", { onclick: () => d.close() }, "Close")));
+  d.classList.add("wide"); d.addEventListener("close", () => d.classList.remove("wide"), { once: true });
+  d.replaceChildren(box); d.showModal();
+  let going = true;
+  while (d.open && box.isConnected) {
+    const run = R.runs.find(r => r.id === id);
+    head.textContent = `${titleOf(run?.runner)}: ${run ? cap(run.status) : ""}`;
+    try {
+      const { log } = await call("/runs/log/" + id), end = pre.scrollHeight - pre.scrollTop - pre.clientHeight < 40;
+      if (pre.textContent !== log) { pre.textContent = log; if (end) pre.scrollTop = pre.scrollHeight; }
+    } catch (e) { pre.textContent ||= "There is no log: " + e.message; }
+    if (!going) break;                        // read once more after its end
+    going = !run?.ended;
+    await new Promise(done => setTimeout(done, 1500));
+  }
+}
+
 // ---- pages ----
-const NAV = [["", "Overview"], ["todo", "To do"], ["saints", "Saints"], ["entries", "Calendar"], ["facts", "Facts"], ["icons", "Icons"], ["release", "Release"], ["history", "History"]];
+const NAV = [["", "Overview"], ["todo", "To do"], ["saints", "Saints"], ["entries", "Calendar"], ["facts", "Facts"], ["icons", "Icons"], ["release", "Release"], ["history", "History"], ["runners", "Runners"]];
 const PARENT = { saint: "saints", entry: "entries", icon: "icons" };
 let shown = 0;
 async function show() {
@@ -594,8 +710,9 @@ async function show() {
   tip(null);
   let view;
   try {
+    if (page !== "runners") await ready;      // the runners also work while there is no data set
     if (page === "facts" && !facts) facts = await call("/facts");
-    view = page === "todo" ? todo(id) : page === "release" ? release() : page === "history" ? await past(args) : page === "saint" ? await saint(id)
+    view = page === "runners" ? runnersPage() : page === "todo" ? todo(id) : page === "release" ? release() : page === "history" ? await past(args) : page === "saint" ? await saint(id)
       : page === "entry" ? entry(id) : page === "icon" ? icon(id) : LISTS[page] ? browse(page, args) : overview();
   } catch (e) { view = h("p", {}, "This page failed: " + e.message); console.error(e); }
   if (turn !== shown) return;                 // somebody clicked on meanwhile
@@ -607,6 +724,8 @@ addEventListener("keydown", e => {
   if (e.target.matches("input, select, textarea") || $("dialog").open || e.metaKey || e.ctrlKey || e.altKey || e.repeat) return;
   const k = e.key.toLowerCase(); k === "a" ? $("accept")?.click() : k === "j" ? step(1) : k === "k" && step(-1);
 });
-Promise.all([load(), call("/lists").then(x => { L = x; })]).then(show).catch(e => $("main").replaceChildren(h("p", {}, "Can't read the data set: " + e.message)));
+let ready = Promise.all([load(), call("/lists").then(x => { L = x; })]);
+ready.catch(() => {});                        // show() tells
+show();
 </script>
 </html>

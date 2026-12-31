@@ -70,7 +70,7 @@ Set `database.backend` to `"postgres"` or `"sqlite"`.
 
 Each thing the scraper can do is its own subcommand — `wiki`, `icons`,
 `saints`, `enrich`, `life`, `calendar`, `oca`, `dedupe`, `notify`, `stats`, `review`, `all`, `curate`, `export`, `dataset`. All of them
-share `-c/--config` and `-v/--verbose`; the ingest subcommands (`wiki`,
+share `-c/--config`, `--set` and `-v/--verbose`; the ingest subcommands (`wiki`,
 `icons`, `saints`, `enrich`, `life`, `calendar`, `oca`, `dedupe`, `notify`, `all`) also share `--loop` for a
 continuously-running process, and `icons`/`all` additionally take
 `--force-recrawl`.
@@ -582,7 +582,27 @@ list behind it. Everything can be searched, filtered and sorted.
   database, at once. A save that
   would break a release is refused. "History" shows every line, and which aren't committed.
   Commit `dataset/saint_ids.jsonl` with them.
-- The database is read when `curate` starts: restart it after an import.
+- The database is read when `curate` starts and after each run started on its Runners page:
+  restart it after an import from a terminal.
+
+### Run everything from the site (Runners)
+
+The "Runners" page of `curate` has a card for each job: what it reads, how it is going, its
+last result and its log, with Start, Stop and Settings.
+
+- **One run at a time.** Others queue, because each process has its own speed limit. Runs
+  started from a terminal or cron aren't seen here, so don't run both at once.
+- **Settings** are remembered for the next runs and never written to the config file; "Reset"
+  goes back to it. "Run all" uses the settings saved for each job.
+- **Start switches a job on** even if the config file has it off. "Run all" skips those.
+- **Repeat** starts a job again that long after it ended, as long as the site is open.
+- **Stop** ends a run as Ctrl-C does, and kills it after 10 seconds. Closing the site stops
+  its run too.
+- Joining saints is refused while a run is writing saints.
+- Logs of the last 50 runs are in `build/runs` (`--runs` to change it).
+
+In a terminal, `--set KEY=JSON` does what the settings do, for one run:
+`main.py wiki --set 'scraper.categories=["Feasts"]'`.
 
 ### Corrections & review (`review`)
 
@@ -674,6 +694,7 @@ the quick answer to "what do we actually have, and where are the gaps."
 | [`saint_life.py`](saint_life.py) | Birth and repose from Wikidata. |
 | [`dedupe.py`](dedupe.py) | Finds different names of one saint. |
 | [`curate.py`](curate.py), [`curate.html`](curate.html) | The local site's server, and its approval page. |
+| [`runners.py`](runners.py) | The site's Runners page: queue, settings, progress and logs of the jobs. |
 | [`audit.py`](audit.py), [`audit.html`](audit.html) | The site's front: numbers, to-do lists, and pages to check and correct the data set. |
 | [`saint_rule.py`](saint_rule.py) | Decides clear-cut saints automatically. |
 | [`curation.py`](curation.py) | Reads, checks and adds to `decisions.jsonl`; makes the permanent ids. |

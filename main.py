@@ -15,7 +15,10 @@ import argparse
 import asyncio
 import json
 import logging
+import os
+import signal
 import sys
+import threading
 from functools import partial
 
 import curation
@@ -34,6 +37,7 @@ import audit
 from curate import build_pairs, load_items, serve
 from dataset_release import run_dataset
 from export import run_export
+import runners
 import saint_intake
 import saint_life
 from saint_sources import build_name_index, normalize_name
@@ -326,7 +330,7 @@ async def run_dataset_once(config, args) -> None:
 
 
 async def main_ingest_async(args, modes: list) -> int:
-    config = load_config(args.config)
+    config = load_config(args.config, dict(args.set))
     config.icons.force_recrawl = bool(getattr(args, "force_recrawl", False))
     config.saints.curation_path = getattr(args, "curation", None)
     label = "+".join(modes)
@@ -350,20 +354,20 @@ async def main_ingest_async(args, modes: list) -> int:
 
 
 async def main_readonly_async(args, func) -> int:
-    config = load_config(args.config)
+    config = load_config(args.config, dict(args.set))
     config.saints.curation_path = getattr(args, "curation", None)
     await run_readonly(config, func)
     return 0
 
 
 async def main_export_async(args) -> int:
-    config = load_config(args.config)
+    config = load_config(args.config, dict(args.set))
     await run_export_once(config, args)
     return 0
 
 
 async def main_dataset_async(args) -> int:
-    await run_dataset_once(load_config(args.config), args)
+    await run_dataset_once(load_config(args.config, dict(args.set)), args)
     return 0
 
 
@@ -372,7 +376,7 @@ def main_curate(args) -> int:
     site = audit.Site(args.curation, args.ids)
 
     async def load(apply=False, join=(), split=()):
-        config = load_config(args.config)
+        config = load_config(args.config, dict(args.set))
         config.saints.curation_path = args.curation
         _read_decisions(config)
         db = await create_storage(config.database)
@@ -394,8 +398,28 @@ def main_curate(args) -> int:
             await db.close()
     serve(asyncio.run(load())[0], args.curation, args.port,
           lambda: asyncio.run(load(apply=True)), site,
-          lambda join, split: asyncio.run(load(join=join, split=split))[0])
+          lambda join, split: asyncio.run(load(join=join, split=split))[0],
+          runners.Runs(args.config, args.curation, args.runs))
     return 0
+
+
+def _setting(text: str) -> tuple:
+    key, _, value = text.partition("=")
+    try:
+        return key.strip(), json.loads(value)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"{text!r} isn't KEY=JSON")
+
+
+def _stop_with_portal() -> None:
+    """Started by the site's Runners page: stop, as with Ctrl-C, once the site is gone."""
+    # In case the site was started in the background, where Ctrl-C is ignored.
+    signal.signal(signal.SIGINT, signal.default_int_handler)
+
+    def wait():
+        os.read(0, 1)                   # returns when the site's end of the pipe closes
+        os.kill(os.getpid(), signal.SIGINT)
+    threading.Thread(target=wait, daemon=True).start()
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -408,6 +432,10 @@ def _build_parser() -> argparse.ArgumentParser:
                         help="Path to the HOCON config file (default: scraper.conf)")
     common.add_argument("-v", "--verbose", action="store_true",
                         help="Enable debug logging.")
+
+    common.add_argument("--set", action="append", default=[], type=_setting, metavar="KEY=JSON",
+                        help="Use this instead of what the config file says, for example "
+                             "--set 'scraper.categories=[\"Saints\"]'. May be repeated.")
 
     # Shared by every long-running ingest subcommand (not the read-only reports
     # or the one-shot export).
@@ -484,6 +512,8 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Open the local site to audit and correct the data set, approve saints and "
              "icons for the app, and join names that are one saint.")
     curate.add_argument("--port", type=int, default=8765)
+    curate.add_argument("--runs", default="build/runs", metavar="DIR",
+                        help="Settings, history and logs of the Runners page (default: build/runs).")
 
     export = sub.add_parser(
         "export", parents=[common, decisions],
@@ -513,6 +543,8 @@ def _build_parser() -> argparse.ArgumentParser:
 
 def main() -> int:
     args = _build_parser().parse_args()
+    if os.environ.get(runners.PORTAL_ENV):
+        _stop_with_portal()
 
     logging.basicConfig(
         level=logging.DEBUG if args.verbose else logging.INFO,

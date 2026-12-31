@@ -19,6 +19,7 @@ from typing import Callable, List, Optional, Tuple
 import audit
 import curation
 import dedupe
+import runners
 from dataset import LISTS
 from storage import Storage
 
@@ -26,6 +27,7 @@ log = logging.getLogger("ortho_scraper.curate")
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
 PAGES = {"/approve": "curate.html", "/": "audit.html"}
+BUSY = "a runner or another change is still writing saints; try again when it is done"
 MAX_BODY = 1024 * 1024         # a whole life, or the sign-off of a saint with many facts
 
 
@@ -110,11 +112,17 @@ Apply = Callable[[], Tuple[List[dict], str]]
 
 def make_server(items: List[dict], decisions_path: str, port: int,
                 apply: Optional[Apply] = None, site: Optional[audit.Site] = None,
-                merge: Optional[Merge] = None) -> ThreadingHTTPServer:
+                merge: Optional[Merge] = None,
+                runs: Optional[runners.Runs] = None) -> ThreadingHTTPServer:
     decisions = curation.load(decisions_path)
     by_key = {i["key"]: i for i in items}
     lock = site.lock if site else threading.RLock()
-    applying = threading.Lock()
+    applying = threading.Lock()         # held by whoever changes saints, runs included
+
+    def refresh() -> None:
+        nonlocal items, by_key
+        items = merge([], [])
+        by_key = {i["key"]: i for i in items}
 
     class Handler(BaseHTTPRequestHandler):
         def _reply(self, status: int, body: bytes, ctype: str = "application/json") -> None:
@@ -146,6 +154,14 @@ def make_server(items: List[dict], decisions_path: str, port: int,
             if site and (self.path in ("/audit", "/facts", "/history", "/lists")
                          or self.path.startswith("/saint/")):
                 return self._audit()
+            if runs and self.path == "/runs":
+                try:
+                    return self._json(200, runs.view())
+                except (ValueError, OSError) as exc:
+                    return self._json(500, {"error": str(exc)})
+            if runs and self.path.startswith("/runs/log/"):
+                text = runs.log_tail(self.path[len("/runs/log/"):])
+                return self._json(404 if text is None else 200, {"log": text or ""})
             if self.path == "/data":
                 public = [{k: v for k, v in i.items() if k != "path"} for i in items]
                 try:
@@ -205,12 +221,25 @@ def make_server(items: List[dict], decisions_path: str, port: int,
                 return self._json(400, {"error": str(exc)})
             self._json(200, {})
 
+        def _run(self) -> None:
+            try:
+                body = self._body()
+                if self.path == "/runs/settings":
+                    runs.configure(body["runner"], body["settings"])
+                elif self.path == "/runs/start":
+                    runs.start(body["runner"])
+                else:
+                    runs.stop(body["runner"])
+            except (ValueError, KeyError, TypeError, OSError) as exc:
+                return self._json(400, {"error": str(exc)})
+            self._json(200, {})
+
         def _merge(self) -> None:
             """Join saints or separate them again: decided first, then done in the database.
             If that fails, "Apply to the database" still does it."""
             nonlocal items, by_key
             if not applying.acquire(blocking=False):
-                return self._json(409, {"error": "still busy with the last one; try again in a moment"})
+                return self._json(409, {"error": BUSY})
             try:
                 body = self._body()
                 if self.path == "/join":
@@ -230,7 +259,7 @@ def make_server(items: List[dict], decisions_path: str, port: int,
         def _apply(self) -> None:
             nonlocal items, by_key
             if not applying.acquire(blocking=False):
-                return self._reply(409, b'{"error": "already running"}')
+                return self._json(409, {"error": BUSY})
             try:
                 items, message = apply()
                 by_key = {i["key"]: i for i in items}
@@ -246,6 +275,8 @@ def make_server(items: List[dict], decisions_path: str, port: int,
                 return self._apply()
             if self._local() and self.path in ("/save", "/combine", "/move") and site:
                 return self._save()
+            if self._local() and runs and self.path in ("/runs/start", "/runs/stop", "/runs/settings"):
+                return self._run()
             if self._local() and self.path in ("/join", "/separate") and site and merge:
                 return self._merge()
             if not self._local() or self.path != "/decide":
@@ -289,7 +320,10 @@ def make_server(items: List[dict], decisions_path: str, port: int,
         def log_message(self, fmt, *args):
             log.debug(fmt, *args)
 
-    return ThreadingHTTPServer(("127.0.0.1", port), Handler)
+    server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
+    if runs:
+        runs.begin(applying, refresh)
+    return server
 
 
 async def load_items(db: Storage) -> List[dict]:
@@ -298,8 +332,11 @@ async def load_items(db: Storage) -> List[dict]:
 
 
 def serve(items: List[dict], decisions_path: str, port: int, apply: Apply, site: audit.Site,
-          merge: Merge) -> None:
-    server = make_server(items, decisions_path, port, apply, site, merge)
+          merge: Merge, runs: runners.Runs) -> None:
+    server = make_server(items, decisions_path, port, apply, site, merge, runs)
     log.info("Open http://127.0.0.1:%d — decisions are saved to %s. Ctrl-C stops.",
              port, os.path.abspath(decisions_path))
-    server.serve_forever()
+    try:
+        server.serve_forever()
+    finally:
+        runs.close()
