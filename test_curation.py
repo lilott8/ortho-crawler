@@ -49,6 +49,17 @@ def test_decisions_file():
             assert len(fh.readlines()) == 2, "history stays"
 
 
+def test_undo():
+    with tempfile.TemporaryDirectory() as d:
+        path = os.path.join(d, "d.jsonl")
+        assert curation.append(path, {"feast:Q1": {"undo": True}}) == 0, "nothing to withdraw"
+        curation.append(path, {"feast:Q1": {"days": ["01-01"]}, "feast:Q2": {"days": ["01-02"]}})
+        assert curation.append(path, {"feast:Q1": {"undo": True}}) == 1
+        assert set(curation.load(path)) == {"feast:Q2"}
+        curation.append(path, {"feast:Q1": {"days": ["01-03"]}})
+        assert curation.load(path)["feast:Q1"] == {"days": ["01-03"]}, "can be decided again"
+
+
 def test_file_without_final_newline():
     with tempfile.TemporaryDirectory() as d:
         path = os.path.join(d, "d.jsonl")
@@ -89,7 +100,11 @@ def test_damaged_line_is_named():
                     '{"key": "fact:name:s000001:Amos", "record": ' + NAME.replace("Amos", "Hosea") + "}",
                     '{"key": "fact:name:s000001:Amos", "record": '
                     '{"record": "name", "saint": "s000001", "text": "Amos", "kind": "variant"}}',
-                    '{"key": "fact:saint:s000001", "record": {"record": "saint", "id": "s000001"}}'):
+                    '{"key": "fact:saint:s000001", "record": {"record": "saint", "id": "s000001"}}',
+                    '{"key": "name:Q1", "name": "x"}', '{"key": "name:s000001", "name": " "}',
+                    '{"key": "place:Myra", "name": "Myra"}', '{"key": "nonsense:x", "undo": true}',
+                    '{"key": "checked:s000001", "facts": {}}', '{"key": "checked:icon:x", "facts": {"title": "0123456789ab"}}',
+                    '{"key": "checked:s000001", "facts": {"saint:s000001": "yes"}}'):
             with open(path, "w", encoding="utf-8") as fh:
                 fh.write(good + bad)
             for use in (curation.load, lambda p: curation.append(p, {"feast:Q2": {"days": ["01-01"]}})):

@@ -6,6 +6,7 @@ carry ``status``, ``note`` and ``evidence``. ``test_dataset.jsonl`` has real exa
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -50,6 +51,19 @@ def fact_key(record: dict) -> str:
     if kind == "text":
         parts.append(record["evidence"][0]["source"])
     return ":".join([kind, *map(str, parts)])
+
+
+# Not part of what a record says: how sure it is, where it's from, and whom it's about
+# (the fact's id has that, and it changes when two saints are joined).
+_UNSAID = {"record", "id", "scope", "scope_note", "merged_into", "saint", "other_saint",
+           "status", "note", "evidence"}
+
+
+def digest(record: dict) -> str:
+    """Short hash of what a record says, to notice when it says something else."""
+    said = {k: v for k, v in record.items() if k not in _UNSAID and v is not None}
+    text = json.dumps(said, sort_keys=True, ensure_ascii=False)
+    return hashlib.sha1(text.encode("utf-8")).hexdigest()[:12]
 
 
 def create(path: str) -> sqlite3.Connection:
