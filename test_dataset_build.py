@@ -168,6 +168,15 @@ def test_build():
     assert built.report["no_church"] == ["Undecided: 02-02"], built.report["no_church"]
 
 
+def test_build_takes_who_is_doubtful():
+    """The site keeps it between builds, as working it out is slow and rarely differs."""
+    saints, claims, bios, decisions = example()
+    usual = build(saints, claims, bios, decisions, []).records
+    assert build(saints, claims, bios, decisions, [], doubtful=set()).records == usual
+    name = next(x["canonical_name"] for x in saints if "Pionius" in x["canonical_name"])
+    assert "Pionius" not in {r.get("name") for r in build(saints, claims, bios, decisions, [], doubtful={name}).records}
+
+
 def test_ids_and_digests_never_change():
     """People's sign-offs are stored with these."""
     records = build(*example(), []).records

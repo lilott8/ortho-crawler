@@ -13,6 +13,7 @@ import threading
 
 import audit
 import curation
+import dataset_build
 import saint_ids
 from curate import build_items, make_server
 from dataset import digest, fact_key
@@ -175,6 +176,54 @@ def test_blocked_release_can_be_edited():
         s.save({"name:s000001": {"name": "Still editable"}})
         s.save({"fact:name:s000001:X": {"undo": True}})
         assert s.summary(0)["error"] is None
+
+
+def test_kept_between_saves():
+    """Which oca.org names may be known saints is asked only when the answer can differ."""
+    real, calls = dataset_build.maybe_known, []
+    dataset_build.maybe_known = lambda *a: calls.append(1) or real(*a)
+    try:
+        with tempfile.TemporaryDirectory() as d:
+            s = site(d)
+            sid = id_of(s, "Nicholas")
+            s.save({f"name:{sid}": {"name": "Nicholas of Myra"}})
+            s.save({f"name:{sid}": {"name": "Nicholas the Wonderworker"}})
+            assert len(calls) == 1
+            curation.append(s.decisions_path, {curation.pair_key("Nobody", "Somebody"): {
+                "status": "different", "name": "Nobody = Somebody", "pair": ["Nobody", "Somebody"]}})
+            s.current()
+            assert len(calls) == 2, "two names were said to be two people"
+            s.feed(*s.data)
+            s.current()
+            assert len(calls) == 3, "new rows"
+    finally:
+        dataset_build.maybe_known = real
+
+
+def test_pages_open_during_a_save():
+    with tempfile.TemporaryDirectory() as d:
+        s = site(d)
+        sid = id_of(s, "Nicholas")
+        name = s.saint(sid)["name"]
+        s.feed([], [], [], [])          # new rows that no model was built from yet
+        held, done = threading.Event(), threading.Event()
+
+        def saving():
+            with s.lock:
+                held.set()
+                done.wait(10)
+        saver = threading.Thread(target=saving)
+        saver.start()
+        held.wait()
+        try:
+            got = []
+            reader = threading.Thread(target=lambda: got.extend((s.saint(sid)["name"], s.work("w000000"))), daemon=True)
+            reader.start()
+            reader.join(1)
+            assert got == [name, None], "the last model, with its own rows"
+        finally:
+            done.set()
+            saver.join()
 
 
 def test_joined():

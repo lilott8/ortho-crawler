@@ -17,6 +17,7 @@ from datetime import date
 from typing import Dict, Iterable, List, Optional, Tuple
 
 import curation
+import dataset_build
 import dataset_release
 import dataset_sources
 import saint_ids
@@ -86,6 +87,8 @@ class Model:
                  rows: Iterable[dict] = (), records: Iterable[dict] = (), lines: Iterable[dict] = (),
                  questions: str = topics.QUESTIONS):
         self.built, self.decisions, self.known, self.icons = built, decisions, known, icons
+        # The rows this was built from: a reader must not set them against newer ones.
+        self.rows = list(rows)
         self.released = released
         now = saint_ids.current(known)
         # Who and what a release would have: confirmed, and not resting on a source held back.
@@ -144,11 +147,11 @@ class Model:
                 self.stated[saint_ids.final(now, sid)].append(json.loads(c["value"]))
         # A saint's name in the database, or a Wikidata id -> their id here.
         self.id_at = {key: saint_ids.final(now, sid) for key, sid in id_of.items()}
-        for r in rows:
+        for r in self.rows:
             sid = self.id_at.get(r["qid"] or r["canonical_name"])
             if sid and not r["merged_into"]:
                 self.id_at[r["canonical_name"]] = sid
-        self.stored = {self.id_at.get(r["qid"] or r["canonical_name"]) for r in rows if not r["merged_into"]}
+        self.stored = {self.id_at.get(r["qid"] or r["canonical_name"]) for r in self.rows if not r["merged_into"]}
         self.records = list(records)
         self.pictured = {s for k, d in decisions.items() if k.startswith("icon:")
                          and d["status"] == curation.APPROVED for s in d["saints"]}
@@ -417,7 +420,8 @@ class Model:
                 "samples": [{k: v for k, v in x.items() if k != "items"} for x in samples]}
 
     def work(self, id_: str) -> Optional[dict]:
-        id_ = saint_ids.final(self.known, id_)
+        known = saint_ids.current(self.known)           # once, not for every id
+        id_ = saint_ids.final(known, id_)
         if id_ not in self.works:
             return None
         return {"id": id_, "title": self.works[id_], "facts": [self._shown(f) for kind in FACTS for f in self.by[kind] if f.get("work") == id_],
@@ -633,12 +637,15 @@ class Site:
         self.released_path = os.path.join(os.path.dirname(os.path.abspath(ids_path)), "released.txt")
         self.lock = threading.RLock()       # also held for every write to the decisions file
         self.data, self.model, self.error, self._built_from = None, None, None, None
+        # (pairs said to be different, maybe_known of the rows): slow, and nothing else changes it.
+        self._doubtful = None
 
     def feed(self, saints: List[dict], claims: List[dict], bios: List[dict], icons: List[dict],
              records: Iterable[dict] = ()) -> None:
         """New rows from the database."""
         with self.lock:
             self.data, self._built_from = (saints, claims, bios, icons, records), None
+            self._doubtful = None
 
     def _files(self) -> tuple:
         def stamp(path):
@@ -652,7 +659,10 @@ class Site:
         known = saint_ids.load(self.ids_path) + list(more_ids)
         works = saint_ids.load(self.works_path, "w") + list(more_works)
         lines = topics.load(self.topics_path)
-        built = build(saints, claims, bios, decisions, known, icons, records, works, lines)
+        different = sorted(curation.pairs(decisions, curation.DIFFERENT))
+        if self._doubtful is None or self._doubtful[0] != different:
+            self._doubtful = different, dataset_build.maybe_known(saints, claims, decisions)
+        built = build(saints, claims, bios, decisions, known, icons, records, works, lines, self._doubtful[1])
         error = None
         try:
             dataset_release.load(built.records, ":memory:").close()
@@ -668,6 +678,15 @@ class Site:
                 self.model, self.error = self._try(curation.load(self.decisions_path))
                 self._built_from = files
             return self.model
+
+    def model_now(self) -> Model:
+        """``current``, or the last model while a save holds the lock. Only to read from."""
+        if not self.lock.acquire(blocking=self.model is None):
+            return self.model
+        try:
+            return self.current()
+        finally:
+            self.lock.release()
 
     def save(self, entries: Dict[str, dict], add: Iterable[dict] = ()) -> None:
         """Write decisions, and new facts (``add``), if a release could still be made with
@@ -759,13 +778,14 @@ class Site:
             key = m.written.get(f"fact:{id_}", f"fact:{id_}")
             self.save({key: {**m.decisions.get(key, {}), "moved_to": to}})
 
-    def _row_of(self, sid: str) -> dict:
-        """The database's saint behind an id."""
-        m = self.current()
+    def _row_of(self, sid: str, m: Optional[Model] = None) -> dict:
+        """The database's saint behind an id. Writers leave ``m`` out, for the current one."""
+        m = m or self.current()
         if sid not in m.people:
             raise ValueError("one of these saints is gone; reload and look again")
-        keys = {k for line in m.known if saint_ids.final(m.known, line["id"]) == sid for k in line["keys"]}
-        row = next((r for r in self.data[0] if not r["merged_into"]
+        now = saint_ids.current(m.known)
+        keys = {k for line in m.known if saint_ids.final(now, line["id"]) == sid for k in line["keys"]}
+        row = next((r for r in m.rows if not r["merged_into"]
                     and (r["qid"] in keys or r["canonical_name"] in keys)), None)
         if row is None:
             raise ValueError(f"{m.people[sid]['name']} came from a source, not from a list of saints; "
@@ -773,16 +793,15 @@ class Site:
         return row
 
     def saint(self, sid: str) -> Optional[dict]:
-        with self.lock:
-            found = self.current().saint(sid)
-            if found:
-                row = self._row_of(found["id"]) if found["id"] in self.model.stored else {"id": 0}
-                found["joined"] = [r["canonical_name"] for r in self.data[0] if r["merged_into"] == row["id"]]
-            return found
+        m = self.model_now()
+        found = m.saint(sid)
+        if found:
+            row = self._row_of(found["id"], m) if found["id"] in m.stored else {"id": 0}
+            found["joined"] = [r["canonical_name"] for r in m.rows if r["merged_into"] == row["id"]]
+        return found
 
     def work(self, id_: str) -> Optional[dict]:
-        with self.lock:
-            return self.current().work(id_)
+        return self.model_now().work(id_)
 
     def join(self, main: str, others: List[str]) -> List[Tuple[str, int]]:
         """Decide that ``others`` are the saint ``main``; returns the (name, row id of the
