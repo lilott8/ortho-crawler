@@ -18,19 +18,20 @@ from curate import build_items, make_server
 from dataset import digest, fact_key
 from dataset_build import _entry_id
 from test_dataset_build import example
+from test_people import OW, PIO, person, rec, tie
 
 ICON = {"uri": "http://x/a", "title": "Icon", "description": None, "license": "PD", "attribution": "Museum",
         "crawl_status": "approved", "quarantine_reason": None, "local_path": "/nowhere/ab12.jpg", "source": "met_api"}
 
 
-def site(folder, released="", **decisions):
+def site(folder, released="", records=(), **decisions):
     saints, claims, bios, given = example()
     path = os.path.join(folder, "d.jsonl")
     curation.append(path, {**given, **decisions})
     s = audit.Site(path, os.path.join(folder, "ids.jsonl"))
     with open(s.released_path, "w", encoding="utf-8") as fh:
         fh.write(released)
-    s.feed(saints, claims, bios, [ICON])
+    s.feed(saints, claims, bios, [ICON], records)
     return s
 
 
@@ -348,6 +349,92 @@ def test_icons():
                                    ({**yes, **seen}, {**ICON, "crawl_status": "quarantined"}, "held"),
                                    ({key: {"status": "rejected", "name": "x"}}, ICON, "rejected")):
         assert audit.icon_state(icon, decisions) == state
+
+
+def page(number, title, class_, *leads):
+    return rec(OW, "page", {"page": number, "title": title, "class": class_, "item": None, "days": ["12-06"],
+                            "leads": [list(x) for x in leads], "opening": "He <b>was</b>."})
+
+
+def test_pages():
+    pages = [page(1, "Nobody New", "new"), page(2, "Nick of Myra", "likely", ("Saint Nicholas", "same name"), ("Gone", "x")),
+             page(3, "Pionius", "possible", ("Holy Martyr Pionius (250)", "similar name")), page(4, "Relics", "neither"),
+             rec(OW, "page", {"page": 5, "title": "Known", "class": "known", "saint": "Saint Nicholas"})]
+    with tempfile.TemporaryDirectory() as d:
+        s = site(d, records=pages)
+        nicholas, pionius = id_of(s, "Nicholas"), id_of(s, "Pionius")
+        assert queue(s, "pages") == ["2", "3", "1", "4"], "likely ones first"
+        rows = {p["id"]: p for p in s.summary(0)["pages"]}
+        assert rows["2"]["leads"] == [{"id": nicholas, "name": "Nicholas of Myra", "why": "same name"}]
+        assert rows["2"]["url"].endswith("curid=2") and rows["2"]["decision"] is None
+        s.save({"owiki:Nick of Myra": {"is": nicholas}, "owiki:Pionius": {"is": pionius},
+                "owiki:Nobody New": {"new": True}, "owiki:Relics": {"nobody": True}})
+        said = curation.load(s.decisions_path)
+        assert said["owiki:Nick of Myra"] == {"qid": "Q1"}, "a Wikidata id outlives a name"
+        assert said["owiki:Pionius"] == {"name": "Holy Martyr Pionius (250)"}
+        assert not queue(s, "pages") and not queue(s, "unused")
+        rows = {p["id"]: p for p in s.summary(0)["pages"]}
+        assert rows["4"]["decision"] == {"nobody": True}, "still there to undo"
+        s.save({"owiki:Relics": {"undo": True}})
+        assert queue(s, "pages") == ["4"]
+        refused(s, {"owiki:Nowhere": {"nobody": True}}, "no such page")
+        refused(s, {"owiki:Relics": {"is": "s000500"}}, "gone")
+
+
+def test_people():
+    records = [person("patristic.io:nick", "Saint Nicholas", about="A bishop."), person("patristic.io:lib", "Libanius"),
+               person("wikidata:Q100", "Arius", gender="male", roles=[{"role": "priest", "office": "Priest of Baucalis"}]),
+               person("orthodoxwiki:1", "Nicholas"), page(1, "Nicholas", "likely", ("Saint Nicholas", "same name"))]
+    with tempfile.TemporaryDirectory() as d:
+        s = site(d, records=records)
+        nicholas, arius = id_of(s, "Nicholas"), id_of(s, "Arius")
+        assert queue(s, "people") == ["patristic.io:nick", "patristic.io:lib"], "the page is asked about once"
+        refs = {r["id"]: r for r in s.summary(0)["refs"]}
+        assert refs["patristic.io:nick"]["leads"][0]["id"] == nicholas and refs["patristic.io:nick"]["about"] == "A bishop."
+        s.save({"person:patristic.io:nick": {"is": nicholas}, "person:patristic.io:lib": {"new": True}})
+        assert not queue(s, "people") and id_of(s, "Libanius")
+        refs = {r["id"]: r for r in s.summary(0)["refs"]}
+        assert refs["patristic.io:nick"]["now"] == nicholas and refs["patristic.io:nick"]["decision"] == {"is": nicholas}
+        s.save({"person:patristic.io:lib": {"undo": True}})
+        assert queue(s, "people") == ["patristic.io:lib"]
+
+        # Somebody no saint's row stands behind has a page too, and can turn out to be one of ours.
+        found = s.saint(arius)
+        assert found["joined"] == [] and found["gender"] == "male"
+        assert {(f["record"], f["says"]) for f in found["facts"]} == {("gender", "male"), ("role", "priest · Priest of Baucalis")}
+        assert refs["wikidata:Q100"]["now"] == arius
+        refused_join = [(nicholas, [arius]), (arius, [nicholas])]
+        for main, others in refused_join:
+            try:
+                s.join(main, others)
+            except ValueError as exc:
+                assert "came from a source" in str(exc)
+            else:
+                raise AssertionError("nothing in the database to join")
+        o = s.summary(0)["overview"]["gender"]
+        assert o["others"]["male"] == 1 and o["saints"] == {"unknown": 2}, o
+
+
+def test_ties():
+    def many(source, n):
+        return [person(f"wikidata:Q{i}", f"Somebody {i}") for i in (1, *range(100, 100 + n))] + [
+            tie(source, "wikidata:Q1", "taught", f"wikidata:Q{i}", cites=["Book 1"]) for i in range(100, 100 + n)]
+    with tempfile.TemporaryDirectory() as d:
+        s = site(d, records=[*many(PIO, 60), tie("wikidata", "wikidata:Q100", "met", "wikidata:Q1"),
+                             tie("wikidata", "wikidata:Q100", "met", "wikidata:Q101")])
+        first, few = queue(s, f"ties:{PIO}"), queue(s, "ties:wikidata")
+        assert len(first) == 50 and len(few) == 2, (len(first), len(few))
+        rows = {t["id"]: t for t in s.summary(0)["ties"]}
+        shared = next(t for t in rows.values() if t["sources"] == ["wikidata"] and t["others"])
+        assert shared["others"][0]["kind"] == "taught" and shared["others"][0]["sources"] == [PIO]
+        assert rows[first[0]]["evidence"][0]["locator"].endswith(" Book 1") and rows[first[0]]["status"] == "suggested"
+        s.save({f"fact:{id_}": {"status": "accepted" if n else "rejected", "note": "x"} for n, id_ in enumerate(first[:20])})
+        assert queue(s, f"ties:{PIO}") == first[20:], "the same fifty"
+        said = next(x for x in s.summary(0)["overview"]["ties"] if x["source"] == PIO)
+        assert said == {"source": PIO, "all": 60, "sample": 50, "checked": 20, "right": 19}
+        assert next(t for t in s.summary(0)["ties"] if t["id"] == first[0])["status"] == "rejected"
+        s.save({f"fact:{first[0]}": {"undo": True}})
+        assert queue(s, f"ties:{PIO}") == [first[0], *first[20:]]
 
 
 def test_without_a_feast_day():

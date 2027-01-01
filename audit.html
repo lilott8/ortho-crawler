@@ -85,7 +85,7 @@
 <script>
 "use strict";
 const $ = id => document.getElementById(id);
-let D, L, facts, S = {}, E = {}, I = {}, busy = false, walk = null;
+let D, L, facts, S = {}, E = {}, I = {}, P = {}, F = {}, T = {}, busy = false, walk = null;
 
 // ---- small helpers. All text goes in as text, never as HTML: it comes from outside. ----
 function h(tag, props = {}, ...children) {
@@ -115,7 +115,7 @@ const out = (href, text) => /^https?:\/\//.test(href) ? h("a", { href, target: "
 const COLOR = { checked: "var(--good)", accepted: "var(--good)", confirmed: "var(--good)", approved: "var(--good)", changed: "var(--warning)",
   candidate: "var(--warning)", undecided: "var(--warning)", disputed: "var(--serious)", rejected: "var(--critical)", held: "var(--critical)",
   critical: "var(--critical)", serious: "var(--serious)", warning: "var(--warning)" };
-const LABEL = { live: "not rejected", imported: "not checked", unchecked: "not checked", changed: "changed since checked", not_a_saint: "not a saint", held: "held by license gate" };
+const LABEL = { live: "not rejected", imported: "not checked", suggested: "suggested, not used yet", unchecked: "not checked", changed: "changed since checked", not_a_saint: "not a saint", held: "held by license gate" };
 const chip = (what, text) => h("span.chip", { c: COLOR[what] }, text ?? LABEL[what] ?? words(what));
 
 function toast(text, bad) {
@@ -133,6 +133,7 @@ async function load() {
   S = Object.fromEntries(D.saints.map(s => [s.id, s]));
   E = Object.fromEntries(D.entries.map(e => [e.id, e]));
   I = Object.fromEntries(D.icons.map(i => [i.key, i]));
+  [P, F, T] = [D.pages, D.refs, D.ties].map(rows => Object.fromEntries(rows.map(r => [r.id, r])));
 }
 // Saves, reads everything again and stays on this page. True when saved.
 async function save(body, said = "Saved", path = "/save") {
@@ -227,6 +228,10 @@ function overview() {
         h("h3", {}, "Saints per church"), bars(o.churches.map(([c, v]) => [cap(c), v, confirmed({ church: c })]))),
       card("Where facts come from", "Citations per source.", bars(o.sources.map(([s, v]) => [s, v, url("facts", { source: s })])),
         h("h3", {}, "Sources behind each fact"), segments([["One", o.evidence[1] ?? 0, "var(--h1)"], ["Two", o.evidence[2] ?? 0, "var(--h2)"], ["Three or more", o.evidence[3] ?? 0, "var(--h4)"]])),
+      card("Women and men", "By Wikidata; angels and groups are left out.", ["saints", "others"].map(k => { const g = o.gender[k]; return [h("h3", {}, k === "saints" ? "Confirmed saints" : "Everybody else"),
+        segments([["Women", g.female ?? 0, "var(--s1)"], ["Men", g.male ?? 0, "var(--s2)"], ["Unknown", g.unknown ?? 0, "var(--edge)"]])]; })),
+      o.ties.length > 0 && card("Ties between people", "A source is good enough when 95% of those checked are right.", h("table", {}, h("thead", {}, h("tr", {}, ["Source", "Ties", "Checked", "Right"].map((t, i) => h(i ? "th.n" : "th", {}, t)))),
+        h("tbody", {}, o.ties.map(t => h("tr", {}, h("td", {}, t.checked < t.sample ? h("a", { href: "#/todo/ties:" + t.source }, t.source) : t.source), h("td.n", {}, n(t.all)), h("td.n", {}, `${t.checked} of ${t.sample}`), h("td.n", {}, t.checked ? pct(t.right, t.checked) : "–")))))),
       card("What is commemorated", "Entries by occasion; unspecified ones only name somebody.", bars(o.occasions.map(([k, v]) => [cap(k), v, url("entries", { occasion: k })]))),
       card("Icons", "Not in the data set yet; approved ones go to the app.", bars(Object.entries(o.icons).map(([k, v]) => [cap(LABEL[k] ?? k), v, url("icons", { state: k })])),
         h("h3", {}, "Licenses"), bars(o.licenses.map(([k, v]) => [k, v, url("icons", { license: k })]))),
@@ -246,8 +251,8 @@ function release() {
 
 // ---- to do, and walking through a list ----
 const queueLink = q => q.kind === "pairs" ? "/approve#pair" : q.kind === "source" ? "#/sources" : "#/todo/" + q.id;
-const pageOf = { saint: id => "#/saint/" + id, entry: id => "#/entry/" + id, icon: id => "#/icon/" + id };
-const nameOf = (kind, id) => kind === "entry" ? E[id]?.title : kind === "icon" ? I[id]?.name : S[id]?.name ?? D.overview.release.gone.find(g => g[0] === id)?.[1] ?? id;
+const pageOf = { saint: id => "#/saint/" + id, entry: id => "#/entry/" + id, icon: id => "#/icon/" + id, page: id => "#/page/" + id, ref: id => "#/ref/" + encodeURIComponent(id), tie: id => "#/tie/" + encodeURIComponent(id) };
+const nameOf = (kind, id) => kind === "entry" ? E[id]?.title : kind === "icon" ? I[id]?.name : kind === "page" ? `${P[id]?.title} (${P[id]?.class})` : kind === "ref" ? F[id]?.name : kind === "tie" ? tieText(T[id]) : S[id]?.name ?? D.overview.release.gone.find(g => g[0] === id)?.[1] ?? id;
 function start(id, random) {
   const q = D.queues.find(q => q.id === id);
   if (!q) return toast("Nothing left here.");
@@ -312,7 +317,7 @@ const LISTS = {
   saints: { title: "Saints", rows: () => D.saints, text: s => [s.name, s.id, s.qid, ...s.names].join(" "), open: s => ["saint", s.id],
     filters: { sainthood: [["confirmed", "candidate", "not_a_saint"], (s, v) => s.sainthood === v], state: [["checked", "changed", "unchecked"], (s, v) => s.state === v],
       missing: [() => D.overview.fields.map(f => f.id), (s, v) => s.missing.includes(v)], church: [() => D.overview.churches.map(c => c[0]), (s, v) => s.churches.includes(v)],
-      kind: [["person", "group", "angel"], (s, v) => s.kind === v], app: [["approved", "rejected"], (s, v) => s.app === v] },
+      gender: [["female", "male", "unknown"], (s, v) => s.gender === v], kind: [["person", "group", "angel"], (s, v) => s.kind === v], app: [["approved", "rejected"], (s, v) => s.app === v] },
     columns: [["Name", s => s.name, s => h("a", { href: "#/saint/" + s.id }, s.name)], ["Sainthood", s => s.sainthood, s => chip(s.sainthood)], ["Checked", s => s.state, s => chip(s.state)],
       ["Feasts", s => s.days[0] ?? "~", s => s.days.map(day).join(", ")], ["Facts", s => s.facts], ["Sources", s => s.sources], ["Lacks", s => s.missing.length], ["Id", s => s.id]] },
   entries: { title: "Calendar entries", rows: () => D.entries, text: e => e.title, open: e => ["entry", e.id],
@@ -506,13 +511,13 @@ async function saint(id) {
   catch (e) { return h("div.stack", {}, h("h1", {}, nameOf("saint", id)), h("p", {}, "Isn't in the data set any more. ", e.message), h("div.row", {}, walker("saint", id))); }
   current = s;
   const of = kind => s.facts.filter(f => f.record === kind), d = s.decided;
-  const evidence = f => h("p.soft.small", {}, f.evidence.map((e, i) => [i ? " · " : "", e.supports === false ? "against: " : "", out(e.locator, e.source), ` ${e.retrieved}`, e.license === "unknown" && [" ", chip("undecided", "license unknown")]]));
+  const evidence = f => h("p.soft.small", {}, f.evidence.map((e, i) => [i ? " · " : "", e.supports === false ? "against: " : "", /^https?:\S* /.test(e.locator) ? cited(e) : out(e.locator, e.source), ` ${e.retrieved}`, e.license === "unknown" && [" ", chip("undecided", "license unknown")]]));
   const about = f => [f.note && h("p.small", {}, "Note: ", linked(f.note)), f.arrived.map(a => h("p.small", {}, "Moved here from ", linked(a.saint)))];
   const whose = f => f.arrived.length ? f.arrived.map(a => h("button.quiet", { onclick: () => undo(a.key, a.undo) }, "Move back"))
     : f.person === s.id && f.status !== "rejected" && !f.evidence.some(e => e.locator.startsWith("feast:")) && h("button.quiet", { onclick: () => moveFact(f, s) }, "Someone else’s…");
   const actions = f => h("div.row", {}, f.status !== "accepted" && chip(f.status), f.status === "accepted" && chip("accepted", "checked"), whose(f),
     f.by_hand ? h("button.quiet", { onclick: () => undo(f.decided) }, "Remove") : f.decided ? h("button.quiet", { onclick: () => undo(f.decided, f.undo) }, "Undo")
-      : [h("button.quiet", { onclick: () => rule(f, "disputed") }, "Dispute"), h("button.quiet", { onclick: () => rule(f, "rejected") }, "Reject")]);
+      : [f.status === "suggested" && h("button.quiet", { onclick: () => decide({ ["fact:" + f.id]: { status: "accepted", note: "Checked: the source says so" } }, "Right") }, "Right"), h("button.quiet", { onclick: () => rule(f, "disputed") }, "Dispute"), h("button.quiet", { onclick: () => rule(f, "rejected") }, "Reject")]);
   const fact = (f, says) => h(`div.fact.${f.status}`, {}, h("div", {}, h("div.says", {}, says), about(f), evidence(f)), actions(f));
   const section = (title, record, rows, empty) => h("section.card", {}, h("div.row", {}, h("h2", {}, title), record && h("button.quiet.push", { onclick: () => addFact(s.id, record) }, "+ Add")), rows.length ? h("div", {}, rows) : h("p.soft.small", {}, empty));
   const place = f => D.places.find(p => p.id === f.place)?.name;
@@ -547,11 +552,13 @@ async function saint(id) {
         section("Birth, repose and more", "life_event", of("life_event").map(f => fact(f, [cap(f.kind), f.date, f.calendar && `(${f.calendar})`, place(f), f.manner, f.as_written && `“${f.as_written}”`].filter(Boolean).join(" · "))), "Unknown."),
         section("Churches", "veneration", of("veneration").map(f => fact(f, [cap(f.church), words(f.veneration), words(f.title), f.glorified].filter(Boolean).join(" · "))), s.churches.length ? "Only through the feasts: " + s.churches.map(cap).join(", ") : "None known."),
         section("Type", "classification", of("classification").map(f => fact(f, cap(f.type))), "Unknown."),
+        section("What they were", null, [...of("gender").map(f => fact(f, cap(f.value))), ...of("role").map(f => fact(f, [cap(f.role), f.office, (f.since || f.until) && `${f.since ?? "?"} to ${f.until ?? "?"}`].filter(Boolean).join(" · ")))], "No office or role known."),
         section("Other names", "name", of("name").map(f => fact(f, [f.text, f.kind !== "variant" && f.kind, f.language].filter(Boolean).join(" · "))), "None."),
         section("Links", "link", of("link").map(f => { const who = id => id === s.id ? s.name : h("a", { href: "#/saint/" + id }, S[id]?.name ?? id);
           return fact(f, [who(f.person), ` ${tie(f.kind)} `, who(f.other_person)]); }), "None."),
         s.joined.length > 0 && h("section.card", {}, h("h2", {}, "Names joined to this saint"), h("div", {}, s.joined.map(name => h("div.fact", {}, h("div", {}, name),
           h("button.quiet", { onclick: async () => { if (await save({ main: s.id, name }, `${name} is a saint of their own again`, "/separate")) show(); } }, "Separate"))))),
+        D.refs.some(r => r.now === s.id) && h("section.card", {}, h("h2", {}, "Came from a source"), D.refs.filter(r => r.now === s.id).map(r => h("p.small", {}, h("a", { href: pageOf.ref(r.id) }, `${r.name}: ${r.id}`), r.decision ? " (you decided)" : " Somebody we had already? Say so there."))),
         ids.length > 0 && h("section.card", {}, h("h2", {}, "Former ids"), ids.map(i => h("p.small", {}, `${i}: ${s.ids[i].join("; ")}`))))),
     h("div.foot", {}, h("div.row", {}, h("button.main", { id: "accept", onclick: accept, disabled: s.state === "checked" }, s.state === "checked" ? "✓ Checked" : "Everything is right (A)"),
       walker("saint", s.id), d.sainthood ? h("button.push", { onclick: () => undo(d.sainthood.key) }, "Undo that ruling")
@@ -573,6 +580,52 @@ function picker(chosen, people, keyOf, suggestions = [], what = "Find a saint") 
     found.replaceChildren(...hits.filter(p => !chosen.includes(keyOf(p))).map(row));
   }
   draw(); return h("div.tight", {}, list, find, found);
+}
+
+// ---- a page or a person in a source: who is it? ----
+function whoIs(kind, x, key, says, more, note) {
+  const back = kind === "page" ? "pages" : "people", d = x.decision;
+  const keep = async (e, said) => { if (await save({ decisions: { [key]: e } }, said)) walk?.kind === kind ? step(1) : show(); };
+  const same = id => keep({ is: id }, `Is ${nameOf("saint", id)}`);
+  const told = !d ? null : d.nobody ? (kind === "page" ? "not a saint" : "left out") : d.new ? "somebody new"
+    : D.saints.find(s => s.id === d.is || d.qid && s.qid === d.qid)?.name ?? d.name ?? d.qid ?? d.is;
+  const other = () => { const chosen = [], pick = picker(chosen, D.saints, s => s.id, [], "Find somebody"); Object.defineProperty(pick, "value", { get: () => chosen.join(" ") });
+    ask(`Who is ${says}?`, [{ id: "is", label: "Pick one", node: pick }], v => chosen.length === 1 ? save({ decisions: { [key]: { is: v.is } } }, `Is ${nameOf("saint", v.is)}`) : (toast("Pick one person", true), false)); };
+  return h("div.stack", {}, h("a", { href: "#/todo/" + back }, "← To do"), h("div.row", {}, h("h1", {}, says), x.class && chip("warning", x.class),
+      told && [chip("accepted", "you said: " + told), h("button.quiet", { onclick: () => undo(key) }, "Undo")]),
+    h("section.card", {}, more, h("p", {}, out(x.url, "Read it there"))),
+    h("section.card", {}, h("h2", {}, "May be"), x.leads.length ? x.leads.map(l => { const s = S[l.id]; return h("div.fact", {}, h("div", {}, h("div.says", {}, h("a", { href: "#/saint/" + l.id }, l.name)),
+      h("p.soft.small", {}, [l.why, s?.days.map(day).join(", "), s?.qid, l.id].filter(Boolean).join(" · "))), h("button", { onclick: () => same(l.id) }, "This one")); }) : h("p.soft.small", {}, "Nobody here has such a name.")),
+    h("p.soft.small", {}, note),
+    h("div.foot", {}, h("div.row", {}, h("button", { onclick: other }, "Another one…"), h("button", { onclick: () => keep({ new: true }, "Somebody new") }, "New: we lack them"),
+      h("button", { onclick: () => keep({ nobody: true }, "Left out") }, kind === "page" ? "Not a saint" : "Leave them out"), walker(kind, x.id))));
+}
+function wikiPage(id) {
+  const p = P[id]; if (!p) return h("p", {}, "This page isn't waiting any more.");
+  return whoIs("page", p, "owiki:" + p.title, p.title, [h("p", {}, p.opening), h("p.soft.small", {}, p.days.length ? "Days it names: " + p.days.map(day).join(", ") : "Names no day.")],
+    "What you say here is used from the next Enrich and People runs on.");
+}
+function ref(id) {
+  const r = F[id]; if (!r) return h("p", {}, "Nobody is waiting under that id.");
+  return whoIs("ref", r, "person:" + r.id, r.name, [r.about && h("p", {}, r.about), h("p.soft.small", {}, r.id), r.now && h("p", {}, "Here as ", h("a", { href: "#/saint/" + r.now }, S[r.now]?.name ?? r.now))],
+    "Used at once. People who came in this way aren't called saints unless a church keeps them.");
+}
+
+// ---- a tie to check ----
+const tieText = t => t ? `${S[t.a]?.name ?? t.a} ${tie(t.kind)} ${S[t.b]?.name ?? t.b}` : "";
+// A passage cited follows the address of its page.
+const cited = e => { const [page, ...where] = e.locator.split(" "); return /^https?:/.test(page) ? [out(page, e.source), where.length > 0 && " " + where.join(" ")] : e.locator; };
+function tiePage(id) {
+  const t = T[id]; if (!t) return h("p", {}, "This tie isn't among those to check.");
+  const rule = async (status, note) => { if (await save({ decisions: { [t.decided ?? "fact:" + t.id]: { status, note } } }, status === "accepted" ? "Right" : "Wrong")) walk?.kind === "tie" ? step(1) : show(); };
+  const who = x => h("div", {}, h("a", { href: "#/saint/" + x }, S[x]?.name ?? x), h("p.soft.small", {}, [S[x]?.days.map(day).join(", "), S[x]?.qid, x].filter(Boolean).join(" · ")));
+  const said = D.overview.ties.filter(s => t.sources.includes(s.source));
+  return h("div.stack", {}, h("a", { href: "#/todo" }, "← To do"), h("h1", {}, tieText(t)),
+    h("div.row", {}, chip(t.status), t.decided && h("button.quiet", { onclick: () => undo(t.decided, t.undo) }, "Undo"), said.map(s => h("span.soft.small", {}, `${s.source}: ${s.checked} of ${s.sample} checked, ${s.right} right`))),
+    h("section.card", {}, who(t.a), h("h2", {}, tie(t.kind)), who(t.b)),
+    h("section.card", {}, h("h2", {}, "Who says so"), t.evidence.map(e => h("p", {}, cited(e), e.grade && h("span.soft.small", {}, ` ${e.grade}`)))),
+    t.others.length > 0 && h("section.card", {}, h("h2", {}, "Also said of these two"), t.others.map(o => h("p", {}, tieText(o), h("span.soft.small", {}, ` ${o.sources.join(", ")}`), " ", chip(o.status)))),
+    h("div.foot", {}, h("div.row", {}, h("button.main", { id: "accept", onclick: () => rule("accepted", "Checked: the source says so") }, "Right (A)"), h("button", { onclick: () => rule("rejected", "Checked: wrong") }, "Wrong"), walker("tie", id))));
 }
 
 // ---- a calendar entry ----
@@ -749,7 +802,7 @@ async function runLog(id) {
 
 // ---- pages ----
 const NAV = [["", "Overview"], ["todo", "To do"], ["saints", "Saints"], ["entries", "Calendar"], ["facts", "Facts"], ["icons", "Icons"], ["sources", "Sources"], ["release", "Release"], ["history", "History"], ["runners", "Runners"]];
-const PARENT = { saint: "saints", entry: "entries", icon: "icons" };
+const PARENT = { page: "todo", ref: "todo", tie: "todo", saint: "saints", entry: "entries", icon: "icons" };
 let shown = 0;
 async function show() {
   const turn = ++shown, [path, query] = location.hash.replace(/^#\/?/, "").split(/\?(.*)/s), [page, id] = path.split("/"), args = Object.fromEntries(new URLSearchParams(query ?? ""));
@@ -762,7 +815,7 @@ async function show() {
     if (page !== "runners") await ready;      // the runners also work while there is no data set
     if (page === "facts" && !facts) facts = await call("/facts");
     view = page === "runners" ? runnersPage() : page === "todo" ? todo(id) : page === "release" ? release() : page === "history" ? await past(args) : page === "saint" ? await saint(id)
-      : page === "entry" ? entry(id) : page === "icon" ? icon(id) : LISTS[page] ? browse(page, args) : overview();
+      : page === "entry" ? entry(id) : page === "icon" ? icon(id) : page === "page" ? wikiPage(id) : page === "ref" ? ref(decodeURIComponent(id)) : page === "tie" ? tiePage(decodeURIComponent(id)) : LISTS[page] ? browse(page, args) : overview();
   } catch (e) { view = h("p", {}, "This page failed: " + e.message); console.error(e); }
   if (turn !== shown) return;                 // somebody clicked on meanwhile
   const y = show.at === location.hash ? scrollY : 0; show.at = location.hash;
