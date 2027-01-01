@@ -152,6 +152,17 @@ def _check_fact(ident: str, d: dict) -> None:
         raise ValueError("status must be accepted, disputed or rejected, with a note")
 
 
+# Why an approved saint has no feast day, when that's how it is.
+NO_FEAST = ("movable", "group", "no_day_known")
+
+
+def _check_nofeast(ident: str, d: dict) -> None:
+    if not _QID.fullmatch(ident):
+        raise ValueError("nofeast needs the saint's Wikidata id")
+    if d.get("reason") not in NO_FEAST:
+        raise ValueError(f"reason must be one of: {', '.join(NO_FEAST)}")
+
+
 def _check_name(ident: str, d: dict) -> None:
     if not _is_saint_id(ident):
         raise ValueError("a name needs a saint id, like s000001")
@@ -206,7 +217,7 @@ def _is_saint_id(value) -> bool:
 
 _QID = re.compile(r"Q[1-9]\d*")
 # What each kind of decision must say. The key is "<kind>:<what it is about>".
-_KINDS = {"saint": _check_item, "icon": _check_icon, "pair": _check_pair, "feast": _check_feast,
+_KINDS = {"saint": _check_item, "icon": _check_icon, "pair": _check_pair, "feast": _check_feast, "nofeast": _check_nofeast,
           "qid": _check_qid(), "owiki": _check_qid("none"), "orthocal": _check_qid(),
           "entry": _check_entry, "sainthood": _check_sainthood, "fact": _check_fact,
           "name": _check_name, "place": _check_place, "source": _check_source, "checked": _check_checked}

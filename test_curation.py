@@ -170,6 +170,17 @@ def test_what_an_icon_shows():
         raise AssertionError(f"must be refused: {bad}")
 
 
+def test_no_feast():
+    for good in ({"reason": "movable"}, {"reason": "group"}, {"reason": "no_day_known", "note": "x"}):
+        curation.check("nofeast:Q1", good)
+    for key, bad in (("nofeast:Q1", {"reason": "lazy"}), ("nofeast:Q1", {}), ("nofeast:Nicholas", {"reason": "group"})):
+        try:
+            curation.check(key, bad)
+        except ValueError:
+            continue
+        raise AssertionError(f"must be refused: {key} {bad}")
+
+
 def test_checked_person():
     assert [curation.checked_person(k) for k in (
         "checked:s000001", "checked:p000001", "checked:icon:0123456789ab", "name:s000001")] == [
@@ -401,5 +412,6 @@ if __name__ == "__main__":
     test_export()
     test_checked_person()
     test_what_an_icon_shows()
+    test_no_feast()
     test_a_refused_source_leaves_the_app()
     print("curation self-check OK")

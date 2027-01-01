@@ -350,6 +350,37 @@ def test_icons():
         assert audit.icon_state(icon, decisions) == state
 
 
+def test_without_a_feast_day():
+    with tempfile.TemporaryDirectory() as d:
+        s = site(d)
+        saints, claims, bios, icons = s.data
+        names = {"Q20": "Abel", "Q21": "Bede", "Q22": "Cosmas", "Q23": "David", "Q24": "Not in the app"}
+        saints = saints + [{"id": n, "canonical_name": name, "qid": qid, "merged_into": None}
+                           for n, (qid, name) in enumerate(names.items(), 20)]
+
+        def claim(row, field, value):
+            return {"saint_id": row, "claimed_as": names[f"Q{row}"], "field": field, "value": value,
+                    "source": "wikipedia", "observed_at": "2026-12-20 10:00:00"}
+        said = {"day": "05-05", "page": "https://page", "says": "His feast day is May 5."}
+        claims = claims + [claim(21, "stated_feast", json.dumps(said)), claim(22, "feast_day", "06-06"),
+                           claim(23, "feast_day", "07-07")]
+        curation.append(s.decisions_path, {"feast:Q23": {"remove": ["07-07"]}, **{
+            f"saint:{q}": {"status": "approved", "name": names[q]} for q in ("Q20", "Q21", "Q22", "Q23")}})
+        s.feed(saints, claims, bios, icons)
+        abel, bede, david = (id_of(s, names[q]) for q in ("Q20", "Q21", "Q23"))
+        assert queue(s, "no-feast") == [bede, abel, david], "one with a day to accept comes first"
+        assert s.saint(bede)["stated"] == [said] and not s.saint(abel)["stated"]
+
+        s.save({"feast:Q21": {"days": ["05-05"], "note": "His feast day is May 5. https://page"}})
+        s.save({"nofeast:Q20": {"reason": "no_day_known"}})
+        assert queue(s, "no-feast") == [david]
+        assert s.saint(abel)["decided"]["nofeast"]["reason"] == "no_day_known"
+        s.feed(saints, claims + [claim(20, "feast_day", "08-08")], bios, icons)
+        assert queue(s, "no-feast") == [david] and not queue(s, "unused"), "a day found later does no harm"
+        s.save({"nofeast:Q20": {"undo": True}})
+        assert queue(s, "no-feast") == [david]
+
+
 def test_server():
     with tempfile.TemporaryDirectory() as d:
         s = site(d)

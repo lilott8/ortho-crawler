@@ -533,6 +533,11 @@ async function saint(id) {
         section("Life", "text", of("text").map(f => h(`div.fact.${f.status}`, { style: "display:block" }, h("div.tight", {}, h("p.life", {}, f.body), h("p.soft.small", {}, `${f.license} · ${f.attribution}`), about(f), evidence(f)), actions(f))), "No text about them yet."),
         section("Feasts", null, of("commemoration_saint").map(f => h("div.tight", {}, fact(f, h("a", { href: "#/entry/" + f.commemoration }, f.entry_title)),
           h("div", { style: "padding-left:20px" }, s.facts.filter(o => o.record === "observance" && o.commemoration === f.commemoration).map(o => fact(o, `${day(o.day)} · ${cap(o.church)} · ${cap(o.occasion)}`))))), "No church calendar has them."),
+        s.qid && !s.dated && s.stated.map(x => h("div.fact", {}, h("div", {}, h("div.says", {}, `“${x.says}”`), h("p.soft.small", {}, out(x.page, "The article"))),
+          h("button", { onclick: async () => { const { key, ...old } = d.feast ?? {}; if (await save({ decisions: { [`feast:${s.qid}`]: { ...old, days: [x.day], note: `${x.says} ${x.page}` } } })) show(); } }, `Use ${day(x.day)}`))),
+        s.qid && !s.dated && h("div.row", {}, d.nofeast ? [h("span.small", {}, "No feast day: " + words(d.nofeast.reason) + (d.nofeast.note ? ". " + d.nofeast.note : "")), h("button.quiet", { onclick: () => undo(d.nofeast.key) }, "Undo")]
+          : h("button", { onclick: () => ask("Has no feast day", [{ id: "reason", label: "Because", node: select(["movable", "group", "no_day_known"]) }, { ...because, label: "Note", node: area(), optional: true }], v => save({ decisions: { [`nofeast:${s.qid}`]: v } }),
+            "Movable: the day moves with Pascha. Group: they have their own days, not one together.") }, "Has no day…")),
         s.qid && h("div.row", {}, h("button", { onclick: () => ask("Correct feast days", [{ id: "days", label: "Right days, MM-DD, separated by commas", value: (d.feast?.days ?? []).join(", "), optional: true },
           { id: "remove", label: "Wrong days from sources, MM-DD", value: (d.feast?.remove ?? []).join(", "), optional: true }, { ...because, node: area(d.feast?.note ?? "") }], v => {
           const list = x => x.split(/[\s,]+/).filter(Boolean), e = { note: v.note }; if (v.days) e.days = list(v.days); if (v.remove) e.remove = list(v.remove);

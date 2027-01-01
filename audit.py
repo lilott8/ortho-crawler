@@ -29,7 +29,7 @@ SAID = (*LIVE, "disputed")              # what a release would say; not what is 
 # Where a calendar is only known as a tradition, no church is named.
 _NO_CHURCH = {"eastern_orthodox", "slavic_tradition", "greek_tradition"}
 # What this page may write. App approvals and pairs go through the approval page.
-_MAY_SAVE = {"entry", "sainthood", "fact", "name", "place", "checked", "feast", "source"}
+_MAY_SAVE = {"entry", "sainthood", "fact", "name", "place", "checked", "feast", "nofeast", "source"}
 
 
 # --- Icons: signed off like saints, though they aren't in the data set yet ---
@@ -115,6 +115,15 @@ class Model:
         self.read = {}                      # source -> when we last read it
         for c in claims:
             self.read[c["source"]] = max(self.read.get(c["source"], ""), str(c["observed_at"])[:10])
+        # What the app shows on, and what an article says: neither says which church.
+        self.dated, self.stated = defaultdict(set), defaultdict(list)
+        id_of = {key: line["id"] for line in saint_ids.current(known).values() for key in line["keys"]}
+        for c in claims:
+            sid = id_of.get(c["claimed_as"])
+            if sid and c["field"] == "feast_day":
+                self.dated[saint_ids.final(known, sid)].add(c["value"])
+            elif sid and c["field"] == "stated_feast":
+                self.stated[saint_ids.final(known, sid)].append(json.loads(c["value"]))
         self.pictured = {s for k, d in decisions.items() if k.startswith("icon:")
                          and d["status"] == curation.APPROVED for s in d["saints"]}
         self.saints = {id_: self._row(p) for id_, p in self.people.items()}
@@ -143,6 +152,7 @@ class Model:
             (f"saint:{sid}", digest(p)) not in self.passed)
         qid = self.qid.get(sid)
         app = self.decisions.get(curation.saint_key(qid), {}) if qid else {}
+        feast = self.decisions.get(f"feast:{qid}", {})
         has = {"feast": bool(feasts), "church": bool(churches - _NO_CHURCH),
                "text": ("text", "life") in kinds, "names": any(k == "name" for k, _ in kinds),
                "wikidata": bool(qid), "birth": ("life_event", "birth") in kinds,
@@ -157,6 +167,7 @@ class Model:
                 "days": sorted({f["day"] for f in feasts}), "churches": sorted(churches),
                 "sources": len({e["source"] for f in facts for e in f["evidence"]}),
                 "names": [f["text"] for f in live if f["record"] == "name"],
+                "dated": bool(self.dated[sid] - set(feast.get("remove", ())) or feast.get("days")),
                 "app": app.get("status"), "auto": bool(app.get("auto")),
                 "missing": [k for k, v in has.items() if not v]}
 
@@ -251,6 +262,10 @@ class Model:
             q("app-undecided", "warning", "approve", "Saints undecided for the app",
               "Have a Wikidata id and a life, but no approval either way.",
               [s["id"] for s in saints if s["qid"] and "text" not in s["missing"] and not s["app"]]),
+            q("no-feast", "warning", "saint", "Approved saints without a feast day",
+              "The app can't announce them. First the ones whose article names a day: accept it, or say why there is none.",
+              sorted((s["id"] for s in saints if s["app"] == curation.APPROVED and not s["dated"]
+                      and f"nofeast:{s['qid']}" not in self.decisions), key=lambda i: (not self.stated[i], i))),
             q("icons-undecided", "warning", "icon", "Icons to decide", "Never looked at.",
               [i["key"] for i in icons if i["state"] == "undecided"]),
             q("icons-unchecked", "warning", "icon", "Approved icons nobody signed off",
@@ -327,8 +342,8 @@ class Model:
                  if saint_ids.final(self.known, line["id"]) == sid}
         qid = self.qid.get(sid)
         about = {"name": self.written.get(f"name:{sid}"), "sainthood": self.written.get(f"sainthood:{sid}"),
-                 "feast": f"feast:{qid}" if f"feast:{qid}" in self.decisions else None}
-        return {**self.saints[sid], "sainthood_note": self.people[sid].get("sainthood_note"),
+                 **{k: f"{k}:{qid}" if f"{k}:{qid}" in self.decisions else None for k in ("feast", "nofeast")}}
+        return {**self.saints[sid], "stated": self.stated[sid], "sainthood_note": self.people[sid].get("sainthood_note"),
                 "facts": [shown(f) for f in self.facts_of(sid)], "ids": lines,
                 "decided": {k: {"key": key, **self.decisions[key]} for k, key in about.items() if key},
                 "on": max((d.get("on") or "" for k, d in self.decisions.items() if curation.checked_person(k)
