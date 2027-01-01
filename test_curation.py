@@ -72,7 +72,8 @@ def test_file_without_final_newline():
         assert set(curation.load(path)) == {"feast:Q1", "feast:Q2"}, "comments decide nothing"
 
 
-NAME = ('{"record": "name", "saint": "s000001", "text": "Amos", "kind": "baptismal", "evidence": '
+YES = {"license": "CC0", "terms": "By mail.", "by": "Author", "on": "2027-01-05"}
+NAME = ('{"record": "name", "person": "s000001", "text": "Amos", "kind": "baptismal", "evidence": '
         '[{"source": "oca.org", "locator": "https://x", "retrieved": "2026-12-30"}]}')
 
 
@@ -92,17 +93,25 @@ def test_damaged_line_is_named():
                     '{"key": "pair:000000000000", "status": "same", "pair": ["a"]}',
                     '{"key": "entry:Peter and Paul"}', '{"key": "entry:Peter and Paul", "saints": ["Q1"]}',
                     '{"key": "entry:Peter and Paul", "saints": [], "occasion": "party"}',
-                    '{"key": "scope:s000001", "scope": "confirmed", "note": "x"}',
-                    '{"key": "scope:s000001", "scope": "candidate"}',
-                    '{"key": "scope:Q1", "scope": "candidate", "note": "x"}',
+                    '{"key": "sainthood:s000001", "sainthood": "confirmed", "note": "x"}',
+                    '{"key": "sainthood:s000001", "sainthood": "candidate"}',
+                    '{"key": "sainthood:Q1", "sainthood": "candidate", "note": "x"}',
                     '{"key": "fact:name:s000001:Amos", "status": "rejected"}',
                     '{"key": "fact:name:s000001:Amos", "status": "good", "note": "x"}',
                     '{"key": "fact:name:s000001:Amos", "record": ' + NAME.replace("Amos", "Hosea") + "}",
                     '{"key": "fact:name:s000001:Amos", "record": '
-                    '{"record": "name", "saint": "s000001", "text": "Amos", "kind": "variant"}}',
+                    '{"record": "name", "person": "s000001", "text": "Amos", "kind": "variant"}}',
                     '{"key": "fact:saint:s000001", "record": {"record": "saint", "id": "s000001"}}',
                     '{"key": "name:Q1", "name": "x"}', '{"key": "name:s000001", "name": " "}',
-                    '{"key": "place:Myra", "name": "Myra"}', '{"key": "nonsense:x", "undo": true}',
+                    '{"key": "place:Myra", "name": "Myra"}', '{"key": "place:p000001", "name": "Myra"}', '{"key": "nonsense:x", "undo": true}',
+                    '{"key": "source:x", "may_release": "maybe", "on": "2027-01-05"}',
+                    *('{"key": "source:x", "may_release": "yes", ' + ", ".join(
+                        f'"{k}": "{v}"' for k, v in YES.items() if k != left_out) + "}" for left_out in YES),
+                    '{"key": "source:x", "may_release": "yes", "license": "unknown", "terms": "t", "by": "b", "on": "2027-01-05"}',
+                    '{"key": "source:x", "may_release": "no", "on": "2027-01-05"}',
+                    '{"key": "source:x", "may_release": "unknown", "on": "2027-01-05"}',
+                    '{"key": "source:x", "may_release": "unknown", "show": "yes", "on": "2027-01-05"}',
+                    '{"key": "source:x", "may_release": "unknown", "show": true, "on": "January"}',
                     '{"key": "checked:s000001", "facts": {}}', '{"key": "checked:icon:x", "facts": {"title": "0123456789ab"}}',
                     '{"key": "checked:s000001", "facts": {"saint:s000001": "yes"}}'):
             with open(path, "w", encoding="utf-8") as fh:
@@ -127,11 +136,17 @@ def test_damaged_line_is_named():
             raise AssertionError("must be refused")
         good_ones = ('{"key": "fact:name:s000001:Amos", "record": ' + NAME + "}",
                      '{"key": "fact:name:s000001:Amos", "status": "rejected", "note": "x"}',
-                     '{"key": "scope:s000001", "scope": "out_of_scope", "note": "x"}',
-                     '{"key": "entry:Repose of St X", "saints": ["s000001"], "occasion": "repose"}')
+                     '{"key": "sainthood:s000001", "sainthood": "not_a_saint", "note": "x"}',
+                     '{"key": "entry:Repose of St X", "saints": ["s000001"], "occasion": "repose"}',
+                     '{"key": "place:g000001", "name": "Myra"}', '{"key": "name:p000001", "name": "Origen"}',
+                     '{"key": "checked:p000001", "facts": {"saint:p000001": "0123456789ab"}}',
+                     '{"key": "entry:Origen", "saints": ["p000001"]}',
+                     json.dumps({"key": "source:orthocal.info", "may_release": "yes", **YES}),
+                     '{"key": "source:oca.org", "may_release": "no", "terms": "Refused.", "on": "2027-01-05"}',
+                     '{"key": "source:Some Book", "may_release": "unknown", "show": false, "on": "2027-01-05"}')
         with open(path, "w", encoding="utf-8") as fh:
             fh.write("\n".join(good_ones))
-        assert len(curation.load(path)) == 3
+        assert len(curation.load(path)) == 10
         # A bad new decision must not reach the file either.
         os.remove(path)
         try:
@@ -140,6 +155,12 @@ def test_damaged_line_is_named():
             assert not os.path.exists(path)
         else:
             raise AssertionError("a bad decision must be refused")
+
+
+def test_checked_person():
+    assert [curation.checked_person(k) for k in (
+        "checked:s000001", "checked:p000001", "checked:icon:0123456789ab", "name:s000001")] == [
+        "s000001", "p000001", None, None]
 
 
 def test_corrections_from_decisions():
@@ -334,6 +355,27 @@ def test_export():
         assert os.listdir(images) == []
 
 
+def test_a_refused_source_leaves_the_app():
+    def claim(field, value, source):
+        return {"saint_id": 1, "claimed_as": "Name", "field": field, "value": value, "source": source}
+    saints = [{**saint(1, "Q1"), "feast_day": ["12-06", "05-09", "08-10"], "alt_names": ["Wonderworker", "Nikolaos"]},
+              saint(2, "Q2")]
+    claims = [claim("feast_day", "12-06", "orthocal_slavic"), claim("feast_day", "12-06", "wikipedia"),
+              claim("feast_day", "05-09", "orthocal_greek"), claim("feast_day", "08-10", "oca"),
+              claim("alt_names", "Wonderworker", "orthocal_slavic"), claim("alt_names", "Nikolaos", "wikipedia")]
+    no = {"source:orthocal.info": {"may_release": "no", "terms": "Refused.", "on": "2027-01-05"}}
+    left = export.without_refused(saints, claims, no)
+    assert left[0]["feast_day"] == ["12-06", "08-10"], "given by Wikidata too, and by oca.org"
+    assert left[0]["alt_names"] == ["Nikolaos"] and left[1] == saints[1]
+    # The ledger adds the names of joined rows, with no claim that says so.
+    saints[0]["alt_names"] += ["St Name, Abp.", "Name of Myra"]
+    for source, called in (("orthocal_slavic", "St Name, Abp."), ("orthocal_greek", "Name of Myra"), ("oca", "Name of Myra")):
+        claims.append({**claim("feast_day", "12-06", source), "claimed_as": called})
+    assert export.without_refused(saints, claims, no)[0]["alt_names"] == ["Nikolaos", "Name of Myra"]
+    held = {"source:orthocal.info": {"may_release": "unknown", "show": False, "on": "2027-01-05"}}
+    assert export.without_refused(saints, claims, held) == saints, "only a refusal changes the app"
+
+
 if __name__ == "__main__":
     test_decisions_file()
     test_undo()
@@ -344,4 +386,6 @@ if __name__ == "__main__":
     test_page()
     test_pairs()
     test_export()
+    test_checked_person()
+    test_a_refused_source_leaves_the_app()
     print("curation self-check OK")

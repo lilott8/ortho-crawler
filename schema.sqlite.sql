@@ -108,6 +108,20 @@ CREATE TABLE IF NOT EXISTS saint_claims (
 );
 CREATE INDEX IF NOT EXISTS saint_claims_saint_idx ON saint_claims (saint_id);
 
+-- What the newer crawlers read: one fact, as one page of one source states it.
+-- The data set's builder works out whom and what it is about.
+CREATE TABLE IF NOT EXISTS source_record (
+    id          INTEGER  PRIMARY KEY AUTOINCREMENT,
+    source_id   INTEGER  NOT NULL REFERENCES sources(id),
+    locator     TEXT     NOT NULL,                         -- the exact page or entry
+    kind        TEXT     NOT NULL,                         -- 'person', 'link', 'work', ...
+    value       TEXT     NOT NULL,                         -- JSON, keys sorted
+    license     TEXT     NOT NULL DEFAULT 'unknown' CHECK (license != ''),
+    attribution TEXT     NOT NULL CHECK (attribution != ''),
+    observed_at TEXT     NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE (source_id, locator, kind, value)
+);
+
 -- An icon is one *rendition* (one distinct image). Identity is (source_id, uri),
 -- last-write-wins; sha1/etag are stored attributes, never merge keys. Licensing
 -- lives on the row (one source per rendition); saint links are m2m. The old-shape

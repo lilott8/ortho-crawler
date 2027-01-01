@@ -19,13 +19,15 @@ with open(os.path.join(HERE, "lists.json"), encoding="utf-8") as _fh:
 _LISTED = {("name", "kind"): "name_kind", ("life_event", "kind"): "life_event",
            ("veneration", "church"): "church", ("veneration", "title"): "type",
            ("observance", "church"): "church", ("observance", "occasion"): "occasion",
-           ("classification", "type"): "type"}
+           ("classification", "type"): "type", ("link", "kind"): "link"}
+# Links that say the same in both directions.
+UNDIRECTED = ("met", "companion", "spouse", "sibling")
 # What makes each kind of fact itself. Two that agree on these are one fact.
-FACTS = {"name": ("saint", "text"), "life_event": ("saint", "kind", "date"),
-             "veneration": ("saint", "church"), "commemoration_saint": ("commemoration", "saint"),
-             "observance": ("commemoration", "church", "day"), "classification": ("saint", "type"),
-             "relationship": ("saint", "kind", "other_saint"), "text": ("saint", "kind", "language")}
-_PLAIN = ("place", "saint", "group_member", "external_id", "commemoration")
+FACTS = {"name": ("person", "text"), "life_event": ("person", "kind", "date"),
+             "veneration": ("person", "church"), "commemoration_saint": ("commemoration", "person"),
+             "observance": ("commemoration", "church", "day"), "classification": ("person", "type"),
+             "link": ("person", "kind", "other_person"), "text": ("person", "kind", "language")}
+_PLAIN = ("source", "place", "person", "included_for", "group_member", "external_id", "commemoration")
 
 # The parts of EDTF used here: year, year-month, day, 03XX, 0304~, [..0787], [0283,0284], [0330..0333].
 YEAR = r"-?\d{4}(-\d\d(-\d\d)?)?"
@@ -75,24 +77,24 @@ def fact_key(record: dict) -> str:
 
 # Facts that can turn out to be the same one, said differently. Not texts, whose evidence is
 # where the words were copied from, nor calendar entries, which are what a calendar says.
-COMBINABLE = ("name", "life_event", "veneration", "classification", "relationship")
+COMBINABLE = ("name", "life_event", "veneration", "classification", "link")
 
 
 def combinable(a: str, b: str) -> bool:
     """Whether two facts, by id, are of one kind and about one saint (and one event)."""
     x, y = a.split(":"), b.split(":")
-    same = 3 if x[0] in ("life_event", "relationship") else 2
+    same = 3 if x[0] in ("life_event", "link") else 2
     return a != b and x[0] in COMBINABLE and x[:same] == y[:same]
 
 
 def moved(fact_id: str, saint: str) -> str:
     """The id a fact has once it is about ``saint`` instead."""
-    return re.sub(r"(?<=:)s\d{6}(?=:|$)", saint, fact_id, count=1)
+    return re.sub(r"(?<=:)[sp]\d{6}(?=:|$)", saint, fact_id, count=1)
 
 
 # Not part of what a record says: how sure it is, where it's from, and whom it's about
 # (the fact's id has that, and it changes when two saints are joined).
-_UNSAID = {"record", "id", "scope", "scope_note", "merged_into", "saint", "other_saint",
+_UNSAID = {"record", "id", "sainthood", "sainthood_note", "merged_into", "person", "other_person",
            "status", "note", "evidence"}
 
 
@@ -129,12 +131,14 @@ def add(conn: sqlite3.Connection, record: dict) -> None:
             r["fact"] = fact_key(record)
             conn.execute("INSERT INTO fact VALUES (?,?,?)", (r["fact"], status, note))
             for e in evidence:
-                conn.execute("INSERT INTO evidence VALUES (?,?,?,?,?)", (
-                    r["fact"], e["source"], e["locator"], e["retrieved"], e.get("supports", True)))
+                conn.execute("INSERT INTO evidence VALUES (?,?,?,?,?,?,?,?,?)", (
+                    r["fact"], e["source"], e["locator"], e["retrieved"], e.get("supports", True),
+                    e.get("license") or "unknown", e.get("attribution") or e["source"],
+                    e.get("grade"), e.get("voice")))
         if table == "veneration":
             r["status"] = r.pop("veneration")       # "status" is the fact's
         if table == "group_member":
-            r["saint_group"] = r.pop("group")       # a word SQL keeps for itself
+            r["person_group"] = r.pop("group")       # a word SQL keeps for itself
         for (where, column), name in _LISTED.items():
             if where == table and r.get(column) is not None and r[column] not in LISTS[name]:
                 raise ValueError(f"{column} {r[column]!r} is not in the list {name!r}")
@@ -157,17 +161,17 @@ KEPT = """
 WITH RECURSIVE eo(id) AS (SELECT 'eastern_orthodox' UNION
         SELECT l.id FROM list l JOIN eo ON l.parent = eo.id WHERE l.list = 'church'),
     direct(id) AS (
-        SELECT cs.saint FROM commemoration_saint cs JOIN fact f ON f.id = cs.fact
+        SELECT cs.person FROM commemoration_saint cs JOIN fact f ON f.id = cs.fact
             JOIN observance o USING (commemoration) JOIN fact g ON g.id = o.fact
             WHERE o.church IN eo AND f.status IN ('imported', 'accepted') AND g.status IN ('imported', 'accepted')
-        UNION SELECT v.saint FROM veneration v JOIN fact f ON f.id = v.fact
+        UNION SELECT v.person FROM veneration v JOIN fact f ON f.id = v.fact
             WHERE v.church IN eo AND v.status != 'not_venerated' AND f.status IN ('imported', 'accepted'))
-SELECT id FROM direct UNION SELECT member FROM group_member WHERE saint_group IN direct"""
+SELECT id FROM direct UNION SELECT member FROM group_member WHERE person_group IN direct"""
 
 
 # A saint, and the groups they belong to: what is kept for the group is kept for each member.
 # CROSS JOIN: start from this saint, or SQLite reads every calendar entry for each of them.
-MINE = """WITH mine(id) AS (SELECT :s UNION SELECT saint_group FROM group_member WHERE member = :s) """
+MINE = """WITH mine(id) AS (SELECT :s UNION SELECT person_group FROM group_member WHERE member = :s) """
 
 
 def flat(conn, saint_id: str) -> dict:
@@ -176,24 +180,24 @@ def flat(conn, saint_id: str) -> dict:
         cur = conn.execute(sql, {"s": saint_id})
         return [{c[0]: v for c, v in zip(cur.description, row) if v is not None} for row in cur]
     return {
-        **rows("SELECT id, kind, name, scope, scope_note FROM saint WHERE id = :s")[0],
-        "external_ids": rows("SELECT scheme, value FROM external_id WHERE saint = :s ORDER BY scheme"),
-        "names": rows("SELECT text, kind, language FROM name WHERE saint = :s"),
-        "types": [r["type"] for r in rows("SELECT type FROM classification WHERE saint = :s")],
+        **rows("SELECT id, kind, name, sainthood, sainthood_note FROM person WHERE id = :s")[0],
+        "external_ids": rows("SELECT scheme, value FROM external_id WHERE person = :s ORDER BY scheme"),
+        "names": rows("SELECT text, kind, language FROM name WHERE person = :s"),
+        "types": [r["type"] for r in rows("SELECT type FROM classification WHERE person = :s")],
         "life": rows("SELECT e.kind, date, calendar, p.name place, f.status, f.note FROM life_event e "
-                     "JOIN fact f ON f.id = e.fact LEFT JOIN place p ON p.id = e.place WHERE saint = :s"),
+                     "JOIN fact f ON f.id = e.fact LEFT JOIN place p ON p.id = e.place WHERE person = :s"),
         # Keeping a saint's feast is venerating them, so observances count too.
         "venerated_by": rows(f"""{MINE} SELECT church, max(status) status, max(title) title, max(glorified) glorified
-            FROM (SELECT church, v.status, title, glorified FROM mine CROSS JOIN veneration v ON saint = mine.id
+            FROM (SELECT church, v.status, title, glorified FROM mine CROSS JOIN veneration v ON person = mine.id
                       JOIN fact f ON f.id = v.fact WHERE f.status IN ('imported', 'accepted')
                   UNION ALL SELECT o.church, 'venerated', NULL, NULL FROM mine
-                      CROSS JOIN commemoration_saint cs ON cs.saint = mine.id JOIN observance o USING (commemoration)
+                      CROSS JOIN commemoration_saint cs ON cs.person = mine.id JOIN observance o USING (commemoration)
                       JOIN fact f ON f.id = o.fact JOIN fact g ON g.id = cs.fact
                       WHERE f.status IN ('imported', 'accepted') AND g.status IN ('imported', 'accepted'))
             GROUP BY church"""),
         "feasts": rows(MINE + "SELECT c.title, o.day, o.occasion, o.if_before_pascha, o.calendar, "
                        "group_concat(o.church, ', ') kept_by "
-                       "FROM mine CROSS JOIN commemoration_saint cs ON mine.id = cs.saint JOIN commemoration c ON c.id = cs.commemoration "
+                       "FROM mine CROSS JOIN commemoration_saint cs ON mine.id = cs.person JOIN commemoration c ON c.id = cs.commemoration "
                        "JOIN observance o ON o.commemoration = c.id "
                        "JOIN fact f ON f.id = o.fact JOIN fact g ON g.id = cs.fact "
                        "WHERE f.status IN ('imported', 'accepted') AND g.status IN ('imported', 'accepted') "
@@ -202,11 +206,23 @@ def flat(conn, saint_id: str) -> dict:
 
 
 def check(conn: sqlite3.Connection) -> None:
-    """ValueError unless exactly the confirmed saints are kept by an Orthodox church."""
+    """ValueError unless exactly the confirmed saints are kept by an Orthodox church, and
+    exactly they are included as venerated."""
     kept = {r[0] for r in conn.execute(KEPT)}
-    wrong = [f"{name} ({id_}): {scope}, but {'' if id_ in kept else 'not '}kept"
-             for id_, name, scope in conn.execute(
-                 "SELECT id, name, scope FROM saint WHERE merged_into IS NULL")
-             if (scope == "confirmed") != (id_ in kept)]
+    wrong = [f"{name} ({id_}): {sainthood}, but {'' if id_ in kept else 'not '}kept"
+             for id_, name, sainthood in conn.execute(
+                 "SELECT id, name, sainthood FROM person WHERE merged_into IS NULL")
+             if (sainthood == "confirmed") != (id_ in kept)]
+    wrong += [f"{name} ({id_}): " + ("a saint, but not included as venerated" if sainthood == "confirmed"
+                                     else "included as venerated, but no saint")
+              for id_, name, sainthood, venerated in conn.execute(
+                  "SELECT id, name, sainthood, EXISTS (SELECT 1 FROM included_for WHERE person = id "
+                  "AND reason = 'venerated') FROM person WHERE merged_into IS NULL")
+              if (sainthood == "confirmed") != venerated]
+    wrong += [f"{a} {kind} {b}: said twice, once from each side; reject one" for a, kind, b in conn.execute(
+        f"""SELECT x.person, x.kind, x.other_person FROM link x JOIN fact f ON f.id = x.fact
+            JOIN link y ON y.person = x.other_person AND y.other_person = x.person AND y.kind = x.kind
+            JOIN fact g ON g.id = y.fact WHERE x.person < y.person AND x.kind IN {UNDIRECTED}
+            AND f.status NOT IN ('rejected', 'suggested') AND g.status NOT IN ('rejected', 'suggested')""")]
     if wrong:
         raise ValueError("\n".join(wrong))

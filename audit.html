@@ -115,7 +115,7 @@ const out = (href, text) => /^https?:\/\//.test(href) ? h("a", { href, target: "
 const COLOR = { checked: "var(--good)", accepted: "var(--good)", confirmed: "var(--good)", approved: "var(--good)", changed: "var(--warning)",
   candidate: "var(--warning)", undecided: "var(--warning)", disputed: "var(--serious)", rejected: "var(--critical)", held: "var(--critical)",
   critical: "var(--critical)", serious: "var(--serious)", warning: "var(--warning)" };
-const LABEL = { live: "not rejected", imported: "not checked", unchecked: "not checked", changed: "changed since checked", out_of_scope: "out of scope", held: "held by license gate" };
+const LABEL = { live: "not rejected", imported: "not checked", unchecked: "not checked", changed: "changed since checked", not_a_saint: "not a saint", held: "held by license gate" };
 const chip = (what, text) => h("span.chip", { c: COLOR[what] }, text ?? LABEL[what] ?? words(what));
 
 function toast(text, bad) {
@@ -192,9 +192,9 @@ function calendar() {
 
 // ---- overview ----
 function overview() {
-  const o = D.overview, all = o.scope.confirmed ?? 0, r = o.release, lost = D.queues.find(q => q.id === "lost");
-  const blocked = D.error || lost, checked = o.state.checked ?? 0;
-  const confirmed = more => url("saints", { scope: "confirmed", ...more });
+  const o = D.overview, all = o.sainthood.confirmed ?? 0, r = o.release, lost = D.queues.find(q => q.id === "lost"), flagged = D.queues.find(q => q.id === "licenses");
+  const blocked = D.error || lost || flagged, checked = o.state.checked ?? 0;
+  const confirmed = more => url("saints", { sainthood: "confirmed", ...more });
   const card = (title, sub, ...body) => h("section.card", {}, h("div", {}, h("h2", {}, title), sub && h("p.soft.small", {}, sub)), ...body);
   return h("div.stack", {},
     h("section.card.banner", { c: blocked ? "var(--critical)" : "var(--good)" },
@@ -202,6 +202,7 @@ function overview() {
         h("a.push", { href: "#/release" }, "What would change")),
       D.error && h("p", {}, D.error.split("\n")[0]),
       lost && h("p", {}, `${n(lost.items.length)} saints of the last release would disappear. `, h("a", { href: "#/todo/lost" }, "See who")),
+      flagged && h("p", {}, `Nobody knows the license of ${flagged.items.join(" and ")}. `, h("a", { href: "#/sources" }, "Choose to show or hold them")),
       h("p.soft.small", {}, `Last release ${n(r.last)} saints, next ${n(r.next)}.`)),
     h("div.grid", {},
       h("section.card", {}, h("h2", {}, "Checked by you"), h("div.hero", {}, n(checked)), h("p.soft", {}, `of ${n(all)} confirmed saints, ${pct(checked, all)}`),
@@ -210,8 +211,8 @@ function overview() {
         h("div.row", {}, h("button.main", { onclick: () => start("unchecked") }, "Check the next one"), h("button", { onclick: () => start("unchecked", true) }, "Surprise me"))),
       h("section.card", {}, h("div.row", {}, h("h2", {}, "Needs you most"), h("a.push", { href: "#/todo" }, "All of it")),
         h("div", {}, D.queues.slice(0, 6).map(q => h("div.row", { style: "padding:5px 0" }, chip(q.level, n(q.items.length)), h("a", { href: queueLink(q) }, q.title)))))),
-    h("div.tiles", {}, [["Confirmed saints", all, confirmed()], ["Candidates", o.scope.candidate, url("saints", { scope: "candidate" })],
-      ["Out of scope", o.scope.out_of_scope, url("saints", { scope: "out_of_scope" })], ["Calendar entries", D.entries.length, "#/entries"],
+    h("div.tiles", {}, [["Confirmed saints", all, confirmed()], ["Candidates", o.sainthood.candidate, url("saints", { sainthood: "candidate" })],
+      ["Not saints", o.sainthood.not_a_saint, url("saints", { sainthood: "not_a_saint" })], ["Calendar entries", D.entries.length, "#/entries"],
       ["Facts", o.facts, "#/facts"], ["Icons", D.icons.length, "#/icons"]].map(([t, v, href]) => h("a.tile", { href }, h("b", {}, n(v)), h("span", {}, t)))),
     h("div.grid", {},
       card("How complete confirmed saints are", "Click one to see who lacks it.", bars(o.fields.map(f => [f.title, f.have, confirmed({ missing: f.id }),
@@ -237,14 +238,14 @@ function release() {
     rows.length ? h("div.tight", { style: "max-height:460px;overflow:auto" }, rows) : h("p.soft", {}, empty));
   return h("div.stack", {}, h("h1", {}, "What the next release changes"),
     h("p.soft", {}, `Compared with the ${n(r.last)} saints in dataset/released.txt.`),
-    h("p", {}, "Make it with ", h("code", {}, "main.py dataset --version …"), ". Before passing one on, a license for the facts and orthocal's permission are still open (README)."),
+    h("p", {}, "Make it with ", h("code", {}, "main.py dataset --version …"), ". It waits until every source without a known license is settled under ", h("a", { href: "#/sources" }, "Sources"), "."),
     h("div.grid", {}, list("New", r.added.map(id => h("a", { href: "#/saint/" + id }, S[id].name)), "Nobody."),
       list("Gone", r.gone.map(([id, name]) => h("a", { href: "#/saint/" + id }, name)), "Nobody."),
       list("Renamed", r.renamed.map(([id, a, b]) => h("a", { href: "#/saint/" + id }, `${a} → ${b}`)), "Nobody.")));
 }
 
 // ---- to do, and walking through a list ----
-const queueLink = q => q.kind === "pairs" ? "/approve#pair" : "#/todo/" + q.id;
+const queueLink = q => q.kind === "pairs" ? "/approve#pair" : q.kind === "source" ? "#/sources" : "#/todo/" + q.id;
 const pageOf = { saint: id => "#/saint/" + id, entry: id => "#/entry/" + id, icon: id => "#/icon/" + id };
 const nameOf = (kind, id) => kind === "entry" ? E[id]?.title : kind === "icon" ? I[id]?.name : S[id]?.name ?? D.overview.release.gone.find(g => g[0] === id)?.[1] ?? id;
 function start(id, random) {
@@ -291,12 +292,28 @@ function more(box, rows, draw, numbered) {
 
 // ---- browse ----
 const uniq = xs => [...new Set(xs)].filter(Boolean).sort();
+const SOURCE = { undecided: "waits for you", shown: "shown, labeled", held: "held back", yes: "yes", no: "no, refused" };
+function settle(s) {
+  const d = s.decision ?? {};
+  ask(`May we release what ${s.name} gives?`, [
+    { id: "may_release", label: "Answer", node: choose([["unknown", "Not known yet"], ["yes", "Yes"], ["no", "No"]], s.may_release) },
+    { id: "show", label: "Until we know", node: choose([["true", "Show it, labeled “license unknown”"], ["false", "Hold it back"]], String(s.show ?? true)) },
+    { id: "license", label: "If yes: license", optional: true, value: s.license === "unknown" ? "" : s.license, hint: "CC-BY-4.0" },
+    { id: "credit", label: "If yes: credit to show", optional: true, value: s.credit },
+    { id: "by", label: "If yes: who gave permission", optional: true, value: d.by },
+    { id: "terms", label: "If yes or no: the terms, or the answer", optional: true, node: area(d.terms ?? s.terms ?? "") }], v => {
+    const said = { yes: ["license", "credit", "by", "terms"], no: ["terms"], unknown: [] }[v.may_release];
+    const e = { may_release: v.may_release, on: today(), ...Object.fromEntries(said.filter(k => v[k]).map(k => [k, v[k]])) };
+    if (v.may_release === "unknown") e.show = v.show === "true";
+    return save({ decisions: { ["source:" + s.id]: e } }, `Settled: ${s.name}`);
+  }, "Everything from this source follows at once. Who gave permission stays in your decisions and isn't released. A no also takes its feast days and names out of the app's next export.");
+}
 const LISTS = {
   saints: { title: "Saints", rows: () => D.saints, text: s => [s.name, s.id, s.qid, ...s.names].join(" "), open: s => ["saint", s.id],
-    filters: { scope: [["confirmed", "candidate", "out_of_scope"], (s, v) => s.scope === v], state: [["checked", "changed", "unchecked"], (s, v) => s.state === v],
+    filters: { sainthood: [["confirmed", "candidate", "not_a_saint"], (s, v) => s.sainthood === v], state: [["checked", "changed", "unchecked"], (s, v) => s.state === v],
       missing: [() => D.overview.fields.map(f => f.id), (s, v) => s.missing.includes(v)], church: [() => D.overview.churches.map(c => c[0]), (s, v) => s.churches.includes(v)],
       kind: [["person", "group", "angel"], (s, v) => s.kind === v], app: [["approved", "rejected"], (s, v) => s.app === v] },
-    columns: [["Name", s => s.name, s => h("a", { href: "#/saint/" + s.id }, s.name)], ["Scope", s => s.scope, s => chip(s.scope)], ["Checked", s => s.state, s => chip(s.state)],
+    columns: [["Name", s => s.name, s => h("a", { href: "#/saint/" + s.id }, s.name)], ["Sainthood", s => s.sainthood, s => chip(s.sainthood)], ["Checked", s => s.state, s => chip(s.state)],
       ["Feasts", s => s.days[0] ?? "~", s => s.days.map(day).join(", ")], ["Facts", s => s.facts], ["Sources", s => s.sources], ["Lacks", s => s.missing.length], ["Id", s => s.id]] },
   entries: { title: "Calendar entries", rows: () => D.entries, text: e => e.title, open: e => ["entry", e.id],
     filters: { day: [null, (e, v) => e.days.includes(v)], occasion: [() => L.occasion, (e, v) => e.occasion === v], church: [() => uniq(D.entries.flatMap(e => e.churches)), (e, v) => e.churches.includes(v)],
@@ -312,6 +329,12 @@ const LISTS = {
     filters: { state: [["checked", "changed", "unchecked", "undecided", "rejected", "held"], (i, v) => i.state === v], source: [() => uniq(D.icons.map(i => i.source)), (i, v) => i.source === v],
       license: [() => uniq(D.icons.map(i => i.license || "none")), (i, v) => (i.license || "none") === v] },
     columns: [["Name", i => i.name], ["State", i => i.state], ["License", i => i.license]] },
+  sources: { title: "Sources", rows: () => D.sources, text: s => [s.name, s.id, s.license, s.terms].join(" "),
+    filters: { state: [Object.keys(SOURCE), (s, v) => s.state === v] },
+    columns: [["Source", s => s.name, s => h("div", {}, s.url ? out(s.url, s.name) : s.name, s.terms && h("p.soft.small", {}, s.terms))], ["License", s => s.license],
+      ["In a release", s => s.state, s => chip(s.state === "yes" ? "approved" : s.state === "no" ? "rejected" : "undecided", SOURCE[s.state])],
+      ["Facts", s => s.facts, s => h("a", { href: url("facts", { source: s.id }), style: "white-space:nowrap" }, n(s.facts))], ["Checked", s => s.checked ?? "never", s => h("span", { style: "white-space:nowrap" }, s.checked ?? "never")],
+      ["", () => "", s => h("div.row", {}, s.id !== "decisions" && h("button.quiet", { onclick: () => settle(s) }, "Settle…"), s.decision && h("button.quiet", { onclick: () => undo("source:" + s.id) }, "Undo"))]] },
 };
 function browse(page, args) {
   // Without filters in the address, those last chosen here. The search text isn't kept.
@@ -322,7 +345,7 @@ function browse(page, args) {
   const find = h("input", { type: "search", placeholder: "Search", "aria-label": "Search", value: args.q ?? "", oninput: draw });
   const picks = Object.entries(spec.filters).map(([key, [options]]) => {
     const node = options ? h("select", { "aria-label": cap(key) }, h("option", { value: "" }, `${cap(key)}: any`),
-      (typeof options === "function" ? options() : options).map(o => h("option", { value: o }, cap(LABEL[o] || (page === "facts" && KIND[o]) || D.overview.fields.find(f => key === "missing" && f.id === o)?.title || o))))
+      (typeof options === "function" ? options() : options).map(o => h("option", { value: o }, cap((page === "sources" && SOURCE[o]) || LABEL[o] || (page === "facts" && KIND[o]) || D.overview.fields.find(f => key === "missing" && f.id === o)?.title || o))))
       : h("input", { placeholder: "Day, MM-DD", "aria-label": "Day, MM-DD", size: 12 });
     node.value = args[key] ?? "";
     node.addEventListener("input", () => { localStorage.setItem(kept, JSON.stringify(Object.fromEntries(picks.map(([k, p]) => [k, p.value])))); draw(); });
@@ -385,10 +408,10 @@ function mergeBar() {
   picked.clear(); rows.forEach(f => picked.add(f.id));            // forget those that are gone
   if (!rows.length) return [];
   const saints = [...new Set(rows.map(aboutOf))].filter(id => S[id]).map(id => S[id]);
-  const ids = saints.filter(s => s.qid), kinds = new Set(rows.map(f => ["life_event", "relationship"].includes(f.kind) ? f.kind + f.says.split(" · ")[0] : f.kind));
+  const ids = saints.filter(s => s.qid), kinds = new Set(rows.map(f => ["life_event", "link"].includes(f.kind) ? f.kind + f.says.split(" · ")[0] : f.kind));
   const noJoin = saints.length < 2 ? "Pick facts of two or more saints to join them." : ids.length > 1 ? `Can't join: ${ids.map(s => s.name).join(" and ")} each have a Wikidata id, so they are different people there.` : "";
   const noCombine = saints.length > 1 ? "To combine facts, pick them from one saint; join the saints first if they are one." : rows.length < 2 ? "Pick two or more facts to combine them."
-    : rows.some(f => !["name", "life_event", "veneration", "classification", "relationship"].includes(f.kind)) ? "Calendar entries and lives can't be combined." : kinds.size > 1 ? "Only facts of one kind can be combined."
+    : rows.some(f => !["name", "life_event", "veneration", "classification", "link"].includes(f.kind)) ? "Calendar entries and lives can't be combined." : kinds.size > 1 ? "Only facts of one kind can be combined."
     : rows.some(f => f.status === "rejected") ? "A rejected fact can't be combined." : "";
   return [h("div.foot", {}, h("div.row", {}, h("b", {}, `${n(rows.length)} ${rows.length === 1 ? "fact" : "facts"} of ${saints.length === 1 ? saints[0].name : n(saints.length) + " saints"}`),
     h("button.main", { disabled: !!noJoin, onclick: () => joinSaints(saints, ids[0]?.id), title: noJoin }, "Same saint: join…"), h("button.main", { disabled: !!noCombine, onclick: () => combineFacts(rows), title: noCombine }, "Same fact: combine…"),
@@ -429,16 +452,19 @@ function rule(f, status) {
     v => save({ decisions: { ["fact:" + f.id]: { status, note: v.note } } }), status === "rejected" ? "It stays on record with your reason, and imports can't bring it back." : "It is released, marked as disputed.");
 }
 // Saint ids in a text, as links with their names.
-const linked = text => text.split(/\b(s\d{6})\b/).map((t, i) => i % 2 ? h("a", { href: "#/saint/" + t }, nameOf("saint", t)) : t);
+const linked = text => text.split(/\b([sp]\d{6})\b/).map((t, i) => i % 2 ? h("a", { href: "#/saint/" + t }, nameOf("saint", t)) : t);
 function moveFact(f, s) {
   const feasts = s.facts.filter(x => x.record === "commemoration_saint" && ["imported", "accepted"].includes(x.status));
-  const only = f.record === "commemoration_saint" && s.scope === "confirmed" && feasts.length === 1;
-  const chosen = [], pick = picker(chosen, D.saints.filter(x => x.id !== s.id && x.scope !== "out_of_scope"), x => x.id);
+  const only = f.record === "commemoration_saint" && s.sainthood === "confirmed" && feasts.length === 1;
+  const chosen = [], pick = picker(chosen, D.saints.filter(x => x.id !== s.id && x.sainthood !== "not_a_saint"), x => x.id);
   Object.defineProperty(pick, "value", { get: () => chosen.join(" ") });
   ask(`Someone else’s: ${f.entry_title ?? words(f.says)}`, [{ id: "to", label: "Whose is it?", node: pick }],
     v => chosen.length === 1 ? save({ fact: f.id, to: v.to }, `Moved to ${nameOf("saint", v.to)}`, "/move") : (toast("Pick one saint", true), false),
     `Only this fact moves; ${s.name} stays a saint of their own. It still has to be checked under the other one, where “Move back” reverses this.` + (only ? ` This is the only feast of ${s.name}: without another they may drop out of the release.` : ""));
 }
+// "Macrina is a sibling of Basil"
+const TIE = { parent: "is a parent of", spouse: "is the spouse of", sibling: "is a sibling of", companion: "is a companion of" };
+const tie = kind => TIE[kind] ?? (kind.endsWith("_by") ? "was " : "") + words(kind);
 const ADD = {
   life_event: ["Life event", () => [{ id: "kind", label: "What happened", node: select(L.life_event) }, { id: "date", label: "Date", optional: true, hint: "1533-08-30, 1533, 0304~ (about), 03XX (4th century), [..0787] (before)" },
     { id: "calendar", label: "Calendar of the date", optional: true, node: select(["julian", "gregorian"], "", "Unknown") }, { id: "place", label: "Place", optional: true, list: "places", hint: "A town; new ones are added" },
@@ -447,7 +473,7 @@ const ADD = {
     { id: "title", label: "Title that church uses", optional: true, node: select(L.type, "", "None") }, { id: "glorified", label: "Date it glorified them", optional: true, hint: "1970-08-09" }]],
   classification: ["Type of saint", () => [{ id: "type", label: "Type", node: select(L.type, "martyr") }]],
   name: ["Other name", () => [{ id: "text", label: "Name" }, { id: "kind", label: "Kind", node: select(L.name_kind) }, { id: "language", label: "Language code", optional: true, hint: "en, el, ru, sr…" }]],
-  relationship: ["Relationship", () => [{ id: "kind", label: "This saint is the", node: select(["parent", "spouse", "sibling", "teacher", "companion"]) }, { id: "other_saint", label: "of", list: "people", hint: "Type a name, then pick" }]],
+  link: ["Link to somebody", () => [{ id: "kind", label: "This person…", node: choose(L.link.map(k => [k, tie(k)])) }, { id: "other_person", label: "…whom", list: "people", hint: "Type a name, then pick" }]],
   text: ["Text", () => [{ id: "kind", label: "Kind", node: select(["life", "summary"]) }, { id: "language", label: "Language code", value: "en" }, { id: "body", label: "Text", node: area() },
     { id: "license", label: "License", hint: "CC-BY-SA-4.0; only texts you may pass on" }, { id: "attribution", label: "Credit to show" }]],
 };
@@ -456,15 +482,15 @@ function addFact(sid, record, preset = {}) {
   const list = fields(); for (const f of list) if (preset[f.id] && f.node) f.node.value = preset[f.id];
   document.querySelectorAll("datalist").forEach(x => x.remove());
   document.body.append(h("datalist", { id: "places" }, D.places.map(p => h("option", { value: p.name }))),
-    h("datalist", { id: "people" }, record === "relationship" && D.saints.map(s => h("option", { value: `${s.name} (${s.id})` }))));
+    h("datalist", { id: "people" }, record === "link" && D.saints.map(s => h("option", { value: `${s.name} (${s.id})` }))));
   ask(`Add: ${title}`, [...list, { id: "source", label: "Source", hint: "oca.org, orthodoxwiki…" }, { id: "locator", label: "Exact page or book and page", hint: "https://…" }, { id: "retrieved", label: "Read on", type: "date", value: today() }], v => {
     const { source, locator, retrieved, ...said } = v, decisions = {};
-    const r = { record, saint: sid, evidence: [{ source, locator, retrieved }] };
+    const r = { record, person: sid, evidence: [{ source, locator, retrieved }] };
     for (const [k, x] of Object.entries(said)) if (x) r[k] = x;
-    if (r.other_saint) r.other_saint = r.other_saint.match(/s\d{6}/)?.[0] ?? r.other_saint;
+    if (r.other_person) r.other_person = r.other_person.match(/[sp]\d{6}/)?.[0] ?? r.other_person;
     if (r.place) {
       const known = D.places.find(p => fold(p.name) === fold(r.place));
-      const id = known?.id ?? "p" + String(Math.max(0, ...D.places.filter(p => p.id[0] === "p").map(p => +p.id.slice(1))) + 1).padStart(6, "0");
+      const id = known?.id ?? "g" + String(Math.max(0, ...D.places.filter(p => p.id[0] === "g").map(p => +p.id.slice(1))) + 1).padStart(6, "0");
       if (!known) decisions[`place:${id}`] = { name: r.place };
       r.place = id;
     }
@@ -480,10 +506,10 @@ async function saint(id) {
   catch (e) { return h("div.stack", {}, h("h1", {}, nameOf("saint", id)), h("p", {}, "Isn't in the data set any more. ", e.message), h("div.row", {}, walker("saint", id))); }
   current = s;
   const of = kind => s.facts.filter(f => f.record === kind), d = s.decided;
-  const evidence = f => h("p.soft.small", {}, f.evidence.map((e, i) => [i ? " · " : "", e.supports === false ? "against: " : "", out(e.locator, e.source), ` ${e.retrieved}`]));
+  const evidence = f => h("p.soft.small", {}, f.evidence.map((e, i) => [i ? " · " : "", e.supports === false ? "against: " : "", out(e.locator, e.source), ` ${e.retrieved}`, e.license === "unknown" && [" ", chip("undecided", "license unknown")]]));
   const about = f => [f.note && h("p.small", {}, "Note: ", linked(f.note)), f.arrived.map(a => h("p.small", {}, "Moved here from ", linked(a.saint)))];
   const whose = f => f.arrived.length ? f.arrived.map(a => h("button.quiet", { onclick: () => undo(a.key, a.undo) }, "Move back"))
-    : f.saint && f.status !== "rejected" && !f.evidence.some(e => e.locator.startsWith("feast:")) && h("button.quiet", { onclick: () => moveFact(f, s) }, "Someone else’s…");
+    : f.person === s.id && f.status !== "rejected" && !f.evidence.some(e => e.locator.startsWith("feast:")) && h("button.quiet", { onclick: () => moveFact(f, s) }, "Someone else’s…");
   const actions = f => h("div.row", {}, f.status !== "accepted" && chip(f.status), f.status === "accepted" && chip("accepted", "checked"), whose(f),
     f.by_hand ? h("button.quiet", { onclick: () => undo(f.decided) }, "Remove") : f.decided ? h("button.quiet", { onclick: () => undo(f.decided, f.undo) }, "Undo")
       : [h("button.quiet", { onclick: () => rule(f, "disputed") }, "Dispute"), h("button.quiet", { onclick: () => rule(f, "rejected") }, "Reject")]);
@@ -496,10 +522,10 @@ async function saint(id) {
   const page = h("div.stack", {},
     h("div.row", {}, h("h1", {}, s.name), h("button.quiet", { onclick: () => ask("Rename", [{ id: "name", label: "Name to show in the data set", value: s.name }], v => save({ decisions: { [`name:${s.id}`]: { name: v.name } } })) }, "Rename"),
       d.name && h("button.quiet", { onclick: () => undo(d.name.key) }, "Undo rename")),
-    h("div.row", {}, chip(s.scope), chip(s.state, s.state === "checked" ? `checked ${s.on}` : `${n(s.unchecked)} ${LABEL[s.state]}`), h("span.soft.small", {}, `${s.id} · ${s.kind}`),
+    h("div.row", {}, chip(s.sainthood), chip(s.state, s.state === "checked" ? `checked ${s.on}` : `${n(s.unchecked)} ${LABEL[s.state]}`), h("span.soft.small", {}, `${s.id} · ${s.kind}`),
       s.qid && out("https://www.wikidata.org/wiki/" + s.qid, s.qid), h("a", { href: "/approve#saint:" + encodeURIComponent(s.name), hidden: !s.qid }, s.app ? `App: ${s.app}${s.auto ? " automatically" : ""}` : "App: undecided"),
       h("a", { href: "/approve#pair:" + encodeURIComponent(s.name) }, "Possible duplicates"), h("a", { href: url("history", { q: s.id }) }, "Your decisions")),
-    s.scope_note && h("p", {}, "Scope note: " + s.scope_note),
+    s.sainthood_note && h("p", {}, "Why: " + s.sainthood_note),
     s.missing.length > 0 && h("div.row", {}, h("span.soft.small", {}, "Lacks:"), s.missing.map(m => { const t = D.overview.fields.find(f => f.id === m).title;
       return lack[m] ? h("button.quiet", { style: "border-color:var(--edge)", onclick: () => addFact(s.id, ...lack[m]) }, "+ " + t) : h("span.small.soft", {}, t); })),
     h("div.cols", {},
@@ -517,14 +543,15 @@ async function saint(id) {
         section("Churches", "veneration", of("veneration").map(f => fact(f, [cap(f.church), words(f.veneration), words(f.title), f.glorified].filter(Boolean).join(" · "))), s.churches.length ? "Only through the feasts: " + s.churches.map(cap).join(", ") : "None known."),
         section("Type", "classification", of("classification").map(f => fact(f, cap(f.type))), "Unknown."),
         section("Other names", "name", of("name").map(f => fact(f, [f.text, f.kind !== "variant" && f.kind, f.language].filter(Boolean).join(" · "))), "None."),
-        section("Relationships", "relationship", of("relationship").map(f => fact(f, [`${cap(f.kind)} of `, h("a", { href: "#/saint/" + f.other_saint }, S[f.other_saint]?.name ?? f.other_saint)])), "None."),
+        section("Links", "link", of("link").map(f => { const who = id => id === s.id ? s.name : h("a", { href: "#/saint/" + id }, S[id]?.name ?? id);
+          return fact(f, [who(f.person), ` ${tie(f.kind)} `, who(f.other_person)]); }), "None."),
         s.joined.length > 0 && h("section.card", {}, h("h2", {}, "Names joined to this saint"), h("div", {}, s.joined.map(name => h("div.fact", {}, h("div", {}, name),
           h("button.quiet", { onclick: async () => { if (await save({ main: s.id, name }, `${name} is a saint of their own again`, "/separate")) show(); } }, "Separate"))))),
         ids.length > 0 && h("section.card", {}, h("h2", {}, "Former ids"), ids.map(i => h("p.small", {}, `${i}: ${s.ids[i].join("; ")}`))))),
     h("div.foot", {}, h("div.row", {}, h("button.main", { id: "accept", onclick: accept, disabled: s.state === "checked" }, s.state === "checked" ? "✓ Checked" : "Everything is right (A)"),
-      walker("saint", s.id), d.scope ? h("button.push", { onclick: () => undo(d.scope.key) }, "Undo scope ruling")
-        : h("button.push", { onclick: () => ask("Keep out of the data set", [{ id: "scope", label: "As", node: select(["out_of_scope", "candidate"]) }, { ...because, node: area() }], v => save({ decisions: { [`scope:${s.id}`]: v } }),
-          "Out of scope: no Eastern Orthodox church venerates them. Candidate: not settled yet.") }, "Keep out…"))));
+      walker("saint", s.id), d.sainthood ? h("button.push", { onclick: () => undo(d.sainthood.key) }, "Undo that ruling")
+        : h("button.push", { onclick: () => ask("Keep out of the data set", [{ id: "sainthood", label: "As", node: select(["not_a_saint", "candidate"]) }, { ...because, node: area() }], v => save({ decisions: { [`sainthood:${s.id}`]: v } }),
+          "Not a saint: no Eastern Orthodox church venerates them. Candidate: not settled yet.") }, "Keep out…"))));
   return page;
 }
 
@@ -582,7 +609,7 @@ async function past(args) {
   const lines = await call("/history"), box = h("div"), count = h("span.soft"), open = lines.filter(x => x.when === null).length;
   const find = h("input", { type: "search", placeholder: "Search", "aria-label": "Search", value: args.q ?? "", oninput: draw }), who = select(["by hand", "automatic"], "", "Everybody");
   who.addEventListener("input", draw);
-  const label = x => { const id = x.key.match(/s\d{6}/)?.[0]; return id && S[id] ? `${S[id].name}: ` : ""; };
+  const label = x => { const id = x.key.match(/[sp]\d{6}/)?.[0]; return id && S[id] ? `${S[id].name}: ` : ""; };
   const what = x => x.decision.undo ? "withdrawn" : x.decision.moved_to ? `moved to ${nameOf("saint", x.decision.moved_to)}` : x.decision.same_as ? `same as ${x.decision.same_as}` : x.decision.record ? "added" : x.decision.facts ? `${Object.keys(x.decision.facts).length} facts signed off`
     : Object.entries(x.decision).filter(([k]) => k !== "auto").map(([k, v]) => `${k}: ${Array.isArray(v) ? v.join(", ") || "none" : v}`).join(" · ");
   function draw() {
@@ -711,7 +738,7 @@ async function runLog(id) {
 }
 
 // ---- pages ----
-const NAV = [["", "Overview"], ["todo", "To do"], ["saints", "Saints"], ["entries", "Calendar"], ["facts", "Facts"], ["icons", "Icons"], ["release", "Release"], ["history", "History"], ["runners", "Runners"]];
+const NAV = [["", "Overview"], ["todo", "To do"], ["saints", "Saints"], ["entries", "Calendar"], ["facts", "Facts"], ["icons", "Icons"], ["sources", "Sources"], ["release", "Release"], ["history", "History"], ["runners", "Runners"]];
 const PARENT = { saint: "saints", entry: "entries", icon: "icons" };
 let shown = 0;
 async function show() {

@@ -571,6 +571,30 @@ class Storage:
                JOIN saints own ON own.id = c.saint_id
                JOIN sources src ON src.id = c.source_id""")
 
+    async def replace_source_records(self, source_id: int, locator: str, records: List[Tuple[str, dict]],
+                                     attribution: str, license: Optional[str] = None) -> None:
+        """Everything one page of a source says, as (kind, value), in place of what it said
+        before. Only for a page that was read: after a failed request, don't call this."""
+        # A dict, because a page may say the same twice.
+        said = dict.fromkeys((kind, json.dumps(value, sort_keys=True, ensure_ascii=False))
+                             for kind, value in records)
+        async with self.driver.transaction() as q:
+            await q.execute("DELETE FROM source_record WHERE source_id = $1 AND locator = $2",
+                            source_id, locator)
+            await q.executemany(
+                """INSERT INTO source_record (source_id, locator, kind, value, license, attribution, observed_at)
+                   VALUES ($1, $2, $3, $4, $5, $6, $7)""",
+                [(source_id, locator, kind, value, "unknown" if license is None else license,
+                  attribution, datetime.now(timezone.utc)) for kind, value in said])
+
+    async def source_records(self) -> List[dict]:
+        """Everything the newer crawlers read, by source and page."""
+        rows = await self.driver.fetch(
+            """SELECT src.name AS source, r.locator, r.kind, r.value, r.license, r.attribution, r.observed_at
+               FROM source_record r JOIN sources src ON src.id = r.source_id
+               ORDER BY src.name, r.locator, r.id""")
+        return [{**r, "value": json.loads(r["value"])} for r in rows]
+
     async def wikipedia_titles(self, since: datetime) -> Dict[str, Optional[str]]:
         """{title: the article it leads to, None if none} for lookups made after ``since``."""
         rows = await self.driver.fetch(

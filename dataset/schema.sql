@@ -10,21 +10,37 @@ CREATE TABLE list (           -- every fixed list, as data
     PRIMARY KEY (list, id),
     FOREIGN KEY (list, parent) REFERENCES list(list, id)
 );
-CREATE TABLE saint (
+CREATE TABLE source (
+    id          TEXT PRIMARY KEY,
+    name        TEXT NOT NULL,
+    url         TEXT,
+    license     TEXT NOT NULL CHECK (license != ''),     -- 'unknown' is an answer
+    credit      TEXT NOT NULL CHECK (credit != ''),
+    terms       TEXT,
+    checked     TEXT,
+    may_release TEXT NOT NULL CHECK (may_release IN ('yes', 'no', 'unknown')),
+    show        INTEGER       -- 1: released although its license is unknown
+);
+CREATE TABLE person (
     id         TEXT PRIMARY KEY,
     kind       TEXT NOT NULL CHECK (kind IN ('person', 'group', 'angel')),
     name       TEXT NOT NULL,
-    scope      TEXT NOT NULL CHECK (scope IN ('confirmed', 'candidate', 'out_of_scope')),
-    scope_note TEXT,
-    merged_into TEXT REFERENCES saint(id)      -- found to be the same as this saint; the id stays
+    sainthood      TEXT NOT NULL CHECK (sainthood IN ('confirmed', 'candidate', 'not_a_saint')),
+    sainthood_note TEXT,
+    merged_into TEXT REFERENCES person(id)      -- found to be the same as this saint; the id stays
+);
+CREATE TABLE included_for (           -- why somebody is in the data set; being a saint is one way
+    person TEXT NOT NULL REFERENCES person(id),
+    reason TEXT NOT NULL CHECK (reason IN ('venerated', 'wrote', 'shaped', 'linked')),
+    PRIMARY KEY (person, reason)
 );
 CREATE TABLE group_member (
-    saint_group TEXT NOT NULL REFERENCES saint(id),
-    member      TEXT NOT NULL REFERENCES saint(id),
-    PRIMARY KEY (saint_group, member)
+    person_group TEXT NOT NULL REFERENCES person(id),
+    member      TEXT NOT NULL REFERENCES person(id),
+    PRIMARY KEY (person_group, member)
 );
 CREATE TABLE external_id (
-    saint TEXT NOT NULL REFERENCES saint(id), scheme TEXT NOT NULL, value TEXT NOT NULL,
+    person TEXT NOT NULL REFERENCES person(id), scheme TEXT NOT NULL, value TEXT NOT NULL,
     PRIMARY KEY (scheme, value)
 );
 CREATE TABLE place (id TEXT PRIMARY KEY, name TEXT NOT NULL, modern_country TEXT, wikidata TEXT UNIQUE,
@@ -36,36 +52,40 @@ CREATE TABLE commemoration (
 
 CREATE TABLE fact (
     id     TEXT PRIMARY KEY,         -- says what it is about: 'name:s000001:Amos'
-    status TEXT NOT NULL CHECK (status IN ('imported', 'accepted', 'disputed', 'rejected')),
+    status TEXT NOT NULL CHECK (status IN ('suggested', 'imported', 'accepted', 'disputed', 'rejected')),
     note   TEXT,
     CHECK (status != 'rejected' OR note IS NOT NULL)
 );
 CREATE TABLE evidence (
     fact      TEXT NOT NULL REFERENCES fact(id),
-    source    TEXT NOT NULL,
+    source    TEXT NOT NULL REFERENCES source(id),
     locator   TEXT NOT NULL,
     retrieved TEXT NOT NULL,
     supports  INTEGER NOT NULL DEFAULT 1,
+    license     TEXT NOT NULL CHECK (license != ''),      -- 'unknown' is an answer
+    attribution TEXT NOT NULL CHECK (attribution != ''),
+    grade     TEXT CHECK (grade IN ('documented', 'tradition', 'disputed')),
+    voice     TEXT CHECK (voice IN ('source', 'author', 'editor')),
     PRIMARY KEY (fact, locator)
 );
 
 CREATE TABLE name (
-    fact TEXT PRIMARY KEY REFERENCES fact(id), saint TEXT NOT NULL REFERENCES saint(id),
+    fact TEXT PRIMARY KEY REFERENCES fact(id), person TEXT NOT NULL REFERENCES person(id),
     text TEXT NOT NULL, kind TEXT NOT NULL, language TEXT, script TEXT
 );
 CREATE TABLE life_event (
-    fact TEXT PRIMARY KEY REFERENCES fact(id), saint TEXT NOT NULL REFERENCES saint(id),
+    fact TEXT PRIMARY KEY REFERENCES fact(id), person TEXT NOT NULL REFERENCES person(id),
     kind TEXT NOT NULL, date TEXT, calendar TEXT CHECK (calendar IN ('julian', 'gregorian')),
     place TEXT REFERENCES place(id), manner TEXT, as_written TEXT
 );
 CREATE TABLE veneration (
-    fact TEXT PRIMARY KEY REFERENCES fact(id), saint TEXT NOT NULL REFERENCES saint(id),
+    fact TEXT PRIMARY KEY REFERENCES fact(id), person TEXT NOT NULL REFERENCES person(id),
     church TEXT NOT NULL, status TEXT NOT NULL CHECK (status IN ('universal', 'local', 'venerated', 'not_venerated')),
     title TEXT, glorified TEXT
 );
 CREATE TABLE commemoration_saint (    -- which saint an entry means is a judgement, so a fact
     fact TEXT PRIMARY KEY REFERENCES fact(id),
-    commemoration TEXT NOT NULL REFERENCES commemoration(id), saint TEXT NOT NULL REFERENCES saint(id)
+    commemoration TEXT NOT NULL REFERENCES commemoration(id), person TEXT NOT NULL REFERENCES person(id)
 );
 CREATE TABLE observance (             -- who keeps it, when, and as what
     fact TEXT PRIMARY KEY REFERENCES fact(id),
@@ -75,22 +95,24 @@ CREATE TABLE observance (             -- who keeps it, when, and as what
     if_before_pascha TEXT             -- 'pascha+1': the day it moves to
 );
 CREATE TABLE classification (
-    fact TEXT PRIMARY KEY REFERENCES fact(id), saint TEXT NOT NULL REFERENCES saint(id), type TEXT NOT NULL
+    fact TEXT PRIMARY KEY REFERENCES fact(id), person TEXT NOT NULL REFERENCES person(id), type TEXT NOT NULL
 );
-CREATE TABLE relationship (
-    fact TEXT PRIMARY KEY REFERENCES fact(id), saint TEXT NOT NULL REFERENCES saint(id),
-    kind TEXT NOT NULL CHECK (kind IN ('parent', 'spouse', 'sibling', 'teacher', 'companion')),
-    other_saint TEXT NOT NULL REFERENCES saint(id)      -- saint is the <kind> of other_saint
+CREATE TABLE link (                   -- from who gave to who received, so it runs forward in time
+    fact TEXT PRIMARY KEY REFERENCES fact(id), person TEXT NOT NULL REFERENCES person(id),
+    kind TEXT NOT NULL,               -- read: person <kind> other_person
+    other_person TEXT NOT NULL REFERENCES person(id), CHECK (person != other_person)
 );
 CREATE TABLE text (
-    fact TEXT PRIMARY KEY REFERENCES fact(id), saint TEXT NOT NULL REFERENCES saint(id),
+    fact TEXT PRIMARY KEY REFERENCES fact(id), person TEXT NOT NULL REFERENCES person(id),
     kind TEXT NOT NULL CHECK (kind IN ('life', 'summary')), language TEXT NOT NULL,
     body TEXT NOT NULL CHECK (body != ''), license TEXT NOT NULL CHECK (license != ''),
     attribution TEXT NOT NULL CHECK (attribution != '')
 );
 
-CREATE INDEX name_saint ON name (saint);
-CREATE INDEX life_event_saint ON life_event (saint);
-CREATE INDEX commemoration_saint_saint ON commemoration_saint (saint);
+CREATE INDEX name_person ON name (person);
+CREATE INDEX life_event_person ON life_event (person);
+CREATE INDEX commemoration_saint_person ON commemoration_saint (person);
+CREATE INDEX link_person ON link (person);
+CREATE INDEX link_other_person ON link (other_person);
 CREATE INDEX observance_commemoration ON observance (commemoration);
 CREATE INDEX evidence_fact ON evidence (fact);

@@ -12,20 +12,18 @@ import os
 import re
 import shutil
 import sqlite3
-from typing import Dict, List
+from collections import Counter
+from typing import Collection, Dict, List, Optional, Set
 
 import curation
 import dataset
+import dataset_sources
 import saint_ids
-from dataset_build import Built, build
+from dataset_build import Built, build, confirmed
+from orthocal import clean_commemoration
 
 log = logging.getLogger("ortho_scraper.dataset")
 
-_SOURCES = [
-    {"title": "orthocal.info (MIT)", "path": "https://github.com/brianglass/orthocal-python"},
-    {"title": "Wikidata (CC0)", "path": "https://www.wikidata.org"},
-    {"title": "Wikipedia (texts, CC BY-SA 4.0)", "path": "https://en.wikipedia.org"},
-    {"title": "OrthodoxWiki (texts, CC BY-SA 2.5 and GFDL)", "path": "https://orthodoxwiki.org"}]
 _TYPES = {"INTEGER": "integer", "REAL": "number"}
 
 
@@ -37,21 +35,74 @@ def load(records: List[dict], path: str) -> sqlite3.Connection:
     return conn
 
 
-def _public(built: Built) -> List[dict]:
-    """The records of confirmed saints, without rejected facts."""
-    people = {r["id"]: r for r in built.records if r["record"] == "saint"}
+def _title(text: str) -> str:
+    return clean_commemoration(text) or text
 
-    def shown(id_: str) -> bool:
+
+def _public(built: Built) -> List[dict]:
+    """The records of confirmed saints, without rejected facts, and without anything that
+    rests on a source which is held back or said no. Sources nobody settled yet still
+    count here: ``unsettled`` names them, and then there is no release."""
+    sources = {r["id"]: r for r in built.records if r["record"] == "source"}
+    facts, gone = [], set()
+    for r in built.records:
+        if "evidence" in r:
+            left = [e for e in r["evidence"]
+                    if dataset_sources.standing(e, sources[e["source"]]) not in ("no", "held")]
+            if len(left) < len(r["evidence"]) and not any(e.get("supports", True) for e in left):
+                if r["record"] == "observance":
+                    gone.add(r["commemoration"])
+            elif r["status"] not in ("rejected", "suggested"):
+                facts.append({**r, "evidence": left})
+    # An entry that no calendar is left to give goes too: its title is the calendar's words.
+    gone -= {f["commemoration"] for f in facts if f["record"] == "observance"}
+    facts = [f for f in facts if f.get("commemoration") not in gone]
+
+    people = {r["id"]: r for r in built.records if r["record"] == "person"}
+
+    def main(id_: str) -> str:
         while people[id_].get("merged_into"):
             id_ = people[id_]["merged_into"]
-        return people[id_]["scope"] == "confirmed"
-    ids = {id_ for id_ in people if shown(id_)}
-    about = ("saint", "other_saint", "group", "member")
-    out = [r for r in built.records
-           if r.get("status") != "rejected" and (r["record"] != "saint" or r["id"] in ids)
-           and all(r[f] in ids for f in about if f in r)]
+        return id_
+    names = _names(built, facts, gone)
+    kept = {id_ for id_ in confirmed(facts) if names.get(id_) and people[id_]["sainthood"] == "confirmed"}
+    ids = {id_ for id_ in people if main(id_) in kept}
+    about = ("person", "other_person", "group", "member")
+    plain = [{**r, "name": names[r["id"]] or names[main(r["id"])]} if r["record"] == "person" else r
+             for r in built.records if "evidence" not in r and (r["record"] != "person" or r["id"] in ids)
+             and not (r["record"] == "commemoration" and r["id"] in gone)]
+    out = [r for r in plain + facts if all(r[f] in ids for f in about if f in r)]
     places = {r["place"] for r in out if r["record"] == "life_event" and r.get("place")}
-    return [r for r in out if r["record"] != "place" or r["id"] in places]
+    cited = {e["source"] for r in out for e in r.get("evidence", ())}
+    return [r for r in out if (r["record"] != "place" or r["id"] in places)
+            and (r["record"] != "source" or r["id"] in cited)]
+
+
+def _names(built: Built, facts: List[dict], gone: Set[str]) -> Dict[str, Optional[str]]:
+    """{person: the name to release}. Who only has one in the words of a calendar that is left
+    out gets another that is left, or None: without a name there is nobody to release."""
+    title = {r["id"]: _title(r["title"]) for r in built.records if r["record"] == "commemoration"}
+    lost = {title[id_] for id_ in gone} - {t for id_, t in title.items() if id_ not in gone}
+    # Wikipedia or a person named these.
+    known = {r["person"] for r in built.records if r["record"] == "external_id"
+             and r["scheme"] == "wikidata"} | set(built.named)
+    other = {}
+    for f in sorted((f for f in facts if f["record"] in ("commemoration_saint", "name")
+                     and f["status"] in ("imported", "accepted")),
+                    key=lambda f: (f["record"], f.get("commemoration") or f["text"])):
+        other.setdefault(f["person"], title[f["commemoration"]] if f["record"] != "name" else f["text"])
+    return {r["id"]: r["name"] if r["name"] not in lost or r["id"] in known else other.get(r["id"])
+            for r in built.records if r["record"] == "person"}
+
+
+def unsettled(built: Built) -> Dict[str, int]:
+    """Sources a release would use although nobody knows their license or chose to show or
+    hold them, with the number of facts, most first."""
+    public = _public(built)
+    sources = {r["id"]: r for r in public if r["record"] == "source"}
+    return dict(Counter(id_ for r in public for id_ in {
+        e["source"] for e in r.get("evidence", ())
+        if dataset_sources.standing(e, sources[e["source"]]) == "undecided"}).most_common())
 
 
 def _write_lines(path: str, rows: List[dict]) -> None:
@@ -77,18 +128,29 @@ def read_released(path: str) -> Dict[str, str]:
 
 
 def disappeared(released: Dict[str, str], flat: Dict[str, dict], known: List[dict],
-          decisions: Dict[str, dict]) -> List[str]:
-    """Saints that disappeared although nobody joined them or ruled them out."""
+          decisions: Dict[str, dict], saints: Collection[str]) -> List[str]:
+    """Saints that disappeared although nobody joined them or ruled them out. ``saints`` are
+    the confirmed ones: if one of them is missing, a source was held back, and no decision
+    about the saint explains that."""
     now = saint_ids.current(known)
 
     def explained(id_: str) -> bool:
-        return (saint_ids.final(known, id_) in flat or f"scope:{id_}" in decisions
+        final = saint_ids.final(known, id_)
+        if final in flat or final in saints:
+            return final in flat
+        return (f"sainthood:{id_}" in decisions
                 or any(k.startswith("fact:commemoration_saint:") and k.endswith(f":{id_}")
                        and "moved_to" in d for k, d in decisions.items())
                 or any(f"entry:{key}" in decisions
                        or decisions.get(curation.saint_key(key), {}).get("status") == curation.REJECTED
                        for key in now.get(id_, {"keys": ()})["keys"]))
     return [f"{name} ({id_})" for id_, name in released.items() if not explained(id_)]
+
+
+def _source(r: dict) -> dict:
+    unknown = r["may_release"] != "yes"
+    return {"title": f"{r['name']} ({'license unknown: not covered by our license' if unknown else r['license']})",
+            **({"path": r["url"]} if r["url"] else {})}
 
 
 def _write(records: List[dict], folder: str, version: str) -> Dict[str, dict]:
@@ -118,7 +180,7 @@ def _write(records: List[dict], folder: str, version: str) -> Dict[str, dict]:
         resource(path, {k: described[table][k] for k in ["", *columns]}, columns)
 
     flat = {id_: dataset.flat(conn, id_) for id_, in conn.execute(
-        "SELECT id FROM saint WHERE merged_into IS NULL ORDER BY id").fetchall()}
+        "SELECT id FROM person WHERE merged_into IS NULL ORDER BY id").fetchall()}
     conn.close()
     _write_lines(os.path.join(folder, "saints.jsonl"), list(flat.values()))
     resource("saints.jsonl", described["saints.jsonl"], {})
@@ -131,9 +193,13 @@ def _write(records: List[dict], folder: str, version: str) -> Dict[str, dict]:
     with open(os.path.join(folder, "datapackage.json"), "w", encoding="utf-8") as fh:
         json.dump({"name": "orthodox-saints", "title": "Saints of the Eastern Orthodox Church",
                    "version": version, "description":
-                   "Blank always means unknown, never no. No license has been chosen for the "
-                   "facts yet: don't pass them on. Each text has its own license.",
-                   "sources": _SOURCES, "resources": resources}, fh, ensure_ascii=False, indent=1)
+                   "Blank always means unknown, never no. Our own work is under CC BY 4.0. That "
+                   "doesn't cover evidence whose license is unknown, nor the texts, which each "
+                   "have their own.",
+                   "licenses": [{"name": "CC-BY-4.0", "title": "Our own work in this data set",
+                                 "path": "https://creativecommons.org/licenses/by/4.0/"}],
+                   "sources": [_source(r) for r in records if r["record"] == "source"],
+                   "resources": resources}, fh, ensure_ascii=False, indent=1)
     return flat
 
 
@@ -153,10 +219,10 @@ def _changes(old: Dict[str, dict], new: Dict[str, dict], merged: Dict[str, str],
 
 def _review(built: Built) -> str:
     """What a person could settle next; the ids are for decisions.jsonl."""
-    qids = {r["saint"]: r["value"] for r in built.records
+    qids = {r["person"]: r["value"] for r in built.records
             if r["record"] == "external_id" and r["scheme"] == "wikidata"}
     candidates = [f"{r['id']} {r['name']} ({qids.get(r['id'], 'no Wikidata id')})" for r in built.records
-                  if r["record"] == "saint" and r["scope"] == "candidate" and not r.get("merged_into")]
+                  if r["record"] == "person" and r["sainthood"] == "candidate" and not r.get("merged_into")]
     out = []
     for title, lines in (
             ("Decisions that match nothing any more", built.report["unused"]),
@@ -179,6 +245,12 @@ async def run_dataset(db, out_dir: str, decisions_path: str, ids_path: str, vers
     built = build(await db.all_saint_names(include_merged=True), await db.dataset_claims(),
                   await db.export_saints(), decisions, known)
     load(built.records, ":memory:").close()            # the hidden ones must be right too
+    flagged = unsettled(built)
+    if flagged:
+        raise ValueError(
+            "nobody knows yet whether we may pass these sources on; nothing was released. Settle each on "
+            "the review site, or with a source:<id> decision: "
+            + ", ".join(f"{id_} ({n} facts)" for id_, n in flagged.items()))
 
     tmp = out_dir + ".tmp"
     shutil.rmtree(tmp, ignore_errors=True)
@@ -190,7 +262,8 @@ async def run_dataset(db, out_dir: str, decisions_path: str, ids_path: str, vers
             known + built.new_ids).values() if "merged_into" in line}
         released_path = os.path.join(os.path.dirname(os.path.abspath(ids_path)), "released.txt")
         released = read_released(released_path)
-        lost = disappeared(released, flat, known + built.new_ids, decisions)
+        lost = disappeared(released, flat, known + built.new_ids, decisions,
+                           {r["id"] for r in built.records if r["record"] == "person" and r["sainthood"] == "confirmed"})
         if lost and not allow_losses:
             raise ValueError(f"{len(lost)} of {len(released)} saints would disappear; nothing was "
                              f"released. If that is right, use --allow-losses:\n" + "\n".join(lost))

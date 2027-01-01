@@ -99,15 +99,22 @@ Flat module layout; the crawl pipeline lives in `scraper.py`.
 - `export.py` — `export` subcommand: approved items only, on top of the license gate
   (`Storage.export_*`), into a small SQLite file plus WebP images in `published/icons`.
   Every entry carries a credit. Self-check: `test_curation.py`.
-- `dataset.py` + `dataset_build.py` + `dataset_release.py` + `saint_ids.py`: the `dataset`
-  subcommand, a curated data set built from scratch into `build/dataset` (design:
-  `docs/superpowers/specs/2026-12-30-saint-dataset-design.md`). `dataset/schema.sql` has the
+- `dataset.py` + `dataset_build.py` + `dataset_sources.py` + `dataset_release.py` + `saint_ids.py`: the `dataset`
+  subcommand, a curated data set built from scratch into `build/dataset` (designs:
+  `docs/superpowers/specs/2026-12-30-saint-dataset-design.md`, `2026-12-31-people-graph-design.md`). `dataset/schema.sql` has the
   tables, `lists.json` the allowed values, `fields.json` a description of every column (a test
   needs it). Ids in `dataset/saint_ids.jsonl` and fact ids (`dataset.fact_key`) are permanent:
   never change how they are made. A saint is `confirmed`, and so released, only when an
   Eastern Orthodox church keeps them; decisions can't set that, only add the fact behind it.
   `dataset/released.txt` (committed) lists the last
   release: a saint missing without a join or a decision stops the next one.
+  Everybody is a `person`; `sainthood` is a status and `included_for` the reason they are here
+  (`commemoration_saint` keeps its name: fact ids contain it). `s`/`p` in an id says how
+  somebody came in, never what they are; places have `g`. `link` runs from who gave to who received.
+  `dataset/sources.json` has each source's terms, `source:` decisions overrule it. Evidence of
+  unknown license is flagged, not hidden: `_public` leaves out only what is held or refused, and a
+  release stops while a source it uses is `unsettled`. New crawlers write only to
+  `source_record` (`Storage.replace_source_records`), never to `saint_claims`.
   Never write a release into `published/`, which is public. Self-checks: `test_dataset*.py`,
   `test_saint_ids.py`.
 

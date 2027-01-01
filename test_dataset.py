@@ -13,7 +13,7 @@ import dataset
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 SEEN = [{"source": "oca.org", "locator": "https://x/1", "retrieved": "2026-12-30"}]
-TEXT = {"record": "text", "saint": "s0001", "kind": "life", "language": "en", "body": "He lived.",
+TEXT = {"record": "text", "person": "s0001", "kind": "life", "language": "en", "body": "He lived.",
         "license": "CC-BY-SA-4.0", "attribution": "Wikipedia", "status": "imported", "evidence": SEEN}
 
 
@@ -30,7 +30,7 @@ def load(records):
 
 
 def id_of(records, name):
-    return next(r["id"] for r in records if r["record"] == "saint" and r["name"].startswith(name))
+    return next(r["id"] for r in records if r["record"] == "person" and r["name"].startswith(name))
 
 
 def refuse(do, what):
@@ -63,12 +63,14 @@ def test_real_saints():
 
 def test_fact_keys():
     def key(record, **fields):
-        return dataset.fact_key({"record": record, "saint": "s1", "evidence": SEEN, **fields})
+        return dataset.fact_key({"record": record, "person": "s1", "evidence": SEEN, **fields})
     assert key("name", text="Amos") == "name:s1:Amos"
     assert key("life_event", kind="repose", date="1553-08-30") == "life_event:s1:repose:1553-08-30"
     assert key("text", kind="life", language="en") == "text:s1:life:en:oca.org"
     assert dataset.fact_key({"record": "observance", "commemoration": "c-1a", "church": "oca",
                              "day": "08-30"}) == "observance:c-1a:oca:08-30"
+
+    assert dataset.moved("name:p000001:Origen", "s000002") == "name:s000002:Origen"
 
 
 def test_mistakes_are_refused():
@@ -85,7 +87,7 @@ def test_mistakes_are_refused():
     refuse(lambda: load(with_change("observance", day="02-30")), "February 30")
     refuse(lambda: load(with_change("name", evidence=[])), "no evidence")
     refuse(lambda: load(with_change("name", status="rejected", note=None)), "rejected without a note")
-    refuse(lambda: load(with_change("name", saint="nobody")), "an unknown saint")
+    refuse(lambda: load(with_change("name", person="nobody")), "an unknown saint")
     refuse(lambda: load(with_change("name", colour="red")), "an unknown field")
     refuse(lambda: load([{"record": "fact; DROP TABLE fact"}]), "an unknown kind of record")
     for field in ("license", "attribution"):
@@ -93,14 +95,51 @@ def test_mistakes_are_refused():
         refuse(lambda: load(records + [{**TEXT, field: ""}]), f"a text with an empty {field}")
 
     wrong = copy.deepcopy(records)
-    next(r for r in wrong if r["record"] == "saint" and "Dioscorus" in r["name"])["scope"] = "confirmed"
+    next(r for r in wrong if r["record"] == "person" and "Dioscorus" in r["name"])["sainthood"] = "confirmed"
     assert "Dioscorus" in refuse(lambda: dataset.check(load(wrong)), "kept by no Orthodox church")
+    extra = {"record": "included_for", "person": id_of(records, "Dioscorus"), "reason": "venerated"}
+    assert "Dioscorus" in refuse(lambda: dataset.check(load(records + [extra])), "included as venerated, but no saint")
+    refuse(lambda: load(records + [{**extra, "reason": "famous"}]), "an unknown reason")
+    first = next(r for r in records if r["record"] == "included_for")
+    refuse(lambda: dataset.check(load([r for r in records if r != first])), "a saint, but not included as one")
+
+
+def test_evidence_has_terms():
+    records = saints()
+    who = id_of(records, "Alexander of Svir")
+
+    def name(**evidence):
+        return {"record": "name", "person": who, "text": "Sasha", "kind": "variant", "status": "suggested",
+                "evidence": [{**SEEN[0], **evidence}]}
+    conn = load(records + [name(grade="tradition", voice="author")])
+    assert conn.execute("SELECT license, attribution, grade, voice FROM evidence WHERE fact = ?",
+                        (f"name:{who}:Sasha",)).fetchall() == [("unknown", "oca.org", "tradition", "author")]
+    refuse(lambda: load(records + [name(voice="nobody")]), "an unknown voice")
+    refuse(lambda: load(records + [name(grade="sure")]), "an unknown grade")
+    refuse(lambda: load(records + [name(source="nowhere.org")]), "a source nobody described")
+
+
+def test_links():
+    records = saints()
+
+    def link(person, kind, other, **more):
+        return {"record": "link", "person": person, "kind": kind, "other_person": other,
+                "status": "imported", "evidence": SEEN, **more}
+    a, b = "s0001", "s0002"
+    assert dataset.fact_key(link(a, "taught", b)) == "link:s0001:taught:s0002"
+    dataset.check(load(records + [link(a, "taught", b), link(b, "taught", a)]))
+    refuse(lambda: load(records + [link(a, "teacher", b)]), "a kind that isn't in the list")
+    refuse(lambda: load(records + [link(a, "met", a)]), "a link to oneself")
+    twice = [link(a, "met", b), link(b, "met", a)]
+    assert "twice" in refuse(lambda: dataset.check(load(records + twice)), "one meeting, said twice")
+    twice[1].update(status="rejected", note="Same as the other.")
+    dataset.check(load(records + twice))
 
 
 def test_merged_saint_points_on():
     records = saints()
-    old = {"record": "saint", "id": "s9999", "kind": "person", "name": "Alexander Svirsky",
-           "scope": "confirmed", "merged_into": "s0001"}
+    old = {"record": "person", "id": "s9999", "kind": "person", "name": "Alexander Svirsky",
+           "sainthood": "confirmed", "merged_into": "s0001"}
     dataset.check(load(records + [old]))
     refuse(lambda: load(records + [{**old, "merged_into": "s8888"}]), "merged into nobody")
 
