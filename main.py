@@ -390,7 +390,7 @@ def main_curate(args) -> int:
                 await ledger.merge(name, winner_id)
             now = await _dedupe(config, db, dedupe.preview)
             site.feed(await db.all_saint_names(include_merged=True), await db.dataset_claims(),
-                      await db.export_saints(), await db.audit_icons())
+                      await db.export_saints(), await db.audit_icons(), await db.source_records())
             return await load_items(db) + build_pairs(
                 now.plan, now.saints, await db.all_saint_names(include_merged=True),
                 await db.feast_day_claims(), curation.load(args.curation)), done

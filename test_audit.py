@@ -321,7 +321,7 @@ def test_join_and_separate():
         assert curation.load(s.decisions_path) == decided, "refused joins decide nothing"
 
         # What the database looks like afterwards.
-        saints, claims, bios, icons = s.data
+        saints, claims, bios, icons, _ = s.data
         saints = [{**r, "merged_into": 1} if r["id"] == 3 else r for r in saints]
         claims = [{**c, "saint_id": 1} if c["saint_id"] == 3 else c for c in claims]
         s.feed(saints, claims, bios, icons)
@@ -353,7 +353,7 @@ def test_icons():
 def test_without_a_feast_day():
     with tempfile.TemporaryDirectory() as d:
         s = site(d)
-        saints, claims, bios, icons = s.data
+        saints, claims, bios, icons, _ = s.data
         names = {"Q20": "Abel", "Q21": "Bede", "Q22": "Cosmas", "Q23": "David", "Q24": "Not in the app"}
         saints = saints + [{"id": n, "canonical_name": name, "qid": qid, "merged_into": None}
                            for n, (qid, name) in enumerate(names.items(), 20)]

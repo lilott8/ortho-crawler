@@ -20,6 +20,10 @@ class Db:
     """What the database would answer."""
     def __init__(self, saints, claims, bios):
         self.saints, self.claims, self.bios, self.icons = saints, claims, bios, []
+        self.records = []
+
+    async def source_records(self):
+        return self.records
 
     async def audit_icons(self):
         return self.icons
@@ -260,6 +264,23 @@ def test_who_else_is_released():
         files = place.release("0.4.0", allow_losses=True)
         assert {p["id"]: p["sainthood"] for p in lines(files, "person")}["s000005"] == "candidate"
         assert {r["reason"] for r in lines(files, "included_for") if r["person"] == "s000005"} == {"wrote"}
+
+
+def test_source_records():
+    """What a crawler read reaches the release; an id from a source nobody settled doesn't."""
+    def person(source, ref, **more):
+        return {"source": source, "locator": f"https://{source}/", "kind": "person", "license": "CC0-1.0", "attribution": source,
+                "observed_at": "2027-01-01 10:00:00", "value": {"ref": ref, "same": [], "name": "N", **more}}
+    with tempfile.TemporaryDirectory() as d:
+        place = Place(d)
+        place.db.records = [person("wikidata", "wikidata:Q1", gender="male"),
+                            person("patristic.io", "patristic.io:nick", same=["wikidata:Q1"], roles=[{"role": "bishop"}])]
+        files = place.release()
+        assert b'"male"' in files["records/gender.jsonl"] and b"patristic" not in b"".join(files.values())
+        place.settle("patristic.io", may_release="unknown", show=True, on="2027-01-05")
+        files = place.release("0.2.0")
+        assert b"nick" in files["records/external_id.jsonl"]
+        assert b"patristic.io" in files["records/source.jsonl"], "named, for its id"
 
 
 def test_icons():

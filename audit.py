@@ -389,10 +389,11 @@ class Site:
         self.lock = threading.RLock()       # also held for every write to the decisions file
         self.data, self.model, self.error, self._built_from = None, None, None, None
 
-    def feed(self, saints: List[dict], claims: List[dict], bios: List[dict], icons: List[dict]) -> None:
+    def feed(self, saints: List[dict], claims: List[dict], bios: List[dict], icons: List[dict],
+             records: Iterable[dict] = ()) -> None:
         """New rows from the database."""
         with self.lock:
-            self.data, self._built_from = (saints, claims, bios, icons), None
+            self.data, self._built_from = (saints, claims, bios, icons, records), None
 
     def _files(self) -> tuple:
         def stamp(path):
@@ -401,9 +402,9 @@ class Site:
 
     def _try(self, decisions: Dict[str, dict]) -> tuple:
         """(model, why it can't be released or None)"""
-        saints, claims, bios, icons = self.data
+        saints, claims, bios, icons, records = self.data
         known = saint_ids.load(self.ids_path)
-        built = build(saints, claims, bios, decisions, known, icons)
+        built = build(saints, claims, bios, decisions, known, icons, records)
         error = None
         try:
             dataset_release.load(built.records, ":memory:").close()

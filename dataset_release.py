@@ -79,9 +79,9 @@ def _public(built: Built) -> List[dict]:
     plain = [{**people[r["id"]], "name": names[r["id"]] or names[main(r["id"])]} if r["record"] == "person" else r
              for r in built.records if "evidence" not in r and (r["record"] != "person" or r["id"] in ids)
              and r["record"] != "included_for"
-             # Somebody's id at a source that is held back, or says no.
-             and not (r["record"] == "external_id" and dataset_sources.standing(
-                 {}, sources.get(r["scheme"], {"may_release": "yes"})) in ("no", "held"))
+             # Somebody's id at a source that isn't settled, is held back, or says no.
+             and not (r["record"] == "external_id" and r["scheme"] in sources and dataset_sources.standing(
+                 sources[r["scheme"]], sources[r["scheme"]]) not in ("yes", "shown"))
              and not (r["record"] == "commemoration" and r["id"] in gone)
              and not (r["record"] == "icon" and dataset_sources.standing(r, sources[r["source"]]) in ("no", "held"))]
     icons = {r["id"] for r in plain if r["record"] == "icon"}
@@ -89,7 +89,8 @@ def _public(built: Built) -> List[dict]:
            and (r["record"] != "depicts" or r["icon"] in icons)]
     places = {r["place"] for r in out if r["record"] == "life_event" and r.get("place")}
     cited = {e["source"] for r in out for e in r.get("evidence", ())} | {
-        r["source"] for r in out if r["record"] == "icon"}
+        r["source"] for r in out if r["record"] == "icon"} | {
+        r["scheme"] for r in out if r["record"] == "external_id"}
     return [r for r in out if (r["record"] != "place" or r["id"] in places)
             and (r["record"] != "source" or r["id"] in cited)]
 
@@ -261,7 +262,8 @@ async def run_dataset(db, out_dir: str, decisions_path: str, ids_path: str, vers
         raise ValueError(f"{out_dir} is not a release; it would be replaced")
     decisions, known = curation.load(decisions_path), saint_ids.load(ids_path)
     built = build(await db.all_saint_names(include_merged=True), await db.dataset_claims(),
-                  await db.export_saints(), decisions, known, await db.audit_icons())
+                  await db.export_saints(), decisions, known, await db.audit_icons(),
+                  await db.source_records())
     load(built.records, ":memory:").close()            # the hidden ones must be right too
     flagged = unsettled(built)
     if flagged:

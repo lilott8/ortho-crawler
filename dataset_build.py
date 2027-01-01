@@ -17,6 +17,7 @@ from typing import Collection, Dict, Iterable, List, NamedTuple, Optional, Set, 
 import curation
 import dataset_sources
 import oca
+import people as crowd
 import saint_ids
 from dataset import LISTS, combinable, contains, digest, fact_key, moved
 from dedupe import is_group, maybe_known, read_name
@@ -83,6 +84,7 @@ class Built(NamedTuple):
     new_ids: List[dict]             # lines for saint_ids.append, once the release is good
     report: Dict[str, List[str]]    # what a person should look at
     named: Collection[str] = ()     # ids whose name a person chose
+    undecided: List[dict] = []      # people in a source who may be somebody we have
 
 
 def _entry_id(text: str) -> str:
@@ -197,7 +199,8 @@ def included(people: Iterable[dict], facts: Iterable[dict]) -> List[dict]:
 
 
 def build(saints: List[dict], claims: List[dict], bios: List[dict],
-          decisions: Dict[str, dict], known_ids: List[dict], icons: Iterable[dict] = ()) -> Built:
+          decisions: Dict[str, dict], known_ids: List[dict], icons: Iterable[dict] = (),
+          source_records: Iterable[dict] = ()) -> Built:
     corrections = curation.corrections(decisions)
     row = {s["id"]: s for s in saints}
     names, by_saint = defaultdict(list), defaultdict(list)
@@ -220,9 +223,10 @@ def build(saints: List[dict], claims: List[dict], bios: List[dict],
             used.add(key)
         return decisions.get(key, {})
 
-    id_of = {key: line["id"] for line in saint_ids.current(known_ids).values() for key in line["keys"]}
+    now = saint_ids.current(known_ids)
+    id_of = {key: line["id"] for line in now.values() for key in line["keys"]}
     linked = {sid for k, d in decisions.items() if k.startswith("entry:") for sid in d["saints"]}
-    linked |= {saint_ids.final(known_ids, sid) for sid in linked}
+    linked |= {saint_ids.final(now, sid) for sid in linked}
 
     doubtful = maybe_known(saints, claims, decisions)
 
@@ -249,15 +253,31 @@ def build(saints: List[dict], claims: List[dict], bios: List[dict],
     # Wikidata ids first, oldest first, so that new ids don't depend on row numbers.
     chosen.sort(key=lambda i: (int(row[i]["qid"][1:]) if row[i]["qid"] else float("inf"),
                                row[i]["canonical_name"]))
+    keys_of = defaultdict(list)
+    for id_, line in now.items():
+        keys_of[saint_ids.final(now, id_)] += line["keys"]
+    gathered = crowd.gather(list(source_records), saints, set(chosen), {
+        id_: keys_of[saint_ids.final(now, id_)] for id_ in now}, decisions)
+    used |= gathered.used
+    # Somebody who had an id of their own before we knew they are this saint: it points on.
     ids, new_ids = saint_ids.assign(known_ids, [
-        [row[i]["qid"]] * bool(row[i]["qid"]) + sorted(names[i]) for i in chosen])
+        [row[i]["qid"]] * bool(row[i]["qid"]) + sorted(names[i])
+        + sorted({k for k in gathered.more_keys.get(i, ()) if k in id_of} - {row[i]["qid"], *names[i]}) for i in chosen])
     known_ids = known_ids + new_ids
+    new_people = {}                             # index in gathered.newcomers -> id
+    for letter in "sp":
+        them = [n for n, x in enumerate(gathered.newcomers) if x.saint == (letter == "s")]
+        given, lines = saint_ids.assign(known_ids, [gathered.newcomers[n].keys for n in them], letter)
+        new_people.update(zip(them, given))
+        known_ids, new_ids = known_ids + lines, new_ids + lines
+    ids += new_people.values()
     known = saint_ids.current(known_ids)
-    written.update(_follow_merges(decisions, known_ids))
+    written.update(_follow_merges(decisions, known))
 
     people, plain, facts, listed = [], [], {}, set()
 
     def fact(record: str, evidence: dict, status: str = "imported", note: str = None, **fields) -> None:
+        fields = {k: v for k, v in fields.items() if v is not None or k not in ("office", "since", "until")}
         r = {"record": record, **fields, "status": status, "note": note, "evidence": [evidence]}
         key = fact_key(r)
         if key in facts:
@@ -309,7 +329,7 @@ def build(saints: List[dict], claims: List[dict], bios: List[dict],
             plain.append({"record": "place", "id": about,
                           **{f: d[f] for f in ("name", "modern_country", "wikidata") if d.get(f)}})
         elif kind == "fact" and "record" in d:
-            r = {f: saint_ids.final(known_ids, v) if f in ("person", "other_person") else v
+            r = {f: saint_ids.final(known, v) if f in ("person", "other_person") else v
                  for f, v in d["record"].items()}
             about = fact_key(r)
             if written[f"fact:{about}"] != key:
@@ -321,7 +341,7 @@ def build(saints: List[dict], claims: List[dict], bios: List[dict],
                 facts[about] = {"status": "accepted", **r, "evidence": list(r["evidence"])}
         elif kind == "entry" and about in pages:
             for sid in d["saints"]:
-                sid = saint_ids.final(known_ids, sid)
+                sid = saint_ids.final(known, sid)
                 if sid in ids:
                     link(sid, _entry_id(about), _seen("decisions", key, newest), "accepted")
                     days_of[sid] |= {day for _, day in pages[about]}
@@ -364,8 +384,37 @@ def build(saints: List[dict], claims: List[dict], bios: List[dict],
             fact("text", _seen(source, url, seen), person=sid, kind="life", language="en",
                  body=b["bio_text"], license=b["bio_license"], attribution=b["bio_attribution"])
 
+    # People who came by another way than a calendar or a list of saints, and what is said of them.
+    for n, x in enumerate(gathered.newcomers):
+        people.append({"record": "person", "id": new_people[n], "kind": "person",
+                       "name": decision("name", new_people[n]).get("name", x.name)})
+    sid_at = dict(zip(chosen, ids))
+    place_of = {**{ref: sid_at[i] for ref, i in gathered.row_of.items()},
+                **{ref: new_people[n] for ref, n in gathered.new_of.items()}}
+    there = {(r["scheme"], r["value"]) for r in plain if r["record"] == "external_id"}
+    for ref, sid in sorted(place_of.items()):
+        scheme, _, value = ref.partition(":")
+        if (scheme, value) not in there:
+            plain.append({"record": "external_id", "person": sid, "scheme": scheme, "value": value})
+    called = {p["id"]: p["name"] for p in people}
+    for r in gathered.said:
+        v, status = r["value"], "suggested" if r["source"] in crowd.UNCHECKED else "imported"
+        for e in crowd.evidence(r):
+            if r["kind"] == "link":
+                a, b = crowd.link_ends(v["kind"], place_of[v["from"]], place_of[v["to"]])
+                fact("link", e, status, person=a, kind=v["kind"], other_person=b)
+                continue
+            sid = place_of[v["ref"]]
+            for name in dict.fromkeys((v["name"], *v.get("names", ()))) if v["ref"] in gathered.new_of else ():
+                if name != called[sid]:         # a saint's own names come from elsewhere
+                    fact("name", e, status, person=sid, text=name, kind="variant", language="en")
+            if v.get("gender"):
+                fact("gender", e, status, person=sid, value=v["gender"])
+            for role in v.get("roles", ()):
+                fact("role", e, status, person=sid, **{"office": None, "since": None, "until": None, **role})
+
     # Facts found to be another one in other words: that one takes over their evidence.
-    same_as = {now[len("fact:"):]: _now(known_ids, decisions[key]["same_as"])
+    same_as = {now[len("fact:"):]: _now(known, decisions[key]["same_as"])
                for now, key in written.items() if "same_as" in decisions[key]}
 
     def hand_over(fact_id: str, other: str, note: str) -> None:
@@ -391,7 +440,7 @@ def build(saints: List[dict], claims: List[dict], bios: List[dict],
 
     # Facts filed under the wrong saint: the right one gets them, to be checked there. After
     # combining, so that a fact brings what it took over; then again for the facts that arrived.
-    moves = {now[len("fact:"):]: saint_ids.final(known_ids, decisions[key]["moved_to"])
+    moves = {now[len("fact:"):]: saint_ids.final(known, decisions[key]["moved_to"])
              for now, key in written.items() if "moved_to" in decisions[key]}
     failed = set()
     for fact_id, sid in sorted(moves.items()):
@@ -422,11 +471,13 @@ def build(saints: List[dict], claims: List[dict], bios: List[dict],
                                            and o["commemoration"] in others}
     failed |= combine(left).keys()
 
+    strangers = {new_people[n] for n, x in enumerate(gathered.newcomers) if not x.saint}
     saints_now = confirmed(facts.values())      # by the facts as they are after every decision
     for person in people:
         ruled = decision("sainthood", person["id"])
         person["sainthood"] = ruled.get("sainthood") or (
-            "confirmed" if person["id"] in saints_now else "candidate")
+            "confirmed" if person["id"] in saints_now else
+            "not_a_saint" if person["id"] in strangers else "candidate")
         person["sainthood_note"] = ruled.get("note")
 
     for person, id_ in zip(people, chosen):
@@ -457,26 +508,26 @@ def build(saints: List[dict], claims: List[dict], bios: List[dict],
             if f["status"] == "imported" and any(_at_odds(f, other) for other in them):
                 f["status"] = "disputed"
 
-    signed_off = passed(decisions, known_ids)
+    signed_off = passed(decisions, known)
     for key, f in facts.items():
         if f["status"] == "imported" and (key, digest(f)) in signed_off:
             f["status"] = "accepted"
     plain += included(people, facts.values())
     used -= {written[f"fact:{fact_id}"] for fact_id in failed}
     used |= {k for k in decisions if curation.checked_person(k)
-             and saint_ids.final(known_ids, curation.checked_person(k)) in ids}
+             and saint_ids.final(known, curation.checked_person(k)) in ids}
 
     # Ids that turned out to be the same saint as another stay, and point to it.
     sainthood = {p["id"]: p["sainthood"] for p in people}
     for id_, line in sorted(known.items()):
-        into = saint_ids.final(known_ids, id_)
+        into = saint_ids.final(known, id_)
         if into in sainthood and id_ not in sainthood:
             last = line["keys"][-1]
             people.append({"record": "person", "id": id_, "kind": _kind(last),
                            "name": clean_commemoration(last) or last,
                            "sainthood": sainthood[into], "merged_into": into})
     report["unused"] = [k for k in decisions
-                        if k.partition(":")[0] in ("entry", "sainthood", "fact", "name", "checked")
+                        if k.partition(":")[0] in ("entry", "sainthood", "fact", "name", "checked", "person")
                         and not k.startswith("checked:icon:") and k not in used]
 
     # Approved icons, and what they show. Only the license gate lets one through.
@@ -505,6 +556,7 @@ def build(saints: List[dict], claims: List[dict], bios: List[dict],
     for f in facts.values():
         f["evidence"] = [dataset_sources.filled(e, sources[e["source"]], f) for e in f["evidence"]]
     report["unused"] += [k for k in decisions if k.startswith("source:") and k[len("source:"):] not in sources]
+    report.update(gathered.report)
     return Built([*sources.values()] + people + plain + [facts[k] for k in sorted(facts)], new_ids,
                  {k: sorted(set(v)) for k, v in report.items()},
-                 {p["id"] for p in people if decision("name", p["id"])})
+                 {p["id"] for p in people if decision("name", p["id"])}, gathered.undecided)
