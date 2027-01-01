@@ -19,7 +19,7 @@ with open(os.path.join(HERE, "lists.json"), encoding="utf-8") as _fh:
 _LISTED = {("name", "kind"): "name_kind", ("life_event", "kind"): "life_event",
            ("veneration", "church"): "church", ("veneration", "title"): "type",
            ("observance", "church"): "church", ("observance", "occasion"): "occasion",
-           ("classification", "type"): "type", ("link", "kind"): "link"}
+           ("classification", "type"): "type", ("link", "kind"): "link", ("role", "role"): "role"}
 # Links that say the same in both directions.
 UNDIRECTED = ("met", "companion", "spouse", "sibling")
 # What makes each kind of fact itself. Two that agree on these are one fact.
@@ -27,6 +27,7 @@ FACTS = {"name": ("person", "text"), "life_event": ("person", "kind", "date"),
              "veneration": ("person", "church"), "commemoration_saint": ("commemoration", "person"),
              "observance": ("commemoration", "church", "day"), "classification": ("person", "type"),
              "link": ("person", "kind", "other_person"), "text": ("person", "kind", "language"),
+             "role": ("person", "role", "office"), "gender": ("person", "value"),
              "depicts": ("icon", "person", "commemoration")}
 _PLAIN = ("source", "place", "person", "included_for", "group_member", "external_id", "commemoration", "icon")
 
@@ -75,6 +76,8 @@ def fact_key(record: dict) -> str:
         parts.append(record["evidence"][0]["source"])
     if kind == "depicts":
         parts = [p for p in parts if p]             # a person or a feast
+    if kind == "role" and not parts[-1]:
+        parts.pop()                                 # a bishop, of we don't know where
     return ":".join([kind, *map(str, parts)])
 
 
@@ -145,7 +148,7 @@ def add(conn: sqlite3.Connection, record: dict) -> None:
         for (where, column), name in _LISTED.items():
             if where == table and r.get(column) is not None and r[column] not in LISTS[name]:
                 raise ValueError(f"{column} {r[column]!r} is not in the list {name!r}")
-        for column in ("date", "glorified"):
+        for column in ("date", "glorified", "since", "until"):
             if r.get(column) and not EDTF.match(r[column]):
                 raise ValueError(f"bad date {r[column]!r}")
         if table == "observance" and not _valid_day(r["day"], r.get("calendar")):
@@ -189,6 +192,13 @@ def flat(conn, saint_id: str) -> dict:
         "types": [r["type"] for r in rows("SELECT type FROM classification WHERE person = :s")],
         "life": rows("SELECT e.kind, date, calendar, p.name place, f.status, f.note FROM life_event e "
                      "JOIN fact f ON f.id = e.fact LEFT JOIN place p ON p.id = e.place WHERE person = :s"),
+        "gender": [r["value"] for r in rows("SELECT value FROM gender g JOIN fact f ON f.id = g.fact WHERE person = :s "
+                                            "AND f.status IN ('imported', 'accepted')")],
+        "roles": rows("SELECT role, office, since, until FROM role r JOIN fact f ON f.id = r.fact WHERE person = :s "
+                      "AND f.status IN ('imported', 'accepted')"),
+        "ties": rows("SELECT l.kind, l.person \"from\", l.other_person \"to\", p.name FROM link l JOIN fact f ON f.id = l.fact "
+                     "JOIN person p ON p.id = iif(l.person = :s, l.other_person, l.person) "
+                     "WHERE :s IN (l.person, l.other_person) AND f.status IN ('imported', 'accepted')"),
         # Keeping a saint's feast is venerating them, so observances count too.
         "venerated_by": rows(f"""{MINE} SELECT church, max(status) status, max(title) title, max(glorified) glorified
             FROM (SELECT church, v.status, title, glorified FROM mine CROSS JOIN veneration v ON person = mine.id

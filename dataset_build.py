@@ -165,6 +165,37 @@ def confirmed(facts: Iterable[dict]) -> Set[str]:
         if _is_orthodox(v["church"]) and v["veneration"] != "not_venerated"}
 
 
+_WROTE = {"writer", "hymnographer"}
+# What can shape the church without writing. A person must have seen the source that says so.
+_SHAPED = {"teacher", "founder", "bishop", "abbot", "abbess", "deaconess", "ruler"}
+
+
+def reasons(people: Iterable[dict], facts: Iterable[dict]) -> Dict[str, Set[str]]:
+    """{person: why they belong in the data set}, by these facts; who has no reason is missing.
+    Being tied to somebody counts only if that one has a reason of their own."""
+    facts = list(facts)
+    out = defaultdict(set)
+    for p in people:
+        if p["sainthood"] == "confirmed":
+            out[p["id"]].add("venerated")
+    for r in _live(facts, "role"):
+        if r["role"] in _WROTE:
+            out[r["person"]].add("wrote")
+        elif r["role"] in _SHAPED and r["status"] == "accepted":
+            out[r["person"]].add("shaped")
+    own = set(out)
+    for x in _live(facts, "link"):
+        for one, other in ((x["person"], x["other_person"]), (x["other_person"], x["person"])):
+            if other in own and one not in own:
+                out[one].add("linked")
+    return dict(out)
+
+
+def included(people: Iterable[dict], facts: Iterable[dict]) -> List[dict]:
+    return [{"record": "included_for", "person": id_, "reason": why}
+            for id_, whys in sorted(reasons(people, facts).items()) for why in sorted(whys)]
+
+
 def build(saints: List[dict], claims: List[dict], bios: List[dict],
           decisions: Dict[str, dict], known_ids: List[dict], icons: Iterable[dict] = ()) -> Built:
     corrections = curation.corrections(decisions)
@@ -397,8 +428,6 @@ def build(saints: List[dict], claims: List[dict], bios: List[dict],
         person["sainthood"] = ruled.get("sainthood") or (
             "confirmed" if person["id"] in saints_now else "candidate")
         person["sainthood_note"] = ruled.get("note")
-        if person["sainthood"] == "confirmed":
-            plain.append({"record": "included_for", "person": person["id"], "reason": "venerated"})
 
     for person, id_ in zip(people, chosen):
         sid, qid = person["id"], row[id_]["qid"]
@@ -432,6 +461,7 @@ def build(saints: List[dict], claims: List[dict], bios: List[dict],
     for key, f in facts.items():
         if f["status"] == "imported" and (key, digest(f)) in signed_off:
             f["status"] = "accepted"
+    plain += included(people, facts.values())
     used -= {written[f"fact:{fact_id}"] for fact_id in failed}
     used |= {k for k in decisions if curation.checked_person(k)
              and saint_ids.final(known_ids, curation.checked_person(k)) in ids}

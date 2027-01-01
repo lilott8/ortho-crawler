@@ -102,6 +102,15 @@ CREATE TABLE link (                   -- from who gave to who received, so it ru
     kind TEXT NOT NULL,               -- read: person <kind> other_person
     other_person TEXT NOT NULL REFERENCES person(id), CHECK (person != other_person)
 );
+CREATE TABLE role (                   -- what somebody was or did
+    fact TEXT PRIMARY KEY REFERENCES fact(id), person TEXT NOT NULL REFERENCES person(id),
+    role TEXT NOT NULL, office TEXT,  -- 'bishop', 'Bishop of York'
+    since TEXT, until TEXT
+);
+CREATE TABLE gender (
+    fact TEXT PRIMARY KEY REFERENCES fact(id), person TEXT NOT NULL REFERENCES person(id),
+    value TEXT NOT NULL CHECK (value IN ('female', 'male'))
+);
 CREATE TABLE text (
     fact TEXT PRIMARY KEY REFERENCES fact(id), person TEXT NOT NULL REFERENCES person(id),
     kind TEXT NOT NULL CHECK (kind IN ('life', 'summary')), language TEXT NOT NULL,
@@ -129,5 +138,7 @@ CREATE INDEX life_event_person ON life_event (person);
 CREATE INDEX commemoration_saint_person ON commemoration_saint (person);
 CREATE INDEX link_person ON link (person);
 CREATE INDEX link_other_person ON link (other_person);
+CREATE INDEX role_person ON role (person);
+CREATE INDEX gender_person ON gender (person);
 CREATE INDEX observance_commemoration ON observance (commemoration);
 CREATE INDEX evidence_fact ON evidence (fact);

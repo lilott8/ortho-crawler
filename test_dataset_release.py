@@ -220,6 +220,48 @@ def test_held_words_never_name_anybody():
         assert b"Pionius" not in b"\n".join(files.values()), "nor as the title of an entry without a day"
 
 
+def test_who_else_is_released():
+    """People who aren't confirmed saints, for what else brings them in."""
+    page = {"locator": "https://x", "retrieved": "2026-12-30"}
+
+    def lines(files, name):
+        return [json.loads(x) for x in files[f"records/{name}.jsonl"].splitlines()]
+    tie = {"record": "link", "person": "s000004", "kind": "taught", "other_person": "s000001",
+           "evidence": [{"source": "patristic.io", **page}]}
+    key = "fact:link:s000004:taught:s000001"
+    with tempfile.TemporaryDirectory() as d:
+        place = Place(d)
+        before = place.release()
+        place.settle("patristic.io", may_release="unknown", show=True, on="2027-01-05")
+        curation.append(place.decisions, {key: {"record": tie}})
+        files = place.release("0.2.0")
+        who = {p["id"]: p for p in lines(files, "person")}
+        assert who["s000004"]["sainthood"] == "candidate"
+        assert ("s000004", "linked") in {(r["person"], r["reason"]) for r in lines(files, "included_for")}
+        assert {r["person"] for r in lines(files, "included_for")} == set(who), "nobody without a reason"
+        assert "s000004" not in {json.loads(x)["id"] for x in files["saints.jsonl"].splitlines()}
+        assert json.loads(files["saints.jsonl"].splitlines()[0])["ties"] == [
+            {"kind": "taught", "from": "s000004", "to": "s000001", "name": "Undecided"}]
+        with open(os.path.join(d, "released.txt"), encoding="utf-8") as fh:
+            assert "s000004" not in fh.read(), "the list of saints stays one"
+
+        curation.append(place.decisions, {key: {"record": {**tie, "status": "suggested"}}})
+        assert "s000004" not in {p["id"] for p in lines(place.release("0.2.1"), "person")}, "suggested releases nobody"
+        curation.append(place.decisions, {key: {"record": tie}})
+        place.settle("patristic.io", **HOLD)
+        files = place.release("0.3.0")
+        assert lines(files, "person") == lines(before, "person"), "gone with the tie; Nicholas stays"
+
+        # A saint whose calendar is held, but who has another reason, is released as what is left.
+        writer = {"record": "role", "person": "s000005", "role": "writer", "evidence": [{"source": "wikidata", **page}]}
+        curation.append(place.decisions, {"fact:role:s000005:writer": {"record": writer},
+                                          "name:s000005": {"name": "Pionius"}})
+        place.settle("orthocal.info", **HOLD)
+        files = place.release("0.4.0", allow_losses=True)
+        assert {p["id"]: p["sainthood"] for p in lines(files, "person")}["s000005"] == "candidate"
+        assert {r["reason"] for r in lines(files, "included_for") if r["person"] == "s000005"} == {"wrote"}
+
+
 def test_icons():
     def records(files, name):
         return [json.loads(x) for x in files[f"records/{name}.jsonl"].splitlines()]

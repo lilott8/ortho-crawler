@@ -67,7 +67,7 @@ def _says(r: dict, places: Dict[str, dict]) -> str:
     fields = {"name": ("text", "kind"), "life_event": ("kind", "date", "place", "manner"),
               "veneration": ("church", "veneration", "title", "glorified"),
               "observance": ("day", "church", "occasion"), "classification": ("type",),
-              "link": ("kind", "other_person"), "depicts": ("icon",)}[kind]
+              "link": ("kind", "other_person"), "role": ("role", "office", "since", "until"), "gender": ("value",), "depicts": ("icon",)}[kind]
     return " · ".join(places[r[f]]["name"] if f == "place" and r[f] in places else str(r[f])
                       for f in fields if r.get(f))
 
@@ -81,7 +81,7 @@ class Model:
         self.released = released
         # Who and what a release would have: confirmed, and not resting on a source held back.
         self.next = {r["id"]: r["name"] for r in dataset_release._public(built)
-                     if r["record"] == "person" and not r.get("merged_into")}
+                     if r["record"] == "person" and r["sainthood"] == "confirmed" and not r.get("merged_into")}
         self.unsettled = dataset_release.unsettled(built)
         self.written = _follow_merges(decisions, known)
         self.passed = passed(decisions, known)
