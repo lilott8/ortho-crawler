@@ -589,14 +589,14 @@ answer "what should I read about spiritual warfare?". Switch it on with `books.e
   the library's subject headings, and the books of modern writers Wikidata lacks: those with an
   English title that isn't a longer form of one we have.
 - **`openlibrary`** (license unknown, so flagged): its two monthly files, 3.4 GB, which you download
-  into `books.openlibrary_folder` (`scraper.conf` has the addresses); without them it is passed
+  into `books.openlibrary_folder` (`scraper.conf` has the addresses; keep the date in the names); without them it is passed
   over. It never brings in a book: one only it has is listed on the writer's page, to add with a
   click. Its subjects only suggest topics.
 
 `books.only` reads just some authors. When a source can't be read, what it said before stays.
 
 **Where to read a work** is our own list too, `dataset/readings.jsonl`: one line for each work in
-CCEL's old English volumes of the Fathers, paired by a program. Under the same title it counts;
+CCEL's old English volumes of the Fathers, paired by Claude, not by a person. Under the same title it counts;
 otherwise the site asks "Is this where to read it?". Add lines by hand for other places.
 
 **Topics** are our own list, `dataset/topics.jsonl`: a meaning, the words people use, title words

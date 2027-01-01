@@ -271,6 +271,9 @@ async def _run():
             write(files, "works", [book("OL5W", "Ladder", "OL1A")], "2027-01-31", cut=20)
             await ws.run_books(cfg, db, net, net)
             assert await stored() == after, "a file that ends early takes nothing away"
+            write(files, "works", [book("OL77W", "Else", "OL9A")], "2027-02-28")
+            await ws.run_books(cfg, db, net, net)
+            assert await stored() == after, "nor does one with next to nothing in it"
             cfg.books.only, cfg.books.openlibrary_folder = [], os.path.join(d, "none")
 
             # Stopped halfway, it goes on with who wasn't read yet.

@@ -186,7 +186,7 @@ per-field reducer materializes the winners into `saints.*`. Modules:
   forbid bulk use. An author is ours by an id, never by a name; take titles and subjects only, no descriptions. Self-check: `test_open_library.py`.
 - `works.py` — from those to works, inside `dataset_build.build`. Same id or a `work:` decision joins; a library book joins
   a work of the same author only when exactly one has its title. Of a modern writer the Library of Congress also adds English titles
-  Wikidata lacks; Open Library adds none, only `Works.leads`. `dataset/readings.jsonl` (ours, by hand) says where a work can be
+  Wikidata lacks; Open Library adds none, only `Works.leads`. `dataset/readings.jsonl` (our own list, paired by Claude, to be checked on the site) says where a work can be
   read, as `edition` facts: `imported` only under the same title. A book never brings in its author. Work ids
   (`w`) are permanent, in `dataset/work_ids.jsonl`, which only a release or a decision naming one fills.
   Self-check: `test_works.py`.

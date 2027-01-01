@@ -50,6 +50,8 @@ def test_whose():
     assert not whose(author("OL1A", birth_date="1850")) and not whose(author("OL1A", death_date="March 3, 1700")), "a namesake"
     assert whose(author("OL1A", birth_date="13 September 1921", death_date="c. 1985"))
     assert whose(author("OL3A", birth_date="ca. 295", death_date="373")), "years before 1000"
+    assert not whose(author("OL1A", remote_ids={"wikidata": "Q999"})) and not whose(author("OL8A", remote_ids={"wikidata": "Q999", "viaf": "52"})), "somebody else, it says"
+    assert whose(author("OL1A", birth_date="340 B.C."))
     assert whose(author("OL1A", birth_date="unknown", remote_ids=None))
 
 
@@ -75,6 +77,7 @@ def test_files():
         refused(lambda: ol.newest(d, "authors"), "ol_dump_authors")
         refused(lambda: ol.newest(d + "/none", "authors"), "ol_dump_authors")
         write(d, "authors", [author("OL1A")], "2026-11-30")
+        write(d, "authors", [author("OL1A")], "latest")
         path = write(d, "authors", [author(f"OL{n}A") for n in range(1, 3000)])
         assert ol.newest(d, "authors") == path
         assert len(list(ol.lines(path, "author", lambda line: b"OL7" in line))) == 111, "only lines asked for are read"
@@ -88,6 +91,8 @@ def test_files():
         assert not list(ol.lines(empty, "work", bool)), "a broken line is passed over"
         write(d, "authors", [author("OL1A"), author("OL9A")])
         write(d, "works", [book("OL7W", "For the Life of the World", "OL1A"), book("OL9W", "Else", "OL9A")], "2027-02-28")
+        with gzip.open(os.path.join(d, "ol_dump_authors_2027-03-31.txt.gz"), "wt") as fh:
+            fh.write("/type/author\t/authors/OL1A\t1\tx\t" + json.dumps(author("OL1A")) + "\nhalf a line\n")
         pages = ol.read(d, OURS)
         assert [v["ref"] for them in pages.values() for _, v in them] == ["openlibrary.org:OL7W"]
 

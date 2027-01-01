@@ -290,6 +290,46 @@ def test_open_library():
     assert not [r for r in twice.records if r["record"] == "work_external_id" and r["scheme"] == "openlibrary.org"]
 
 
+def test_open_library_and_others():
+    def titled(b):
+        return sorted(r["title"] for r in b.records if r["record"] == "work")
+    day = "The Light of Day"
+    key = "work:openlibrary.org:OL1A light of day"
+    # One record by two of ours.
+    both = [open_book(3, day, NICHOLAS), open_book(3, day, "wikidata:Q100", author="OL2A")]
+    b = made([LIBANIUS, work(7, day, NICHOLAS), work(8, day, "wikidata:Q100"), *both])
+    assert titled(b) == [day, day] and not any(r.get("scheme") == "openlibrary.org" for r in b.records), "which one, nobody knows"
+    b = made([LIBANIUS, work(7, day, NICHOLAS), *both])
+    assert titled(b) == [day] and len(facts(b, "authorship")) == 2 and not b.works.leads
+    b = made([LIBANIUS, *both])
+    assert len({x["person"] for x in b.works.leads}) == 2 and not titled(b), "offered to each"
+    assert titled(made([LIBANIUS, *both], **{f"work:{b.works.leads[1]['ref']}": {"new": True}})) == [day]
+    # An id handed out doesn't let it in later: only a person does.
+    one = made([work(7, "On Prayer", NICHOLAS), open_book(1, "On Prayer", NICHOLAS)])
+    assert titled(made([work(7, "Concerning Prayer", NICHOLAS), open_book(1, "On Prayer", NICHOLAS)], one.new_works)) == ["Concerning Prayer"]
+    added = made([work(7, "Letters", NICHOLAS), open_book(1, day, NICHOLAS)], **{key: {"new": True}})
+    assert titled(added) == ["Letters", day]
+    undone = made([work(7, "Letters", NICHOLAS), open_book(1, day, NICHOLAS)], added.new_works)
+    assert titled(undone) == ["Letters"] and len(undone.works.leads) == 1
+    # Added, and then the library has it too, or another record of his does.
+    for other in (lived(1900, 1980, holding(5, day, NICHOLAS)), open_book(6, day, NICHOLAS, author="OL0A")):
+        for known in ((), added.new_works):
+            assert titled(made([work(7, "Letters", NICHOLAS), open_book(1, day, NICHOLAS), other], known, **{key: {"new": True}})) == ["Letters", day]
+
+
+def test_what_was_left_out_stays_out():
+    day, mine = "The Light of Day", lived(1900, 1980, holding(5, "The Light of Day", NICHOLAS))
+
+    def there(*records, **decisions):
+        b = made([work(7, "On Prayer", NICHOLAS), *records, mine, open_book(1, day, NICHOLAS)], **decisions)
+        return day in {r["title"] for r in b.records if r["record"] == "work"} or bool(b.works.leads)
+    assert there()
+    assert not there(work(8, day, NICHOLAS), **{"work:wikidata:Q8": {"nobook": True}})
+    assert not there(work(8, day, NICHOLAS, part_of="wikidata:Q7")) and not there(work(8, day, NICHOLAS, **{"is": "song"}))
+    assert not there(**{"work:openlibrary.org:OL1A light of day": {"nobook": True}})
+    assert not there(**{"work:id.loc.gov:n1 light of day": {"nobook": True}})
+
+
 def reading(ref, title, at="https://ccel.org/a"):
     return rec("ccel.org", "reading", {"work": ref, "title": title, "read_at": at, "language": "en", "rights": "public_domain"}, at)
 

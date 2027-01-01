@@ -29,7 +29,7 @@ _THEIR_IDS = re.compile(rb'"wikidata": ?"(Q\d+)"|"viaf": ?"(\d+)"')
 
 def newest(folder: str, kind: str) -> str:
     """``kind``: authors or works. The date in the name counts."""
-    found = sorted(glob.glob(os.path.join(folder, f"ol_dump_{kind}_*.txt.gz")))
+    found = sorted(glob.glob(os.path.join(folder, f"ol_dump_{kind}_[0-9]*.txt.gz")))
     if not found:
         raise ValueError(f"there is no ol_dump_{kind}_<date>.txt.gz in {folder}")
     return found[-1]
@@ -64,7 +64,7 @@ def lines(path: str, kind: str, wanted: Callable[[bytes], object]) -> Iterator[d
 
 
 def _year(text: object) -> Optional[int]:
-    found = re.findall(r"\b\d{3,4}\b", text) if isinstance(text, str) else ()
+    found = re.findall(r"\b\d{3,4}\b", text) if isinstance(text, str) and not re.search(r"(?i)\bb\.? ?c", text) else ()
     return int(found[0]) if len(found) == 1 else None
 
 
@@ -79,12 +79,14 @@ def whose(authors: Iterable[dict], people: Dict[str, dict]) -> Dict[str, str]:
             by[f"viaf:{number}"].add(ref)
     out = {}
     for a in authors:
-        id_, theirs = a["key"].rsplit("/", 1)[-1], a.get("remote_ids") if isinstance(a.get("remote_ids"), dict) else {}
+        id_, theirs = a["key"].rsplit("/", 1)[-1], a.get("remote_ids") if isinstance(a.get("remote_ids"), dict) else {}      # whom Open Library says it is
         one = f"wikidata:{theirs.get('wikidata')}"
         them = by.get(id_, set()) | ({one} & people.keys()) or by.get(f"viaf:{theirs.get('viaf')}", set())
         if not them:
             continue
         ref = min(them)
+        if theirs.get("wikidata") and one != ref:
+            them = them | {one}
         years = zip(people[ref]["lived"], (_year(a.get("birth_date")), _year(a.get("death_date"))))
         if len(them) > 1 or any(x is not None and y is not None and abs(x - y) > YEARS_OFF for x, y in years):
             log.warning("[books] Open Library's %s (%s) isn't used: %s.", a.get("name"), id_,
@@ -124,7 +126,7 @@ def read(folder: str, people: Dict[str, dict]) -> Dict[str, List[tuple]]:
     numbers = {x.encode() for p in people.values() for x in p["viaf"]} | {ref.split(":")[1].encode() for ref in people}
 
     def may_be_ours(line: bytes) -> bool:
-        return line.split(b"\t", 2)[1][9:] in ids or any((q or v) in numbers for q, v in _THEIR_IDS.findall(line))
+        return b"".join(line.split(b"\t", 2)[1:2])[9:] in ids or any((q or v) in numbers for q, v in _THEIR_IDS.findall(line))
     authors = whose(lines(paths[0], "author", may_be_ours), people)
     wanted = {x.encode() for x in authors}
     return books(lines(paths[1], "work", lambda line: not wanted.isdisjoint(_AUTHOR.findall(line))), authors, people)

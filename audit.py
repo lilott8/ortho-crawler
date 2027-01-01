@@ -393,7 +393,7 @@ class Model:
               "then it is asked again.", [t["id"] for t in rows if t["state"] in ("undecided", "changed")]),
             q("work_topics", "warning", "about", "Is this book about this?", "Its title suggests it. Topics our questions ask about come first.",
               [x[-1] for x in suggested]),
-            q("read", "warning", "read", "Is this where to read it?", "A program paired them by what they are about, under different titles.",
+            q("read", "warning", "read", "Is this where to read it?", "Claude paired them by what they are about; the titles differ.",
               [r["id"] for r in self.reads() if r["status"] == "suggested"]),
             q("works", "warning", "shelf", "Books to settle", "Pages that may be a book, books by somebody we lack, and one author's books with the same title.",
               [x["id"] for x in shelf if x["waiting"]]),

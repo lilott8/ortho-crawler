@@ -9,7 +9,7 @@ Status: **Tasks 1 to 5 built 2027-01-01;** "What came out" below says how they d
 | | Expected | Measured |
 |---|---|---|
 | 1. New works of modern writers | 233 | 231; Ware 7, Florovsky 6. In 50 picked at random and read, every title is by its author; a few are anthologies or letters |
-| 3. Open Library, 37 writers | 199 works joined | 331, as the 231 new ones and the library's own count too. 72 works would gain a suggested topic if all topics were approved. No new work, 284 leads. A million lines take 1.3 s |
+| 3. Open Library, 37 writers | 199 works joined | 331, as the 231 new ones and the library's own count too. 72 works would gain a suggested topic if all topics were approved. No new work, 283 leads. A million lines take 1.3 s |
 | 4. CCEL | not known | 134 works paired by reading; 26 have the same title and count, 108 wait for a yes or no |
 | 5. A save on the site | 5.2 s, at most 0.3 more | 5.6 to 5.7 s, with Open Library's 2,420 rows of 37 writers |
 
@@ -20,6 +20,8 @@ Status: **Tasks 1 to 5 built 2027-01-01;** "What came out" below says how they d
 - Task 3: no leads by an author's name, and no `"openlibrary"` in a `person:` decision. Nearly everybody has an id by Wikidata, by Open Library's own word or by VIAF. If wrong: a writer without one gets nothing from there until somebody gives them an id in Wikidata. Without the two files it is passed over with a line in the log.
 - Task 4: no crawler. These volumes are from the 1890s and don't change, their tables of contents each look different, and only 16 of 98 titles match by themselves. So `dataset/readings.jsonl` names 134 works with CCEL's title and address: paired once by reading, checked by the site's questions. If wrong: a new volume has to be added by hand. Nothing floods the queue of books. The volumes' XML has the later works as `<div1 id="vii" title="…">`, at `https://ccel.org/ccel/schaff/npnf204/npnf204.vii.html`.
 - Task 5: no `works:ccel.org` sample, as each pair is asked; no count of modern books in the overview.
+
+- After the review: a record by two of our writers is one book; a title left out here (no book, a song, a part) isn't brought back by a library; what a person added comes first, so a second library joins it; an id handed out doesn't let an Open Library book in later; Open Library's word that an author is somebody else stops the match; years known only to a century aren't used.
 
 **Goal:** Modern Orthodox writers get the books they wrote, old books get a place where they can be read for free, and each of these says where it comes from.
 

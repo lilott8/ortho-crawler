@@ -168,6 +168,13 @@ def gather(records: List[dict], place_of: Dict[str, str], known: List[dict], dec
             for other in r["value"].get("same", ()):
                 if other in said and not apart(ref, other) and not apart(other, ref):
                     groups.join(ref, other)
+    records_of = defaultdict(list)              # a library's record by two of our writers is on both shelves
+    for ref, them in shelf.items():
+        for r in them:
+            records_of[r["value"]["ref"]].append(ref)
+    for ref, *others in records_of.values():
+        for other in others:
+            groups.join(ref, other)
     for ref, d in ruling.items():
         if "is" in d:
             there = [x for x in map(_as_ref, keys_of.get(saint_ids.final(now, d["is"]), ())) if x in said or x in shelf]
@@ -181,6 +188,11 @@ def gather(records: List[dict], place_of: Dict[str, str], known: List[dict], dec
 
     # Which of them are works by somebody here.
     left_out, undecided, leads, good, books = Counter(), [], [], {}, []
+    refused = defaultdict(set)                  # person -> titles left out here, which no library brings back
+
+    def refuse(family: List[str]) -> None:
+        for person in authors(family):
+            refused[person] |= {plain_title(text) for text, _, _ in names(family)}
     for family in families:
         refs, why = [x for x in family if x in said], None
         if "nobook" in ruled[family[0]]:
@@ -193,6 +205,8 @@ def gather(records: List[dict], place_of: Dict[str, str], known: List[dict], dec
             why = kinds[0] if kinds and "work" not in kinds else None
         if why:
             left_out[why] += 1
+            if why != "edition":                # which may be all Wikidata has of a book
+                refuse(family)
         elif "new" in ruled[family[0]] or authors(family):
             good[family[0]] = family
         elif any(r["value"]["by"] for x in refs for r in said[x]):
@@ -218,6 +232,7 @@ def gather(records: List[dict], place_of: Dict[str, str], known: List[dict], dec
     if parts:
         left_out["part"] = len(parts)
     for first in parts:
+        refuse(good[first])
         del good[first]
 
     # The library's books: with the one work of that author and title, or by themselves if Wikidata
@@ -235,19 +250,22 @@ def gather(records: List[dict], place_of: Dict[str, str], known: List[dict], dec
     def adds(family: List[str]) -> bool:
         them = [r["value"] for ref in family for r in shelf[ref]]
         return any(modern(v.get("lived")) and in_english(v["title"]) for v in them) and not any(
+            plain_title(v["title"]) in refused[place_of[v["by"]]] for v in them) and not any(
             longer(plain_title(v["title"]), text) for v in them for text in theirs[place_of[v["by"]]])
+    books.sort(key=lambda family: "new" not in ruled[family[0]])     # what a person added first, for the others to join
     for family in books:
         found = {first for ref in family for r in shelf[ref]
                  for first in by_title.get((place_of[r["value"]["by"]], plain_title(r["value"]["title"])), ())}
-        opened, here = family[0].startswith(OPEN), any(k in line["keys"] for k in family for line in now.values())
+        here = any(k in line["keys"] for k in family for line in now.values())
         if "new" not in ruled[family[0]] and len(found) == 1:
             good[found.pop()] += family
-        elif opened and not here and not {"new", "is"} & ruled[family[0]]:
-            v = min((r["value"] for ref in family for r in shelf[ref]), key=lambda v: _order(v["ref"]))
+        elif family[0].startswith(OPEN) and "new" not in ruled[family[0]]:      # an id handed out earlier is no reason either
             if found or not adds(family):
                 left_out["only Open Library has it"] += 1
             else:
-                leads.append({"ref": family[0], "person": place_of[v["by"]], "title": v["title"], "url": page_of(v["ref"])})
+                for person, them in authors(family).items():
+                    v = them[0][1]["value"]
+                    leads.append({"ref": shelf_ref(v), "person": person, "title": v["title"], "url": page_of(v["ref"])})
         elif "new" not in ruled[family[0]] and found:
             report["two_titles"].append(f"{names(family)[0][0]} ({family[0]})")
         elif {"new", "is"} & ruled[family[0]] or here \

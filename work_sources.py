@@ -158,7 +158,7 @@ def lived(entity: dict) -> List[Optional[int]]:
     def year(prop: str) -> Optional[int]:
         for s in saint_life.best(entity, prop):
             value = saint_life.value_in(s)
-            if value and value.get("precision", 0) >= 7:        # a century or better
+            if value and value.get("precision", 0) >= 8:        # a decade or better
                 return int(re.match(r"[+-]\d+", value["time"])[0])
         return None
     return [year("P569"), year("P570")]
@@ -294,9 +294,12 @@ async def _openlibrary(config, db, http: Http, _) -> None:
     writers = {f"wikidata:{q}": {"ids": {x for x in ids(e, "P648") if x.endswith("A")}, "viaf": ids(e, "P214"), "lived": lived(e)}
                for q, e in entities.items()}
     pages = await asyncio.to_thread(open_library.read, folder, writers)
+    before = await _rows(db, "openlibrary.org")
+    if 2 * sum(map(len, pages.values())) < len(before):
+        raise ValueError(f"{sum(map(len, pages.values()))} titles, where there were {len(before)}")
     source = await db.upsert_source(name="openlibrary.org", base_license="unknown", attribution_template=None,
                                     requires_per_item_check=False, notes="Open Library: titles and subjects.")
-    keep = {r["locator"] for r in await _rows(db, "openlibrary.org") if r["value"]["by"] not in writers}     # not answered for
+    keep = {r["locator"] for r in before if r["value"]["by"] not in writers}     # not answered for
     await _store(db, "openlibrary.org", source.source_id, pages, "unknown", {}, "openlibrary.org", keep - pages.keys())
     log.info("[books] Open Library: %d titles of %d writers; %d writers not found there.", sum(map(len, pages.values())),
              len({v["by"] for them in pages.values() for _, v in them}), len(writers) - len({v["by"] for them in pages.values() for _, v in them}))
