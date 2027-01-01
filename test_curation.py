@@ -157,6 +157,19 @@ def test_damaged_line_is_named():
             raise AssertionError("a bad decision must be refused")
 
 
+def test_what_an_icon_shows():
+    key, yes = "icon:0123456789ab", {"status": "approved", "name": "x", "saints": []}
+    for good in ({}, {"saints": ["saint:Q1"], "feasts": ["c-0123456789ab"]}, {"nobody": True}):
+        curation.check(key, {**yes, **good})
+    for bad in ({"nobody": True, "saints": ["saint:Q1"]}, {"nobody": True, "feasts": ["c-0123456789ab"]},
+                {"feasts": ["Nativity"]}, {"feasts": "c-0123456789ab"}, {"nobody": "yes"}):
+        try:
+            curation.check(key, {**yes, **bad})
+        except ValueError:
+            continue
+        raise AssertionError(f"must be refused: {bad}")
+
+
 def test_checked_person():
     assert [curation.checked_person(k) for k in (
         "checked:s000001", "checked:p000001", "checked:icon:0123456789ab", "name:s000001")] == [
@@ -387,5 +400,6 @@ if __name__ == "__main__":
     test_pairs()
     test_export()
     test_checked_person()
+    test_what_an_icon_shows()
     test_a_refused_source_leaves_the_app()
     print("curation self-check OK")

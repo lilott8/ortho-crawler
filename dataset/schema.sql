@@ -108,6 +108,21 @@ CREATE TABLE text (
     body TEXT NOT NULL CHECK (body != ''), license TEXT NOT NULL CHECK (license != ''),
     attribution TEXT NOT NULL CHECK (attribution != '')
 );
+CREATE TABLE icon (                   -- a picture we may show; the file itself isn't here
+    id          TEXT PRIMARY KEY,     -- as in the app
+    name        TEXT NOT NULL,
+    title       TEXT,                 -- what its source calls it
+    license     TEXT NOT NULL CHECK (license != ''),
+    attribution TEXT NOT NULL CHECK (attribution != ''),
+    url         TEXT NOT NULL,        -- the page to credit
+    image       TEXT NOT NULL,
+    source      TEXT NOT NULL REFERENCES source(id)
+);
+CREATE TABLE depicts (                -- somebody, or a feast
+    fact TEXT PRIMARY KEY REFERENCES fact(id), icon TEXT NOT NULL REFERENCES icon(id),
+    person TEXT REFERENCES person(id), commemoration TEXT REFERENCES commemoration(id),
+    CHECK ((person IS NULL) != (commemoration IS NULL))
+);
 
 CREATE INDEX name_person ON name (person);
 CREATE INDEX life_event_person ON life_event (person);

@@ -9,11 +9,13 @@ import hashlib
 import os
 import tempfile
 
+import curation
 import dataset
 import dataset_sources
 import saint_ids
 from config import DatabaseConfig
-from dataset_build import build, names_one_person, occasion_of
+from dataset_build import _entry_id, build, names_one_person, occasion_of
+from dataset import fact_key
 from saint_ledger import Claim, SaintLedger
 from storage import create_storage
 
@@ -328,6 +330,42 @@ def test_decisions_follow_a_merge():
     built, conn = ruled(**{old: {"sainthood": "not_a_saint", "note": "x"}, new: {"sainthood": "candidate", "note": "y"}})
     assert conn.execute("SELECT sainthood_note FROM person WHERE id = ?", (nicholas,)).fetchone() == ("y",)
     assert built.report["unused"] == [old]
+
+
+def test_icons():
+    saints, claims, bios, decisions = example()
+    known = build(saints, claims, bios, decisions, []).new_ids
+    nicholas = next(x["id"] for x in known if "Q1" in x["keys"])
+    nativity = _entry_id("Nativity of Christ")
+
+    def icon(uri, **more):
+        return {"uri": uri, "title": "Icon", "description": "https://page", "license": "by", "attribution": "Museum",
+                "crawl_status": "approved", "quarantine_reason": None, "local_path": "/x/ab.jpg", "source": "openverse", **more}
+
+    key = curation.icon_key
+    icons = [icon("u1"), icon("u2"), icon("u3", source="met_api", description="Plaque"), icon("u4", crawl_status="quarantined"),
+             icon("u5", attribution=None)]
+    yes = {"status": "approved", "name": "Shown", "saints": []}
+    given = {**decisions, key("u1"): {**yes, "saints": ["saint:Q1"], "feasts": [nativity]}, key("u3"): {**yes, "nobody": True},
+             key("u4"): yes, key("u5"): yes}
+
+    def built(more=(), rows=saints, said=claims):
+        b = build(rows, said, bios, {**given, **dict(more)}, known, icons)
+        load(b.records)
+        return b, {fact_key(r): r for r in b.records if r["record"] == "depicts"}
+    b, shown = built()
+    assert [r for r in b.records if r["record"] == "icon"] == [
+        {"record": "icon", "id": key("u1"), "name": "Shown", "title": "Icon", "license": "by", "attribution": "Museum",
+         "url": "https://page", "image": "u1", "source": "openverse"},
+        {"record": "icon", "id": key("u3"), "name": "Shown", "title": "Icon", "license": "by", "attribution": "Museum",
+         "url": "u3", "image": "u3", "source": "met_api"}], "not the undecided, held or uncredited one"
+    assert set(shown) == {f"depicts:{key('u1')}:{nicholas}", f"depicts:{key('u1')}:{nativity}"}
+    assert {(f["status"], f["evidence"][0]["source"]) for f in shown.values()} == {("accepted", "decisions")}
+    assert not b.report["unused"]
+
+    for lost in ({"saints": ["saint:Q999"]}, {"feasts": ["c-0123456789ab"]}):
+        b, shown = built({key("u1"): {**yes, **lost}})
+        assert not shown and b.report["unused"] == [key("u1")], "what it showed is gone; somebody should look"
 
 
 def test_sign_off():

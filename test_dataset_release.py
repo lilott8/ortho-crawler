@@ -11,7 +11,7 @@ import tempfile
 
 import curation
 import saint_ids
-from dataset_build import Built
+from dataset_build import Built, _entry_id
 from dataset_release import _public, run_dataset
 from test_dataset_build import example
 
@@ -19,7 +19,10 @@ from test_dataset_build import example
 class Db:
     """What the database would answer."""
     def __init__(self, saints, claims, bios):
-        self.saints, self.claims, self.bios = saints, claims, bios
+        self.saints, self.claims, self.bios, self.icons = saints, claims, bios, []
+
+    async def audit_icons(self):
+        return self.icons
 
     async def all_saint_names(self, include_merged):
         return self.saints
@@ -215,6 +218,36 @@ def test_held_words_never_name_anybody():
         files = place.release(allow_losses=True)
         del files["CHANGES.md"]
         assert b"Pionius" not in b"\n".join(files.values()), "nor as the title of an entry without a day"
+
+
+def test_icons():
+    def records(files, name):
+        return [json.loads(x) for x in files[f"records/{name}.jsonl"].splitlines()]
+
+    with tempfile.TemporaryDirectory() as d:
+        place = Place(d)
+        place.db.icons = [{"uri": u, "title": "Icon", "description": None, "license": "PD", "attribution": "Museum",
+                           "crawl_status": "approved", "quarantine_reason": None, "local_path": "/x", "source": "met_api"}
+                          for u in ("u1", "u2", "u3")]
+        one, two, three = (curation.icon_key(u) for u in ("u1", "u2", "u3"))
+        yes, nativity = {"status": "approved", "name": "Shown"}, _entry_id("Nativity of Christ")
+        curation.append(place.decisions, {one: {**yes, "saints": ["saint:Q1"]}, two: {**yes, "saints": ["saint:Q8"]},
+                                          three: {**yes, "saints": [], "feasts": [nativity]}})
+        files = place.release()
+        assert {r["id"] for r in records(files, "icon")} == {one, two, three}
+        assert {(r["icon"], r["person"], r["commemoration"]) for r in records(files, "depicts")} == {
+            (one, "s000001", None), (three, None, nativity)}, "Undecided isn't released, the icon is"
+        assert "met_api" in {r["id"] for r in records(files, "source")}
+        place.settle("orthocal.info", **HOLD)
+        files = place.release(allow_losses=True)
+        assert len(records(files, "icon")) == 3 and [r["icon"] for r in records(files, "depicts")] == [one]
+        place.db.icons[0]["source"] = "somewhere"
+        assert "somewhere (1 fact" in refuse(place.release), "a source nobody registered is flagged for icons too"
+        place.db.icons[0]["source"] = "met_api"
+        place.settle("met_api", may_release="no", terms="Refused.", on="2027-01-05")
+        files = place.release()
+        assert not records(files, "icon") and not records(files, "depicts")
+        assert "met_api" not in files["records/source.jsonl"].decode()
 
 
 def test_everything_is_described():

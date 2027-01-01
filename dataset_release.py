@@ -70,10 +70,14 @@ def _public(built: Built) -> List[dict]:
     about = ("person", "other_person", "group", "member")
     plain = [{**r, "name": names[r["id"]] or names[main(r["id"])]} if r["record"] == "person" else r
              for r in built.records if "evidence" not in r and (r["record"] != "person" or r["id"] in ids)
-             and not (r["record"] == "commemoration" and r["id"] in gone)]
-    out = [r for r in plain + facts if all(r[f] in ids for f in about if f in r)]
+             and not (r["record"] == "commemoration" and r["id"] in gone)
+             and not (r["record"] == "icon" and dataset_sources.standing(r, sources[r["source"]]) in ("no", "held"))]
+    icons = {r["id"] for r in plain if r["record"] == "icon"}
+    out = [r for r in plain + facts if all(r[f] in ids for f in about if f in r)
+           and (r["record"] != "depicts" or r["icon"] in icons)]
     places = {r["place"] for r in out if r["record"] == "life_event" and r.get("place")}
-    cited = {e["source"] for r in out for e in r.get("evidence", ())}
+    cited = {e["source"] for r in out for e in r.get("evidence", ())} | {
+        r["source"] for r in out if r["record"] == "icon"}
     return [r for r in out if (r["record"] != "place" or r["id"] in places)
             and (r["record"] != "source" or r["id"] in cited)]
 
@@ -101,8 +105,9 @@ def unsettled(built: Built) -> Dict[str, int]:
     public = _public(built)
     sources = {r["id"]: r for r in public if r["record"] == "source"}
     return dict(Counter(id_ for r in public for id_ in {
-        e["source"] for e in r.get("evidence", ())
-        if dataset_sources.standing(e, sources[e["source"]]) == "undecided"}).most_common())
+        id_ for id_, e in ([(r["source"], r)] if r["record"] == "icon" else
+                           [(e["source"], e) for e in r.get("evidence", ())])
+        if dataset_sources.standing(e, sources[id_]) == "undecided"}).most_common())
 
 
 def _write_lines(path: str, rows: List[dict]) -> None:
@@ -243,7 +248,7 @@ async def run_dataset(db, out_dir: str, decisions_path: str, ids_path: str, vers
         raise ValueError(f"{out_dir} is not a release; it would be replaced")
     decisions, known = curation.load(decisions_path), saint_ids.load(ids_path)
     built = build(await db.all_saint_names(include_merged=True), await db.dataset_claims(),
-                  await db.export_saints(), decisions, known)
+                  await db.export_saints(), decisions, known, await db.audit_icons())
     load(built.records, ":memory:").close()            # the hidden ones must be right too
     flagged = unsettled(built)
     if flagged:

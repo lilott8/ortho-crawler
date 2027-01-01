@@ -77,16 +77,11 @@ def _saint_credit(saint: dict) -> str:
     return credit
 
 
-def _has_page(icon: dict) -> bool:
-    """Openverse icons carry their source page where a description would be."""
-    return (icon["description"] or "").startswith(("http://", "https://"))
-
-
 def _icon_credit(icon: dict) -> str:
     credit = f"Image (resized): {icon['attribution']}"
     if icon["license"] == "PD":
         credit += "\nPublic domain."
-    return f"{credit}\nSource: {icon['description'] if _has_page(icon) else icon['uri']}"
+    return f"{credit}\nSource: {icon['description'] if curation.has_page(icon) else icon['uri']}"
 
 
 def build(saints: List[dict], icons: List[dict], decisions: Dict[str, dict],
@@ -126,7 +121,7 @@ def build(saints: List[dict], icons: List[dict], decisions: Dict[str, dict],
             continue
         entries.append({
             "id": key, "category": "icon", "name": decisions[key]["name"], "alt_names": "",
-            "body": "" if _has_page(i) else i["description"] or "", "feast_days": "", "image": image,
+            "body": "" if curation.has_page(i) else i["description"] or "", "feast_days": "", "image": image,
             "credit": _icon_credit(i)})
         links += [(key, s) for s in dict.fromkeys(decisions[key]["saints"]) if s in saint_ids]
 

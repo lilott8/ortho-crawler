@@ -67,7 +67,7 @@ def _says(r: dict, places: Dict[str, dict]) -> str:
     fields = {"name": ("text", "kind"), "life_event": ("kind", "date", "place", "manner"),
               "veneration": ("church", "veneration", "title", "glorified"),
               "observance": ("day", "church", "occasion"), "classification": ("type",),
-              "link": ("kind", "other_person")}[kind]
+              "link": ("kind", "other_person"), "depicts": ("icon",)}[kind]
     return " · ".join(places[r[f]]["name"] if f == "place" and r[f] in places else str(r[f])
                       for f in fields if r.get(f))
 
@@ -105,7 +105,7 @@ class Model:
             for f in self.by[kind]:
                 if kind == "observance":
                     self.kept[f["commemoration"]].append(f)
-                else:
+                elif kind != "depicts":         # about the icon, and signed off with it
                     self.own[f["person"]].append(f)
                 if kind == "link":              # what it says is about both
                     self.own[f["other_person"]].append(f)
@@ -384,7 +384,7 @@ class Site:
         """(model, why it can't be released or None)"""
         saints, claims, bios, icons = self.data
         known = saint_ids.load(self.ids_path)
-        built = build(saints, claims, bios, decisions, known)
+        built = build(saints, claims, bios, decisions, known, icons)
         error = None
         try:
             dataset_release.load(built.records, ":memory:").close()

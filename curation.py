@@ -67,6 +67,16 @@ def _check_icon(ident: str, d: dict) -> None:
     _check_item(ident, d)
     if d["status"] == APPROVED and not isinstance(d.get("saints"), list):
         raise ValueError("an approved icon needs its list of saints")
+    feasts = d.get("feasts", [])
+    if not (isinstance(feasts, list) and all(re.fullmatch(r"c-[0-9a-f]{12}", str(f)) for f in feasts)):
+        raise ValueError("feasts must be ids of calendar entries, like c-0123456789ab")
+    if d.get("nobody", True) is not True or "nobody" in d and (feasts or d.get("saints")):
+        raise ValueError("nobody is true, and then there are no saints and no feasts")
+
+
+def has_page(icon: dict) -> bool:
+    """Openverse icons carry their source page where a description would be."""
+    return (icon["description"] or "").startswith(("http://", "https://"))
 
 
 def _check_pair(ident: str, d: dict) -> None:
@@ -133,7 +143,7 @@ def _check_fact(ident: str, d: dict) -> None:
             raise ValueError("same_as needs the id of another fact of the same kind")
     if "record" in d:
         r = d["record"]
-        if not (isinstance(r, dict) and r.get("record") in FACTS and r.get("evidence")):
+        if not (isinstance(r, dict) and r.get("record") in FACTS and r["record"] != "depicts" and r.get("evidence")):
             raise ValueError("a new fact needs its kind of record and its evidence")
         if fact_key(r) != ident:
             raise ValueError(f"the key of this fact is fact:{fact_key(r)}")
