@@ -367,6 +367,11 @@ def test_a_refused_source_leaves_the_app():
     left = export.without_refused(saints, claims, no)
     assert left[0]["feast_day"] == ["12-06", "08-10"], "given by Wikidata too, and by oca.org"
     assert left[0]["alt_names"] == ["Nikolaos"] and left[1] == saints[1]
+    # The ledger adds the names of joined rows, with no claim that says so.
+    saints[0]["alt_names"] += ["St Name, Abp.", "Name of Myra"]
+    for source, called in (("orthocal_slavic", "St Name, Abp."), ("orthocal_greek", "Name of Myra"), ("oca", "Name of Myra")):
+        claims.append({**claim("feast_day", "12-06", source), "claimed_as": called})
+    assert export.without_refused(saints, claims, no)[0]["alt_names"] == ["Nikolaos", "Name of Myra"]
     held = {"source:orthocal.info": {"may_release": "unknown", "show": False, "on": "2027-01-05"}}
     assert export.without_refused(saints, claims, held) == saints, "only a refusal changes the app"
 

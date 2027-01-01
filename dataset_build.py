@@ -12,7 +12,7 @@ import json
 import re
 from collections import defaultdict
 from datetime import date
-from typing import Dict, Iterable, List, NamedTuple, Optional, Set, Tuple
+from typing import Collection, Dict, Iterable, List, NamedTuple, Optional, Set, Tuple
 
 import curation
 import dataset_sources
@@ -82,6 +82,7 @@ class Built(NamedTuple):
     records: List[dict]             # in an order that can be loaded: saints before facts
     new_ids: List[dict]             # lines for saint_ids.append, once the release is good
     report: Dict[str, List[str]]    # what a person should look at
+    named: Collection[str] = ()     # ids whose name a person chose
 
 
 def _entry_id(text: str) -> str:
@@ -455,4 +456,5 @@ def build(saints: List[dict], claims: List[dict], bios: List[dict],
         f["evidence"] = [dataset_sources.filled(e, sources[e["source"]], f) for e in f["evidence"]]
     report["unused"] += [k for k in decisions if k.startswith("source:") and k[len("source:"):] not in sources]
     return Built([*sources.values()] + people + plain + [facts[k] for k in sorted(facts)], new_ids,
-                 {k: sorted(set(v)) for k, v in report.items()})
+                 {k: sorted(set(v)) for k, v in report.items()},
+                 {p["id"] for p in people if decision("name", p["id"])})

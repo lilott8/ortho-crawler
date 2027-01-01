@@ -207,7 +207,7 @@ class Model:
         saints = self.saints.values()
         confirmed = [s for s in saints if s["sainthood"] == "confirmed"]
         lost = dataset_release.disappeared(self.released, self.next,
-                                           self.known, self.decisions)
+                                           self.known, self.decisions, {s["id"] for s in confirmed})
         lost = [re.search(r"\(([sp]\d{6})\)$", x)[1] for x in lost]
 
         def q(id_, level, kind, title, why, items):

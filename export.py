@@ -167,7 +167,9 @@ def without_refused(saints: List[dict], claims: List[dict], decisions: Dict[str,
     refused = {s["id"] for s in dataset_sources.records(decisions, ()) if s["may_release"] == "no"}
     given = {False: set(), True: set()}         # refused or not -> (saint, field, value)
     for c in claims:
-        given[dataset_sources.of_claim(c["source"]) in refused].add((c["saint_id"], c["field"], c["value"]))
+        # The ledger also lists the name a source gave somebody who was joined to this saint.
+        given[dataset_sources.of_claim(c["source"]) in refused] |= {
+            (c["saint_id"], c["field"], c["value"]), (c["saint_id"], "alt_names", c["claimed_as"])}
     out = given[True] - given[False]
     return [{**s, **{f: [v for v in s[f] if (s["id"], f, v) not in out] for f in ("feast_day", "alt_names")}}
             for s in saints]

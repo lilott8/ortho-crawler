@@ -174,6 +174,49 @@ def test_a_withheld_name_is_replaced():
         assert b"Holy Martyr" not in everything and b"Wonderworker" not in everything
 
 
+HOLD = {"may_release": "unknown", "show": False, "on": "2027-01-05"}
+
+
+def test_who_a_held_source_takes_away_is_named():
+    with tempfile.TemporaryDirectory() as d:
+        place = Place(d)
+        place.release()
+        curation.append(place.decisions, {"entry:Holy Martyr Pionius (250)": {"saints": ["s000005"]}})
+        place.release()
+        place.settle("orthocal.info", **HOLD)
+        assert "Pionius (s000005)" in refuse(place.release), "linking his entry doesn't explain it"
+
+
+def test_held_words_never_name_anybody():
+    seen = [{"source": "decisions", "locator": "x", "retrieved": "2026-12-30"}]
+    with tempfile.TemporaryDirectory() as d:
+        place = Place(d)
+        place.release()
+        curation.append(place.decisions, {"fact:veneration:s000005:serbia": {"record": {
+            "record": "veneration", "person": "s000005", "church": "serbia", "veneration": "venerated", "evidence": seen}}})
+        place.settle("orthocal.info", **HOLD)
+
+        def called(files):
+            return [p["name"] for p in map(json.loads, files["records/person.jsonl"].splitlines()) if p["id"] == "s000005"]
+        assert "Pionius (s000005)" in refuse(place.release), "kept by a church, but nobody else names him"
+        curation.append(place.decisions, {"fact:name:s000005:Pionius of Smyrna": {"record": {
+            "record": "name", "person": "s000005", "text": "Pionius of Smyrna", "kind": "variant", "evidence": seen}}})
+        assert called(place.release(allow_losses=True)) == ["Pionius of Smyrna"]
+        curation.append(place.decisions, {"name:s000005": {"name": "Pionius"}})
+        assert called(place.release(allow_losses=True)) == ["Pionius"], "a person's own words"
+
+    with tempfile.TemporaryDirectory() as d:
+        place = Place(d)
+        place.release()
+        with open(os.path.join(place.out, "records", "observance.jsonl")) as fh:
+            day = next(r["fact"] for r in map(json.loads, fh) if r["day"] == "03-11")
+        curation.append(place.decisions, {f"fact:{day}": {"status": "rejected", "note": "x"}})
+        place.settle("orthocal.info", **HOLD)
+        files = place.release(allow_losses=True)
+        del files["CHANGES.md"]
+        assert b"Pionius" not in b"\n".join(files.values()), "nor as the title of an entry without a day"
+
+
 def test_everything_is_described():
     with tempfile.TemporaryDirectory() as d:
         place = Place(d)

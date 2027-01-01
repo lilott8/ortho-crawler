@@ -685,7 +685,8 @@ where there is none: such facts are flagged, not hidden. While the release would
 nobody settled, it stops and names it. Settle it under Sources in `curate`:
 
 - **shown**: its facts are released, labeled `unknown`;
-- **held back**: what rests on it alone stays out of the release, and in our database;
+- **held back**: what rests on it alone stays out of the release, and in our database. So does
+  somebody whose only name is in its words, until you give them one with a `name:` decision;
 - **refused**: the same, and the app's next export leaves out the feast days and names that
   only this source gives.
 
