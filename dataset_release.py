@@ -39,16 +39,16 @@ def load(records: List[dict], path: str) -> sqlite3.Connection:
 
 def _public(built: Built) -> List[dict]:
     """The records of confirmed saints, without rejected facts."""
-    people = {r["id"]: r for r in built.records if r["record"] == "saint"}
+    people = {r["id"]: r for r in built.records if r["record"] == "person"}
 
     def shown(id_: str) -> bool:
         while people[id_].get("merged_into"):
             id_ = people[id_]["merged_into"]
-        return people[id_]["scope"] == "confirmed"
+        return people[id_]["sainthood"] == "confirmed"
     ids = {id_ for id_ in people if shown(id_)}
-    about = ("saint", "other_saint", "group", "member")
+    about = ("person", "other_person", "group", "member")
     out = [r for r in built.records
-           if r.get("status") not in ("rejected", "suggested") and (r["record"] != "saint" or r["id"] in ids)
+           if r.get("status") not in ("rejected", "suggested") and (r["record"] != "person" or r["id"] in ids)
            and all(r[f] in ids for f in about if f in r)]
     places = {r["place"] for r in out if r["record"] == "life_event" and r.get("place")}
     return [r for r in out if r["record"] != "place" or r["id"] in places]
@@ -82,7 +82,7 @@ def disappeared(released: Dict[str, str], flat: Dict[str, dict], known: List[dic
     now = saint_ids.current(known)
 
     def explained(id_: str) -> bool:
-        return (saint_ids.final(known, id_) in flat or f"scope:{id_}" in decisions
+        return (saint_ids.final(known, id_) in flat or f"sainthood:{id_}" in decisions
                 or any(k.startswith("fact:commemoration_saint:") and k.endswith(f":{id_}")
                        and "moved_to" in d for k, d in decisions.items())
                 or any(f"entry:{key}" in decisions
@@ -118,7 +118,7 @@ def _write(records: List[dict], folder: str, version: str) -> Dict[str, dict]:
         resource(path, {k: described[table][k] for k in ["", *columns]}, columns)
 
     flat = {id_: dataset.flat(conn, id_) for id_, in conn.execute(
-        "SELECT id FROM saint WHERE merged_into IS NULL ORDER BY id").fetchall()}
+        "SELECT id FROM person WHERE merged_into IS NULL ORDER BY id").fetchall()}
     conn.close()
     _write_lines(os.path.join(folder, "saints.jsonl"), list(flat.values()))
     resource("saints.jsonl", described["saints.jsonl"], {})
@@ -153,10 +153,10 @@ def _changes(old: Dict[str, dict], new: Dict[str, dict], merged: Dict[str, str],
 
 def _review(built: Built) -> str:
     """What a person could settle next; the ids are for decisions.jsonl."""
-    qids = {r["saint"]: r["value"] for r in built.records
+    qids = {r["person"]: r["value"] for r in built.records
             if r["record"] == "external_id" and r["scheme"] == "wikidata"}
     candidates = [f"{r['id']} {r['name']} ({qids.get(r['id'], 'no Wikidata id')})" for r in built.records
-                  if r["record"] == "saint" and r["scope"] == "candidate" and not r.get("merged_into")]
+                  if r["record"] == "person" and r["sainthood"] == "candidate" and not r.get("merged_into")]
     out = []
     for title, lines in (
             ("Decisions that match nothing any more", built.report["unused"]),

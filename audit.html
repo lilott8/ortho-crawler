@@ -115,7 +115,7 @@ const out = (href, text) => /^https?:\/\//.test(href) ? h("a", { href, target: "
 const COLOR = { checked: "var(--good)", accepted: "var(--good)", confirmed: "var(--good)", approved: "var(--good)", changed: "var(--warning)",
   candidate: "var(--warning)", undecided: "var(--warning)", disputed: "var(--serious)", rejected: "var(--critical)", held: "var(--critical)",
   critical: "var(--critical)", serious: "var(--serious)", warning: "var(--warning)" };
-const LABEL = { live: "not rejected", imported: "not checked", unchecked: "not checked", changed: "changed since checked", out_of_scope: "out of scope", held: "held by license gate" };
+const LABEL = { live: "not rejected", imported: "not checked", unchecked: "not checked", changed: "changed since checked", not_a_saint: "not a saint", held: "held by license gate" };
 const chip = (what, text) => h("span.chip", { c: COLOR[what] }, text ?? LABEL[what] ?? words(what));
 
 function toast(text, bad) {
@@ -192,9 +192,9 @@ function calendar() {
 
 // ---- overview ----
 function overview() {
-  const o = D.overview, all = o.scope.confirmed ?? 0, r = o.release, lost = D.queues.find(q => q.id === "lost");
+  const o = D.overview, all = o.sainthood.confirmed ?? 0, r = o.release, lost = D.queues.find(q => q.id === "lost");
   const blocked = D.error || lost, checked = o.state.checked ?? 0;
-  const confirmed = more => url("saints", { scope: "confirmed", ...more });
+  const confirmed = more => url("saints", { sainthood: "confirmed", ...more });
   const card = (title, sub, ...body) => h("section.card", {}, h("div", {}, h("h2", {}, title), sub && h("p.soft.small", {}, sub)), ...body);
   return h("div.stack", {},
     h("section.card.banner", { c: blocked ? "var(--critical)" : "var(--good)" },
@@ -210,8 +210,8 @@ function overview() {
         h("div.row", {}, h("button.main", { onclick: () => start("unchecked") }, "Check the next one"), h("button", { onclick: () => start("unchecked", true) }, "Surprise me"))),
       h("section.card", {}, h("div.row", {}, h("h2", {}, "Needs you most"), h("a.push", { href: "#/todo" }, "All of it")),
         h("div", {}, D.queues.slice(0, 6).map(q => h("div.row", { style: "padding:5px 0" }, chip(q.level, n(q.items.length)), h("a", { href: queueLink(q) }, q.title)))))),
-    h("div.tiles", {}, [["Confirmed saints", all, confirmed()], ["Candidates", o.scope.candidate, url("saints", { scope: "candidate" })],
-      ["Out of scope", o.scope.out_of_scope, url("saints", { scope: "out_of_scope" })], ["Calendar entries", D.entries.length, "#/entries"],
+    h("div.tiles", {}, [["Confirmed saints", all, confirmed()], ["Candidates", o.sainthood.candidate, url("saints", { sainthood: "candidate" })],
+      ["Not saints", o.sainthood.not_a_saint, url("saints", { sainthood: "not_a_saint" })], ["Calendar entries", D.entries.length, "#/entries"],
       ["Facts", o.facts, "#/facts"], ["Icons", D.icons.length, "#/icons"]].map(([t, v, href]) => h("a.tile", { href }, h("b", {}, n(v)), h("span", {}, t)))),
     h("div.grid", {},
       card("How complete confirmed saints are", "Click one to see who lacks it.", bars(o.fields.map(f => [f.title, f.have, confirmed({ missing: f.id }),
@@ -293,10 +293,10 @@ function more(box, rows, draw, numbered) {
 const uniq = xs => [...new Set(xs)].filter(Boolean).sort();
 const LISTS = {
   saints: { title: "Saints", rows: () => D.saints, text: s => [s.name, s.id, s.qid, ...s.names].join(" "), open: s => ["saint", s.id],
-    filters: { scope: [["confirmed", "candidate", "out_of_scope"], (s, v) => s.scope === v], state: [["checked", "changed", "unchecked"], (s, v) => s.state === v],
+    filters: { sainthood: [["confirmed", "candidate", "not_a_saint"], (s, v) => s.sainthood === v], state: [["checked", "changed", "unchecked"], (s, v) => s.state === v],
       missing: [() => D.overview.fields.map(f => f.id), (s, v) => s.missing.includes(v)], church: [() => D.overview.churches.map(c => c[0]), (s, v) => s.churches.includes(v)],
       kind: [["person", "group", "angel"], (s, v) => s.kind === v], app: [["approved", "rejected"], (s, v) => s.app === v] },
-    columns: [["Name", s => s.name, s => h("a", { href: "#/saint/" + s.id }, s.name)], ["Scope", s => s.scope, s => chip(s.scope)], ["Checked", s => s.state, s => chip(s.state)],
+    columns: [["Name", s => s.name, s => h("a", { href: "#/saint/" + s.id }, s.name)], ["Sainthood", s => s.sainthood, s => chip(s.sainthood)], ["Checked", s => s.state, s => chip(s.state)],
       ["Feasts", s => s.days[0] ?? "~", s => s.days.map(day).join(", ")], ["Facts", s => s.facts], ["Sources", s => s.sources], ["Lacks", s => s.missing.length], ["Id", s => s.id]] },
   entries: { title: "Calendar entries", rows: () => D.entries, text: e => e.title, open: e => ["entry", e.id],
     filters: { day: [null, (e, v) => e.days.includes(v)], occasion: [() => L.occasion, (e, v) => e.occasion === v], church: [() => uniq(D.entries.flatMap(e => e.churches)), (e, v) => e.churches.includes(v)],
@@ -432,8 +432,8 @@ function rule(f, status) {
 const linked = text => text.split(/\b(s\d{6})\b/).map((t, i) => i % 2 ? h("a", { href: "#/saint/" + t }, nameOf("saint", t)) : t);
 function moveFact(f, s) {
   const feasts = s.facts.filter(x => x.record === "commemoration_saint" && ["imported", "accepted"].includes(x.status));
-  const only = f.record === "commemoration_saint" && s.scope === "confirmed" && feasts.length === 1;
-  const chosen = [], pick = picker(chosen, D.saints.filter(x => x.id !== s.id && x.scope !== "out_of_scope"), x => x.id);
+  const only = f.record === "commemoration_saint" && s.sainthood === "confirmed" && feasts.length === 1;
+  const chosen = [], pick = picker(chosen, D.saints.filter(x => x.id !== s.id && x.sainthood !== "not_a_saint"), x => x.id);
   Object.defineProperty(pick, "value", { get: () => chosen.join(" ") });
   ask(`Someone else’s: ${f.entry_title ?? words(f.says)}`, [{ id: "to", label: "Whose is it?", node: pick }],
     v => chosen.length === 1 ? save({ fact: f.id, to: v.to }, `Moved to ${nameOf("saint", v.to)}`, "/move") : (toast("Pick one saint", true), false),
@@ -447,7 +447,7 @@ const ADD = {
     { id: "title", label: "Title that church uses", optional: true, node: select(L.type, "", "None") }, { id: "glorified", label: "Date it glorified them", optional: true, hint: "1970-08-09" }]],
   classification: ["Type of saint", () => [{ id: "type", label: "Type", node: select(L.type, "martyr") }]],
   name: ["Other name", () => [{ id: "text", label: "Name" }, { id: "kind", label: "Kind", node: select(L.name_kind) }, { id: "language", label: "Language code", optional: true, hint: "en, el, ru, sr…" }]],
-  relationship: ["Relationship", () => [{ id: "kind", label: "This saint is the", node: select(["parent", "spouse", "sibling", "teacher", "companion"]) }, { id: "other_saint", label: "of", list: "people", hint: "Type a name, then pick" }]],
+  relationship: ["Relationship", () => [{ id: "kind", label: "This saint is the", node: select(["parent", "spouse", "sibling", "teacher", "companion"]) }, { id: "other_person", label: "of", list: "people", hint: "Type a name, then pick" }]],
   text: ["Text", () => [{ id: "kind", label: "Kind", node: select(["life", "summary"]) }, { id: "language", label: "Language code", value: "en" }, { id: "body", label: "Text", node: area() },
     { id: "license", label: "License", hint: "CC-BY-SA-4.0; only texts you may pass on" }, { id: "attribution", label: "Credit to show" }]],
 };
@@ -459,9 +459,9 @@ function addFact(sid, record, preset = {}) {
     h("datalist", { id: "people" }, record === "relationship" && D.saints.map(s => h("option", { value: `${s.name} (${s.id})` }))));
   ask(`Add: ${title}`, [...list, { id: "source", label: "Source", hint: "oca.org, orthodoxwiki…" }, { id: "locator", label: "Exact page or book and page", hint: "https://…" }, { id: "retrieved", label: "Read on", type: "date", value: today() }], v => {
     const { source, locator, retrieved, ...said } = v, decisions = {};
-    const r = { record, saint: sid, evidence: [{ source, locator, retrieved }] };
+    const r = { record, person: sid, evidence: [{ source, locator, retrieved }] };
     for (const [k, x] of Object.entries(said)) if (x) r[k] = x;
-    if (r.other_saint) r.other_saint = r.other_saint.match(/s\d{6}/)?.[0] ?? r.other_saint;
+    if (r.other_person) r.other_person = r.other_person.match(/s\d{6}/)?.[0] ?? r.other_person;
     if (r.place) {
       const known = D.places.find(p => fold(p.name) === fold(r.place));
       const id = known?.id ?? "p" + String(Math.max(0, ...D.places.filter(p => p.id[0] === "p").map(p => +p.id.slice(1))) + 1).padStart(6, "0");
@@ -483,7 +483,7 @@ async function saint(id) {
   const evidence = f => h("p.soft.small", {}, f.evidence.map((e, i) => [i ? " · " : "", e.supports === false ? "against: " : "", out(e.locator, e.source), ` ${e.retrieved}`]));
   const about = f => [f.note && h("p.small", {}, "Note: ", linked(f.note)), f.arrived.map(a => h("p.small", {}, "Moved here from ", linked(a.saint)))];
   const whose = f => f.arrived.length ? f.arrived.map(a => h("button.quiet", { onclick: () => undo(a.key, a.undo) }, "Move back"))
-    : f.saint && f.status !== "rejected" && !f.evidence.some(e => e.locator.startsWith("feast:")) && h("button.quiet", { onclick: () => moveFact(f, s) }, "Someone else’s…");
+    : f.person && f.status !== "rejected" && !f.evidence.some(e => e.locator.startsWith("feast:")) && h("button.quiet", { onclick: () => moveFact(f, s) }, "Someone else’s…");
   const actions = f => h("div.row", {}, f.status !== "accepted" && chip(f.status), f.status === "accepted" && chip("accepted", "checked"), whose(f),
     f.by_hand ? h("button.quiet", { onclick: () => undo(f.decided) }, "Remove") : f.decided ? h("button.quiet", { onclick: () => undo(f.decided, f.undo) }, "Undo")
       : [h("button.quiet", { onclick: () => rule(f, "disputed") }, "Dispute"), h("button.quiet", { onclick: () => rule(f, "rejected") }, "Reject")]);
@@ -496,10 +496,10 @@ async function saint(id) {
   const page = h("div.stack", {},
     h("div.row", {}, h("h1", {}, s.name), h("button.quiet", { onclick: () => ask("Rename", [{ id: "name", label: "Name to show in the data set", value: s.name }], v => save({ decisions: { [`name:${s.id}`]: { name: v.name } } })) }, "Rename"),
       d.name && h("button.quiet", { onclick: () => undo(d.name.key) }, "Undo rename")),
-    h("div.row", {}, chip(s.scope), chip(s.state, s.state === "checked" ? `checked ${s.on}` : `${n(s.unchecked)} ${LABEL[s.state]}`), h("span.soft.small", {}, `${s.id} · ${s.kind}`),
+    h("div.row", {}, chip(s.sainthood), chip(s.state, s.state === "checked" ? `checked ${s.on}` : `${n(s.unchecked)} ${LABEL[s.state]}`), h("span.soft.small", {}, `${s.id} · ${s.kind}`),
       s.qid && out("https://www.wikidata.org/wiki/" + s.qid, s.qid), h("a", { href: "/approve#saint:" + encodeURIComponent(s.name), hidden: !s.qid }, s.app ? `App: ${s.app}${s.auto ? " automatically" : ""}` : "App: undecided"),
       h("a", { href: "/approve#pair:" + encodeURIComponent(s.name) }, "Possible duplicates"), h("a", { href: url("history", { q: s.id }) }, "Your decisions")),
-    s.scope_note && h("p", {}, "Scope note: " + s.scope_note),
+    s.sainthood_note && h("p", {}, "Why: " + s.sainthood_note),
     s.missing.length > 0 && h("div.row", {}, h("span.soft.small", {}, "Lacks:"), s.missing.map(m => { const t = D.overview.fields.find(f => f.id === m).title;
       return lack[m] ? h("button.quiet", { style: "border-color:var(--edge)", onclick: () => addFact(s.id, ...lack[m]) }, "+ " + t) : h("span.small.soft", {}, t); })),
     h("div.cols", {},
@@ -517,14 +517,14 @@ async function saint(id) {
         section("Churches", "veneration", of("veneration").map(f => fact(f, [cap(f.church), words(f.veneration), words(f.title), f.glorified].filter(Boolean).join(" · "))), s.churches.length ? "Only through the feasts: " + s.churches.map(cap).join(", ") : "None known."),
         section("Type", "classification", of("classification").map(f => fact(f, cap(f.type))), "Unknown."),
         section("Other names", "name", of("name").map(f => fact(f, [f.text, f.kind !== "variant" && f.kind, f.language].filter(Boolean).join(" · "))), "None."),
-        section("Relationships", "relationship", of("relationship").map(f => fact(f, [`${cap(f.kind)} of `, h("a", { href: "#/saint/" + f.other_saint }, S[f.other_saint]?.name ?? f.other_saint)])), "None."),
+        section("Relationships", "relationship", of("relationship").map(f => fact(f, [`${cap(f.kind)} of `, h("a", { href: "#/saint/" + f.other_person }, S[f.other_person]?.name ?? f.other_person)])), "None."),
         s.joined.length > 0 && h("section.card", {}, h("h2", {}, "Names joined to this saint"), h("div", {}, s.joined.map(name => h("div.fact", {}, h("div", {}, name),
           h("button.quiet", { onclick: async () => { if (await save({ main: s.id, name }, `${name} is a saint of their own again`, "/separate")) show(); } }, "Separate"))))),
         ids.length > 0 && h("section.card", {}, h("h2", {}, "Former ids"), ids.map(i => h("p.small", {}, `${i}: ${s.ids[i].join("; ")}`))))),
     h("div.foot", {}, h("div.row", {}, h("button.main", { id: "accept", onclick: accept, disabled: s.state === "checked" }, s.state === "checked" ? "✓ Checked" : "Everything is right (A)"),
-      walker("saint", s.id), d.scope ? h("button.push", { onclick: () => undo(d.scope.key) }, "Undo scope ruling")
-        : h("button.push", { onclick: () => ask("Keep out of the data set", [{ id: "scope", label: "As", node: select(["out_of_scope", "candidate"]) }, { ...because, node: area() }], v => save({ decisions: { [`scope:${s.id}`]: v } }),
-          "Out of scope: no Eastern Orthodox church venerates them. Candidate: not settled yet.") }, "Keep out…"))));
+      walker("saint", s.id), d.sainthood ? h("button.push", { onclick: () => undo(d.sainthood.key) }, "Undo that ruling")
+        : h("button.push", { onclick: () => ask("Keep out of the data set", [{ id: "sainthood", label: "As", node: select(["not_a_saint", "candidate"]) }, { ...because, node: area() }], v => save({ decisions: { [`sainthood:${s.id}`]: v } }),
+          "Not a saint: no Eastern Orthodox church venerates them. Candidate: not settled yet.") }, "Keep out…"))));
   return page;
 }
 

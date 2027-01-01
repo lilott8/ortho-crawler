@@ -68,7 +68,7 @@ def test_what_is_released():
         place = Place(d)
         pionius = "s000005"
         curation.append(place.decisions, {
-            "scope:s000003": {"scope": "out_of_scope", "note": "Archangels aside."},
+            "sainthood:s000003": {"sainthood": "not_a_saint", "note": "Archangels aside."},
             "fact:name:s000001:Nikolaos": {"status": "rejected", "note": "Greek."}})
         files = place.release()
         everything = b"\n".join(files.values())
@@ -93,9 +93,9 @@ def test_what_is_released():
 
 def test_places_of_released_saints_only():
     def event(saint, place, status="imported"):
-        return {"record": "life_event", "saint": saint, "kind": "birth", "place": place, "status": status}
-    records = [{"record": "saint", "id": "s000001", "scope": "confirmed"},
-               {"record": "saint", "id": "s000002", "scope": "candidate"},
+        return {"record": "life_event", "person": saint, "kind": "birth", "place": place, "status": status}
+    records = [{"record": "person", "id": "s000001", "sainthood": "confirmed"},
+               {"record": "person", "id": "s000002", "sainthood": "candidate"},
                *({"record": "place", "id": p, "name": p} for p in ("Q1", "Q2", "Q3")),
                event("s000001", "Q1"), event("s000002", "Q2"), event("s000001", "Q3", "rejected")]
     public = _public(Built(records, [], {}))
@@ -183,10 +183,10 @@ def test_stops_when_saints_disappear():
         place.release()
         next(s for s in place.db.saints if s["id"] == 3)["merged_into"] = 1
         next(c for c in place.db.claims if c["value"] == "03-11")["saint_id"] = 1
-        curation.append(place.decisions, {"scope:s000002": {"scope": "out_of_scope", "note": "x"}})
+        curation.append(place.decisions, {"sainthood:s000002": {"sainthood": "not_a_saint", "note": "x"}})
         files = place.release("0.2.0")
         assert "Pionius (s000005), now s000001" in files["CHANGES.md"].decode()
-        rows = [json.loads(x) for x in files["records/saint.jsonl"].splitlines()]
+        rows = [json.loads(x) for x in files["records/person.jsonl"].splitlines()]
         assert [r["merged_into"] for r in rows if r["id"] == "s000005"] == ["s000001"]
         assert "s000005" not in files["saints.jsonl"].decode()
 

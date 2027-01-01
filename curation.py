@@ -113,11 +113,11 @@ def _check_entry(ident: str, d: dict) -> None:
         raise ValueError(f"unknown occasion: {d['occasion']!r}")
 
 
-def _check_scope(ident: str, d: dict) -> None:
+def _check_sainthood(ident: str, d: dict) -> None:
     if not _is_saint_id(ident):
-        raise ValueError("a scope needs a saint id, like s000001")
-    if d.get("scope") not in ("candidate", "out_of_scope") or not d.get("note"):
-        raise ValueError("scope must be candidate or out_of_scope, with a note; to confirm a "
+        raise ValueError("sainthood needs a saint id, like s000001")
+    if d.get("sainthood") not in ("candidate", "not_a_saint") or not d.get("note"):
+        raise ValueError("sainthood must be candidate or not_a_saint, with a note; to confirm a "
                          "saint, add the fact that a church venerates them")
 
 
@@ -192,7 +192,7 @@ _QID = re.compile(r"Q[1-9]\d*")
 # What each kind of decision must say. The key is "<kind>:<what it is about>".
 _KINDS = {"saint": _check_item, "icon": _check_icon, "pair": _check_pair, "feast": _check_feast,
           "qid": _check_qid(), "owiki": _check_qid("none"), "orthocal": _check_qid(),
-          "entry": _check_entry, "scope": _check_scope, "fact": _check_fact,
+          "entry": _check_entry, "sainthood": _check_sainthood, "fact": _check_fact,
           "name": _check_name, "place": _check_place, "source": _check_source, "checked": _check_checked}
 
 

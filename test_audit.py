@@ -54,10 +54,10 @@ def refused(s, decisions, why):
 
 def test_queues():
     with tempfile.TemporaryDirectory() as d:
-        s = site(d, **{"scope:s000099": {"scope": "candidate", "note": "x"}})
+        s = site(d, **{"sainthood:s000099": {"sainthood": "candidate", "note": "x"}})
         nicholas, undecided = id_of(s, "Nicholas"), id_of(s, "Undecided")
         assert queue(s, "candidates") == [undecided]
-        assert queue(s, "unused") == ["scope:s000099"]
+        assert queue(s, "unused") == ["sainthood:s000099"]
         assert nicholas in queue(s, "unchecked") and undecided not in queue(s, "unchecked")
         assert "Undecided: 02-02" in queue(s, "no-church")
         titles = {e["id"]: e["title"] for e in s.summary(0)["entries"]}
@@ -69,9 +69,9 @@ def test_queues():
             fh.write(f"{undecided} Undecided\n")
         assert queue(s, "lost") == [undecided]
         o = s.summary(0)["overview"]
-        assert o["scope"]["candidate"] == 1 and o["release"]["gone"] == [[undecided, "Undecided"]]
+        assert o["sainthood"]["candidate"] == 1 and o["release"]["gone"] == [[undecided, "Undecided"]]
         assert next(f["have"] for f in o["fields"] if f["id"] == "birth") == 0
-        assert sum(o["traditions"].values()) == o["scope"]["confirmed"] == o["release"]["next"]
+        assert sum(o["traditions"].values()) == o["sainthood"]["confirmed"] == o["release"]["next"]
 
 
 def test_sign_off():
@@ -96,17 +96,17 @@ def test_edits():
         s = site(d)
         sid = id_of(s, "Undecided")
         seen = [{"source": "oca.org", "locator": "https://x", "retrieved": "2026-12-30"}]
-        kept = {"record": "veneration", "saint": sid, "church": "oca", "veneration": "venerated", "evidence": seen}
+        kept = {"record": "veneration", "person": sid, "church": "oca", "veneration": "venerated", "evidence": seen}
         s.save({f"fact:{fact_key(kept)}": {"record": kept}})
         page = s.current().saint(sid)
-        assert page["scope"] == "confirmed" and "church" not in page["missing"]
+        assert page["sainthood"] == "confirmed" and "church" not in page["missing"]
         fact = next(f for f in page["facts"] if f["record"] == "veneration")
         assert fact["by_hand"] and fact["decided"] == f"fact:{fact['id']}"
         s.save({fact["decided"]: {"undo": True}})
-        assert s.current().saint(sid)["scope"] == "candidate"
+        assert s.current().saint(sid)["sainthood"] == "candidate"
 
         s.save({}, [kept])
-        refused_add = [kept, {"record": "name", "saint": sid, "text": "X", "kind": "variant"}]
+        refused_add = [kept, {"record": "name", "person": sid, "text": "X", "kind": "variant"}]
         for r in refused_add:
             try:
                 s.save({}, [r])
@@ -116,7 +116,7 @@ def test_edits():
                 raise AssertionError(r)
         s.save({f"fact:{fact_key(kept)}": {"undo": True}})
 
-        born = {"record": "life_event", "saint": sid, "kind": "birth", "place": "p000001", "evidence": seen}
+        born = {"record": "life_event", "person": sid, "kind": "birth", "place": "p000001", "evidence": seen}
         key = f"fact:{fact_key(born)}"
         refused(s, {key: {"record": born}}, "FOREIGN KEY")
         s.save({"place:p000001": {"name": "Smyrna"}, key: {"record": born}})
@@ -129,7 +129,7 @@ def test_edits():
         for bad, why in (({"fact:name:s000099:X": {"status": "rejected", "note": "x"}}, "matches nothing"),
                          ({"entry:Nativity of Christ": {"saints": ["s000099"]}}, "matches nothing"),
                          ({"saint:Q1": {"status": "rejected", "name": "x"}}, "can't be decided here"),
-                         ({"scope:" + sid: {"scope": "candidate"}}, "with a note"), ({}, "nothing to save")):
+                         ({"sainthood:" + sid: {"sainthood": "candidate"}}, "with a note"), ({}, "nothing to save")):
             refused(s, bad, why)
         s.save({"entry:Nativity of Christ": {"saints": [], "occasion": "birth"}})
         assert "Nativity of Christ" not in s.current().built.report["unlinked"]
@@ -144,7 +144,7 @@ def test_edits():
 
 def test_blocked_release_can_be_edited():
     with tempfile.TemporaryDirectory() as d:
-        bad = {"record": "name", "saint": "s000001", "text": "X", "kind": "nonsense",
+        bad = {"record": "name", "person": "s000001", "text": "X", "kind": "nonsense",
                "evidence": [{"source": "x", "locator": "y", "retrieved": "2026-12-30"}]}
         s = site(d, **{"fact:name:s000001:X": {"record": bad}})
         assert "nonsense" in s.summary(0)["error"]
@@ -179,7 +179,7 @@ def test_combine():
         assert facts()[b]["status"] == "imported", "combining isn't checking"
 
         # One into the next: all end up in the last.
-        mine = {"record": "name", "saint": sid, "text": "Nicolas", "kind": "variant",
+        mine = {"record": "name", "person": sid, "text": "Nicolas", "kind": "variant",
                 "evidence": [{"source": "me", "locator": "book", "retrieved": "2026-12-30"}]}
         s.save({}, [mine])
         c = fact_key(mine)
@@ -249,12 +249,12 @@ def test_move():
         back(undecided, new)
         assert (facts(nicholas)[old]["status"], facts(nicholas)[old]["note"]) == ("disputed", "sure?")
         seen = [{"source": "me", "locator": "book", "retrieved": "2026-12-30"}]
-        mine = {"record": "life_event", "saint": nicholas, "kind": "birth", "date": "0270", "evidence": seen}
+        mine = {"record": "life_event", "person": nicholas, "kind": "birth", "date": "0270", "evidence": seen}
         s.save({}, [mine])
         s.move(fact_key(mine), undecided)
         assert facts(undecided)[f"life_event:{undecided}:birth:0270"]["status"] == "accepted"
         # Another that says something else is there already.
-        s.save({}, [{**mine, "saint": pionius, "manner": "x"}])
+        s.save({}, [{**mine, "person": pionius, "manner": "x"}])
         cannot(f"life_event:{pionius}:birth:0270", undecided)
         s.save({facts(nicholas)[fact_key(mine)]["decided"]: facts(nicholas)[fact_key(mine)]["undo"]})
         assert facts(nicholas)[fact_key(mine)]["by_hand"]
@@ -264,16 +264,16 @@ def test_move():
         with open(s.released_path, "w", encoding="utf-8") as fh:
             fh.write(f"{pionius} Pionius\n")
         s.move(entry, undecided)
-        assert s.saint(undecided)["scope"] == "confirmed" and "03-11" in s.saint(undecided)["days"]
-        assert s.saint(pionius)["scope"] == "candidate" and not s.saint(pionius)["days"]
+        assert s.saint(undecided)["sainthood"] == "confirmed" and "03-11" in s.saint(undecided)["days"]
+        assert s.saint(pionius)["sainthood"] == "candidate" and not s.saint(pionius)["days"]
         assert not queue(s, "lost"), "a decision explains it"
         assert not queue(s, "unused")
 
         for fact, to in ((other, nicholas), (other, "s000500"), ("name:s000099:X", undecided),
                          (next(k for k in facts(nicholas) if k.startswith("observance:")), undecided)):
             cannot(fact, to)
-        related = {"record": "relationship", "saint": nicholas, "kind": "sibling",
-                   "other_saint": pionius, "evidence": seen}
+        related = {"record": "relationship", "person": nicholas, "kind": "sibling",
+                   "other_person": pionius, "evidence": seen}
         s.save({}, [related])
         cannot(fact_key(related), pionius)              # nobody is their own brother
         s.move(fact_key(related), undecided)

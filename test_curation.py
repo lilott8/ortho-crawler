@@ -73,7 +73,7 @@ def test_file_without_final_newline():
 
 
 YES = {"license": "CC0", "terms": "By mail.", "by": "Author", "on": "2027-01-05"}
-NAME = ('{"record": "name", "saint": "s000001", "text": "Amos", "kind": "baptismal", "evidence": '
+NAME = ('{"record": "name", "person": "s000001", "text": "Amos", "kind": "baptismal", "evidence": '
         '[{"source": "oca.org", "locator": "https://x", "retrieved": "2026-12-30"}]}')
 
 
@@ -93,14 +93,14 @@ def test_damaged_line_is_named():
                     '{"key": "pair:000000000000", "status": "same", "pair": ["a"]}',
                     '{"key": "entry:Peter and Paul"}', '{"key": "entry:Peter and Paul", "saints": ["Q1"]}',
                     '{"key": "entry:Peter and Paul", "saints": [], "occasion": "party"}',
-                    '{"key": "scope:s000001", "scope": "confirmed", "note": "x"}',
-                    '{"key": "scope:s000001", "scope": "candidate"}',
-                    '{"key": "scope:Q1", "scope": "candidate", "note": "x"}',
+                    '{"key": "sainthood:s000001", "sainthood": "confirmed", "note": "x"}',
+                    '{"key": "sainthood:s000001", "sainthood": "candidate"}',
+                    '{"key": "sainthood:Q1", "sainthood": "candidate", "note": "x"}',
                     '{"key": "fact:name:s000001:Amos", "status": "rejected"}',
                     '{"key": "fact:name:s000001:Amos", "status": "good", "note": "x"}',
                     '{"key": "fact:name:s000001:Amos", "record": ' + NAME.replace("Amos", "Hosea") + "}",
                     '{"key": "fact:name:s000001:Amos", "record": '
-                    '{"record": "name", "saint": "s000001", "text": "Amos", "kind": "variant"}}',
+                    '{"record": "name", "person": "s000001", "text": "Amos", "kind": "variant"}}',
                     '{"key": "fact:saint:s000001", "record": {"record": "saint", "id": "s000001"}}',
                     '{"key": "name:Q1", "name": "x"}', '{"key": "name:s000001", "name": " "}',
                     '{"key": "place:Myra", "name": "Myra"}', '{"key": "nonsense:x", "undo": true}',
@@ -136,7 +136,7 @@ def test_damaged_line_is_named():
             raise AssertionError("must be refused")
         good_ones = ('{"key": "fact:name:s000001:Amos", "record": ' + NAME + "}",
                      '{"key": "fact:name:s000001:Amos", "status": "rejected", "note": "x"}',
-                     '{"key": "scope:s000001", "scope": "out_of_scope", "note": "x"}',
+                     '{"key": "sainthood:s000001", "sainthood": "not_a_saint", "note": "x"}',
                      '{"key": "entry:Repose of St X", "saints": ["s000001"], "occasion": "repose"}',
                      json.dumps({"key": "source:orthocal.info", "may_release": "yes", **YES}),
                      '{"key": "source:oca.org", "may_release": "no", "terms": "Refused.", "on": "2027-01-05"}',
