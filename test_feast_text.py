@@ -20,6 +20,10 @@ GOOD = {
     "His feast day is February 16 (Feb. 3 on the Old Calendar).": ["02-03"],
     "The Church commemorates Apostle Parmenas on January 4 with the Seventy, and on July 28 with the seven deacons.":
         ["01-04", "07-28"],
+    "His feast is celebrated on October 7 (Gregorian) / September 24 (Julian).": ["09-24"],
+    "His feast day is 7 October [O.S. 24 September].": ["09-24"],
+    "He is commemorated on October 7 on the Gregorian calendar, which is September 24 on the Julian calendar.": ["09-24"],
+    "He is commemorated on April 7 by New Calendar churches, on March 25 by Old Calendar churches.": ["03-25"],
     "He was born on May 1. St. John is commemorated on June 2, and in the West on June 9.": ["06-02"],
 }
 BAD = [
@@ -31,6 +35,9 @@ BAD = [
     "His memory was honored; he died on July 1.",
     "In the Roman Catholic Church his feast day is November 3.",
     'There is another group, known as "Cappadocian Fathers", commemorated on May 7.',
+    "His local veneration was authorized on June 13, 1996.",
+    "He was honored on 5 November 1917 by being elected Patriarch.",
+    "His feast day is 11/24 May.",                  # which one the month belongs to isn't clear enough
     "He is commemorated on February 31.",
     "He is commemorated on May 1054 coins.",
     "",

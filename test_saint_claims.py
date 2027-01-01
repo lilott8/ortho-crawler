@@ -649,6 +649,8 @@ async def test_failed_lookups_take_nothing_away():
             assert await stated() == said
             http.failure, http.broken = HttpError("down", status=503), {"query"}
             assert await run() == whole and await stated() == said, "a failed request takes nothing away"
+            http.failure, http.article = None, ""
+            assert await run() == whole and await stated() == said, "nor does an empty answer"
             http.failure, http.article = None, "Jason was a bishop."
             assert await run() == whole and await stated() == [], "the article no longer says so"
             # A feast item that was deleted is no outage, so what else is gone does go.

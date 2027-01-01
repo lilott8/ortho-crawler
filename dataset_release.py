@@ -231,6 +231,7 @@ def _review(built: Built) -> str:
     out = []
     for title, lines in (
             ("Decisions that match nothing any more", built.report["unused"]),
+            ("Icons showing somebody or a feast that is gone", built.report["lost_links"]),
             ("Calendar entries without a saint (link them with entry:)", built.report["unlinked"]),
             ("Candidates: no church is known to keep them", candidates),
             ("Feast days left out, because the source names no church", built.report["no_church"])):
@@ -286,6 +287,9 @@ async def run_dataset(db, out_dir: str, decisions_path: str, ids_path: str, vers
         shutil.rmtree(tmp, ignore_errors=True)
     with open(released_path, "w", encoding="utf-8") as fh:
         fh.writelines(f"{id_} {s['name']}\n" for id_, s in flat.items())
+    if built.report["lost_links"]:
+        log.warning("[dataset] icons showing somebody or a feast that is gone: %s",
+                    ", ".join(built.report["lost_links"]))
     if built.report["unused"]:
         log.warning("[dataset] decisions that match nothing any more: %s",
                     ", ".join(built.report["unused"]))

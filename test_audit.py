@@ -428,6 +428,9 @@ def test_server():
         assert saved() == {"saints": [], "nobody": True} and not queue(s, "icons-nobody")
         assert call("POST", "/decide", {**approve, "feasts": [], "nobody": False})[0] == 200
         assert saved() == {"saints": []} and queue(s, "icons-nobody") == [key]
+        gone = {**approve, "feasts": ["c-0123456789ab"]}
+        assert call("POST", "/decide", gone)[0] == 200
+        assert queue(s, "icons-lost") == [key] and not queue(s, "unused")
         assert call("GET", "/facts")[1] and call("GET", "/lists")[1]["church"]
         sid = id_of(s, "Undecided")
         name = {"decisions": {f"name:{sid}": {"name": "Zoë <b>"}}}

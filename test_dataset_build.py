@@ -365,7 +365,15 @@ def test_icons():
 
     for lost in ({"saints": ["saint:Q999"]}, {"feasts": ["c-0123456789ab"]}):
         b, shown = built({key("u1"): {**yes, **lost}})
-        assert not shown and b.report["unused"] == [key("u1")], "what it showed is gone; somebody should look"
+        assert not shown and b.report["lost_links"] == [key("u1")], "what it showed is gone; somebody should look"
+        assert not b.report["unused"], "the approval itself still counts"
+
+    # Nicholas is found to be the same as Pionius, who was there first: the icon shows that one.
+    pionius = next(x["id"] for x in known if "Holy Martyr Pionius (250)" in x["keys"])
+    joined = [{**s, "merged_into": 1} if s["id"] == 3 else s for s in saints]
+    b, shown = built(rows=joined, said=[{**c, "saint_id": 1} if c["saint_id"] == 3 else c for c in claims])
+    main = next(r for r in b.records if r["record"] == "person" and r["id"] in (nicholas, pionius) and not r.get("merged_into"))["id"]
+    assert f"depicts:{key('u1')}:{main}" in shown and not b.report["lost_links"]
 
 
 def test_sign_off():

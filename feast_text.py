@@ -14,7 +14,9 @@ from dataset import DAYS
 _MONTHS = ("January February March April May June July August September October November "
            "December").split()
 _MONTH = "|".join(_MONTHS) + r"|(?:Jan|Feb|Mar|Apr|Jun|Jul|Aug|Sept?|Oct|Nov|Dec)\b\.?"
-_DATE = rf"(?:(?:{_MONTH})\s+\d{{1,2}}(?!\d)|(?<!\d)\d{{1,2}}\s+(?:{_MONTH}))"
+# With a year it's an event, not a feast; in "11/24 May" the month belongs to both.
+_DATE = (rf"(?:(?:{_MONTH})\s+\d{{1,2}}(?!\d)|(?<!\d)(?<!\d/)\d{{1,2}}\s+(?:{_MONTH}))"
+         r"(?!,?\s+\d{3,4}\b)")
 _CUE = (r"\b(?:feast(?:[- ]days?)?(?! of\b)(?:\s+(?:is|are|falls))?|commemorat\w+|celebrat\w+|memory|"
         r"venerat\w+|remembered|observed|honou?red)\b")
 # A day, and any that follow it in a list or in brackets.
@@ -45,6 +47,7 @@ def stated(article: str) -> List[Tuple[str, str]]:
     calendars, 13 days apart, only the date the Gregorian-calendar churches keep."""
     found = {}
     for sentence in _SENTENCE.split(article):
+        everywhere = [_day(d) for d in re.findall(_DATE, sentence, re.I)]
         for m in _STATED.finditer(sentence):
             gap = re.sub(r"\b(the day|anniversary) of (his|her|their) (death|repose)\b", "", m["gap"], flags=re.I)
             if _ELSE.search(gap) or _OTHER.search(sentence[:m.start("days")]):
@@ -54,6 +57,6 @@ def stated(article: str) -> List[Tuple[str, str]]:
                       if not (_ELSE.search(rest[:more.start()]) or _OTHER.search(rest[:more.start()]))]
             days = [d for d in map(_day, dates) if 1 <= d[1] <= DAYS[d[0] - 1]]
             for d in days:
-                if not any(_after(other, 13) == d for other in days):
-                    found.setdefault("%02d-%02d" % d, sentence.strip())
+                d = next((other for other in everywhere if _after(other, 13) == d), d)
+                found.setdefault("%02d-%02d" % d, sentence.strip())
     return list(found.items())

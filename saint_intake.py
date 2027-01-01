@@ -117,7 +117,7 @@ async def run_saints(config, db, http: Http) -> None:
                         verdicts[key] = {"status": verdict, "name": rec.display_name}
                     else:
                         unclear.add(key)
-            claims["stated_feast"] = Claim(rec.stated_feasts)
+            claims["stated_feast"] = Claim(rec.stated_feasts, complete=bool(rec.intro or rec.bio_text))
             if rec.facts:
                 # Skipped when the lookup failed, so an outage can't erase facts.
                 # Replace this source's sets (empty list clears stale values).

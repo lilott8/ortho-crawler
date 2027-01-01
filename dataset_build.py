@@ -178,7 +178,7 @@ def build(saints: List[dict], claims: List[dict], bios: List[dict],
     first_names = {read_name(s["canonical_name"]).first for s in saints} - {""}
     # A decision has no date of its own; the newest claim's keeps the build repeatable.
     newest = max(claims, key=lambda c: str(c["observed_at"]), default=None)
-    report = {"unlinked": [], "no_church": [], "unused": []}
+    report = {"unlinked": [], "no_church": [], "unused": [], "lost_links": []}
     used = set()
 
     written = {}                                # filled once the ids are settled
@@ -464,7 +464,7 @@ def build(saints: List[dict], claims: List[dict], bios: List[dict],
             {"commemoration": e if e in listed else None} for e in d.get("feasts", ())]
         for what in shown:
             if None in what.values():
-                report["unused"].append(key)        # gone since; the icon stays
+                report["lost_links"].append(key)    # gone since; the icon stays
             else:
                 fact("depicts", _seen("decisions", key, newest), "accepted", icon=key, **what)
 
