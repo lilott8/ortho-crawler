@@ -298,11 +298,13 @@ def gather(records: List[dict], place_of: Dict[str, str], known: List[dict], dec
         for scheme, _, value in (x.partition(":") for x in dict.fromkeys(refs)):
             plain.append({"record": "work_external_id", "work": id_, "scheme": _SCHEMES.get(scheme, scheme), "value": value})
 
-        def add(record: str, r: dict, **fields) -> None:
-            facts.extend((record, e, "imported", {"work": id_, **{k: v for k, v in fields.items() if v}}) for e in _evidence(r))
+        def add(record: str, r: dict, status: str = "imported", **fields) -> None:
+            facts.extend((record, e, status, {"work": id_, **{k: v for k, v in fields.items() if v}}) for e in _evidence(r))
         for person, them in sorted(authors(family).items()):
+            # To Open Library whoever wrote the foreword is an author too.
+            doubt = not family[0].startswith(OPEN) and all(r["source"] == "openlibrary.org" for _, r in them)
             for role, r in them:
-                add("authorship", r, person=person, role=role)
+                add("authorship", r, "suggested" if doubt else "imported", person=person, role=role)
         for text, language, r in others:
             if text != title and r["source"] != "openlibrary.org":       # many spellings, on unknown terms
                 add("work_name", r, text=text, language=language)

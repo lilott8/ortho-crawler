@@ -300,7 +300,8 @@ def test_open_library_and_others():
     b = made([LIBANIUS, work(7, day, NICHOLAS), work(8, day, "wikidata:Q100"), *both])
     assert titled(b) == [day, day] and not any(r.get("scheme") == "openlibrary.org" for r in b.records), "which one, nobody knows"
     b = made([LIBANIUS, work(7, day, NICHOLAS), *both])
-    assert titled(b) == [day] and len(facts(b, "authorship")) == 2 and not b.works.leads
+    assert titled(b) == [day] and not b.works.leads
+    assert sorted(f["status"] for f in facts(b, "authorship").values()) == ["imported", "suggested"], "who wrote the foreword is an author there"
     b = made([LIBANIUS, *both])
     assert len({x["person"] for x in b.works.leads}) == 2 and not titled(b), "offered to each"
     assert titled(made([LIBANIUS, *both], **{f"work:{b.works.leads[1]['ref']}": {"new": True}})) == [day]
