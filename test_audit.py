@@ -908,6 +908,9 @@ def test_server():
         for page in ("/", "/approve"):
             status, body = call("GET", page)
             assert status == 200 and b'<nav' in body
+        assert b"class Outbox" in call("GET", "/audit_queue.js")[1]
+        for other in ("/audit.py", "/audit.html", "/decisions.jsonl"):
+            assert call("GET", other)[0] == 404, other
         # The approval page has its own copy of the bar: it must offer every page.
         links = re.findall(r'\["(\w*)", "([\w ]+)"\]', re.search(
             r"const NAV = (.*);", call("GET", "/")[1].decode())[1])
@@ -963,6 +966,8 @@ def test_server():
         for url in ("/audit", "/data"):
             status, reply = call("GET", url)
             assert status == 500 and "line " in reply["error"]
+        status, reply = call("POST", "/save", name)
+        assert status == 500 and "line " in reply["error"], "400 would say that the answer is wrong"
         server.shutdown()
         server.server_close()
 

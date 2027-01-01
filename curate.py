@@ -26,7 +26,7 @@ from storage import Storage
 log = logging.getLogger("ortho_scraper.curate")
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
-PAGES = {"/approve": "curate.html", "/": "audit.html"}
+PAGES = {"/approve": "curate.html", "/": "audit.html", "/audit_queue.js": "audit_queue.js"}
 BUSY = "a runner or another change is still writing saints; try again when it is done"
 MAX_BODY = 1024 * 1024         # a whole life, or the sign-off of a saint with many facts
 
@@ -150,7 +150,8 @@ def make_server(items: List[dict], decisions_path: str, port: int,
                 return self._reply(403, b"{}")
             if self.path in PAGES:
                 with open(os.path.join(_HERE, PAGES[self.path]), "rb") as fh:
-                    return self._reply(200, fh.read(), "text/html; charset=utf-8")
+                    kind = "javascript" if self.path.endswith(".js") else "html"
+                    return self._reply(200, fh.read(), f"text/{kind}; charset=utf-8")
             if site and (self.path in ("/audit", "/facts", "/history", "/lists")
                          or self.path.startswith(("/saint/", "/work/"))):
                 return self._audit()
@@ -213,6 +214,10 @@ def make_server(items: List[dict], decisions_path: str, port: int,
         def _save(self) -> None:
             try:
                 body = self._body()
+                try:
+                    site.current()
+                except (ValueError, OSError) as exc:    # a damaged file is no fault of the answer: the page tries again
+                    return self._json(500, {"error": str(exc)})
                 if self.path == "/combine":
                     site.combine(body["keep"], body["others"])
                     return self._json(200, {})

@@ -1,0 +1,221 @@
+#!/usr/bin/env python3
+"""Offline checks of the audit pages' waiting list (audit_queue.js), run in node."""
+
+import os
+import shutil
+import subprocess
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+
+CHECKS = r"""
+const assert = require("node:assert/strict");
+const NONE = { undo: true }, tick = (ms = 0) => new Promise(go => setTimeout(go, ms));
+
+// A site like ours: refuses a whole save for one bad answer, and replies what each key said before.
+// While `hold` is set, a save waits for `go()`.
+function make({ bad = {}, hold = false, had = {} } = {}) {
+  const t = { file: { ...had }, posts: [], told: [], reads: 0, hold, down: 0, after: 0, error: null, bad };
+  let open = [];
+  t.go = async () => { open.splice(0).forEach(go => go()); await tick(); };
+  const post = async decisions => {
+    t.posts.push(decisions);
+    if (t.hold) await new Promise(go => open.push(go));
+    if (t.error) throw new Error(t.error);
+    if (t.down) { t.down--; throw new Error("can't be reached"); }
+    for (const k of Object.keys(decisions)) if (t.bad[k] && !(t.bad[k] === "undo" && !decisions[k].undo)) throw new Refused("bad " + k);
+    const before = Object.fromEntries(Object.keys(decisions).map(k => [k, t.file[k] ?? NONE]));
+    for (const [k, d] of Object.entries(decisions)) if (d.undo) delete t.file[k]; else t.file[k] = d;
+    if (t.after) { t.after--; throw new Error("gone before it replied"); }
+    return before;
+  };
+  t.box = new Outbox(post, { changed() {}, refused: (item, why) => t.told.push([item.id, why]), saved: async () => { t.reads++; }, retry: 5 });
+  t.add = (k, v = "yes", more) => t.box.add({ kind: "tie", id: k, decisions: { [k]: { v } }, said: v, ...more });
+  return t;
+}
+const ids = items => items.map(i => i.id);
+
+const checks = {
+  async "answers given during a save go out together in the next one"() {
+    const t = make({ hold: true });
+    t.add("a"); await tick();
+    t.add("b"); t.add("c"); t.add("d");
+    assert.equal(t.box.waiting, 4);
+    await t.go();
+    assert.deepEqual(t.posts.map(p => Object.keys(p)), [["a"], ["b", "c", "d"]]);
+    assert.equal(t.box.waiting, 3);
+    await t.go(); await t.box.settled();
+    assert.equal(t.box.waiting, 0); assert.equal(t.reads, 2);
+  },
+  async "one bad answer of eight is found, the others are saved"() {
+    const t = make({ bad: { k5: true } });
+    for (let i = 1; i <= 8; i++) t.add("k" + i);
+    await t.box.settled();
+    assert.deepEqual(Object.keys(t.file).sort(), ["k1", "k2", "k3", "k4", "k6", "k7", "k8"]);
+    assert.deepEqual(t.told, [["k5", "bad k5"]]);
+    assert.equal(t.box.waiting, 0);
+    assert.deepEqual(ids(await t.box.undo()), ["k8"]);
+  },
+  async "undo of a waiting answer posts nothing"() {
+    const t = make({ hold: true });
+    t.add("a"); await tick(); t.add("b");
+    assert.deepEqual(ids(await t.box.undo()), ["b"]);
+    await t.go(); await t.box.settled();
+    assert.equal(t.posts.length, 1); assert.deepEqual(t.file, { a: { v: "yes" } });
+  },
+  async "undo during its save waits, then posts what was before"() {
+    const t = make({ hold: true, had: { a: { v: "old" } } });
+    t.add("a"); await tick();
+    const undone = t.box.undo(); await tick();
+    assert.equal(t.posts.length, 1);
+    assert.equal(t.box.waiting, 1, "closing the page now would leave the answer standing");
+    await t.go(); await t.go();
+    assert.deepEqual(ids(await undone), ["a"]);
+    assert.deepEqual(t.posts[1], { a: { v: "old" } }); assert.equal(t.box.waiting, 0);
+  },
+  async "undo after the save posts what was before, one answer at a time"() {
+    const t = make({ had: { b: { v: "old" } } });
+    t.add("a"); await t.box.settled(); t.add("b"); await t.box.settled();
+    await t.box.undo(); assert.deepEqual(t.file, { a: { v: "yes" }, b: { v: "old" } });
+    await t.box.undo(); assert.deepEqual(t.posts.at(-1), { a: NONE });
+    assert.equal(await t.box.undo(), null);
+  },
+  async "answered twice while waiting: the last one is sent, undo goes back before both"() {
+    const t = make({ hold: true, had: { a: { v: "old" } } });
+    t.add("x"); await tick(); t.add("a", "first"); t.add("a", "second");
+    assert.equal(t.box.waiting, 2);
+    t.hold = false; await t.go(); await t.box.settled();
+    assert.deepEqual(t.posts.slice(1), [{ a: { v: "second" } }]);
+    await t.box.undo(); assert.deepEqual(t.file.a, { v: "old" });
+    assert.deepEqual(ids(await t.box.undo()), ["x"]);
+  },
+  async "answered again during the first save: undo goes back before both"() {
+    for (const early of [true, false]) {         // undone before, or after, the second one is saved
+      const t = make({ hold: true, had: { a: { v: "old" } } });
+      t.add("a", "first"); await tick(); t.add("a", "second");
+      t.hold = false;
+      const undone = early && t.box.undo();
+      await t.go(); await t.box.settled();
+      if (!early) assert.deepEqual(t.file.a, { v: "second" });
+      assert.deepEqual(ids(await (undone || t.box.undo())), ["a"]);
+      assert.deepEqual(t.file.a, { v: "old" }); assert.equal(await t.box.undo(), null);
+    }
+  },
+  async "a second answer that is refused leaves the first one, which can be undone"() {
+    const w = make({ hold: true }); w.add("a", "first"); await tick(); w.add("a", "second");
+    await w.go(); w.bad.a = true; w.hold = false; await w.go(); await w.box.settled();
+    assert.deepEqual(w.file.a, { v: "first" }); assert.deepEqual(w.told, [["a", "bad a"]]);
+    w.bad = {}; await w.box.undo(); assert.deepEqual(w.file, {});
+  },
+  async "a refused answer that was replaced meanwhile isn't told"() {
+    const t = make({ hold: true, bad: { a: true } });
+    t.add("a", "first"); await tick(); t.add("a", "second");
+    await t.go(); t.bad = {}; t.hold = false; await t.go(); await t.box.settled();
+    assert.deepEqual(t.told, []);
+  },
+  async "answered again after undo: the new answer is saved last"() {
+    const t = make({ hold: true });
+    t.add("a", "first"); await tick(); t.add("b");
+    t.box.undo(); const undone = t.box.undo(); t.add("a", "second");
+    t.hold = false; await t.go(); await undone; await t.box.settled();
+    assert.deepEqual(t.file, { a: { v: "second" } });
+    await t.box.undo(); assert.deepEqual(t.file, {});
+  },
+  async "nothing is lost while the site can't be reached"() {
+    const t = make(); t.down = 2;
+    t.add("a"); await tick(1); t.add("b");
+    assert.equal(t.box.waiting, 2); assert.ok(t.box.problem);
+    await assert.rejects(t.box.settled(), /reached/);
+    assert.equal(t.box.waiting, 2);
+    await tick(30);
+    assert.equal(t.box.waiting, 0); assert.equal(t.box.problem, null);
+    assert.deepEqual(Object.keys(t.file), ["a", "b"]); assert.deepEqual(t.told, []);
+  },
+  async "a damaged file is no refusal: everything waits, and the reason shows"() {
+    const t = make(); t.error = "line 7 is damaged";
+    t.add("a"); t.add("b"); await tick(15);
+    assert.equal(t.box.waiting, 2); assert.equal(t.box.problem, "line 7 is damaged"); assert.deepEqual(t.told, []);
+    t.error = null; await t.box.settled().catch(() => tick(20));
+    assert.deepEqual(Object.keys(t.file), ["a", "b"]);
+  },
+  async "saved, but the site went away before it said so: undo doesn't claim to have worked"() {
+    const t = make(); t.after = 1;
+    t.add("a"); await tick(30);
+    assert.equal(t.box.waiting, 0); assert.deepEqual(t.file, { a: { v: "yes" } });
+    await assert.rejects(t.box.undo(), /isn't known/);
+  },
+  async "undo takes back a whole group, saved or not"() {
+    const t = make({ hold: true });
+    t.add("z"); await tick(); await t.go();
+    t.add("a", "yes", { group: 1 }); await tick(); t.add("b", "yes", { group: 1 }); t.add("c", "yes", { group: 1 });
+    const undone = t.box.undo(); t.hold = false; await t.go();
+    assert.deepEqual(ids(await undone), ["a", "b", "c"]);
+    assert.deepEqual(Object.keys(t.file), ["z"]);
+    assert.ok(t.posts.every(p => !("b" in p)));
+    assert.deepEqual(ids(await t.box.undo()), ["z"]);
+  },
+  async "a refused undo is thrown, the answer stands, and the one before can still be undone"() {
+    const t = make();
+    t.add("a"); t.add("b"); await t.box.settled();
+    t.bad.b = "undo";
+    await assert.rejects(t.box.undo(), e => e instanceof Refused && e.message === "bad b");
+    assert.ok(t.file.b); assert.equal(t.box.waiting, 0);
+    assert.deepEqual(ids(await t.box.undo()), ["a"]);
+  },
+  async "an undo that can't reach the site can be tried again"() {
+    const t = make();
+    t.add("a"); await t.box.settled(); t.down = 1;
+    await assert.rejects(t.box.undo(), /reached/); assert.ok(t.file.a);
+    await t.box.undo(); assert.deepEqual(t.file, {});
+    // The second of two answers was still waiting: it stands too, and so is sent after all.
+    const u = make({ hold: true });
+    u.add("a", "first"); await tick(); u.add("a", "second");
+    const undone = u.box.undo(); undone.catch(() => {});
+    await u.go(); u.down = 1; u.hold = false; await u.go();
+    await assert.rejects(undone, /reached/); await u.box.settled();
+    assert.deepEqual(u.file.a, { v: "second" });
+  },
+  async "what was answered is known until the data is read again"() {
+    const t = make({ hold: true });
+    t.add("a", "first"); await tick();
+    const item = t.box.answerTo("tie", "a");
+    assert.equal(item.said, "first"); assert.equal(t.box.stateOf(item), "waiting"); assert.equal(t.box.answerTo("read", "a"), undefined);
+    await t.go(); await t.box.settled();
+    assert.equal(t.box.answerTo("tie", "a"), undefined); assert.equal(t.box.stateOf(item), "saved");
+  },
+  async "other saves: undone in turn, or nothing before them is"() {
+    const t = make();
+    t.add("a"); await t.box.settled();
+    t.file.a = { v: "by hand" }; t.box.note({ said: "Rejected" }, { a: { v: "yes" } });
+    assert.equal((await t.box.undo())[0].said, "Rejected"); assert.deepEqual(t.file.a, { v: "yes" });
+    t.box.forget(); assert.equal(await t.box.undo(), null); assert.ok(t.file.a);
+  },
+  async "a page that fails to draw doesn't stop the saving"() {
+    const t = make({ bad: { a: true } }), quiet = console.error; console.error = () => {};
+    t.box.tell.refused = () => { throw new Error("oops"); };
+    t.add("a"); t.add("b"); await t.box.settled(); console.error = quiet;
+    assert.deepEqual(Object.keys(t.file), ["b"]); assert.equal(t.box.waiting, 0);
+  },
+};
+(async () => {
+  for (const [name, check] of Object.entries(checks)) {
+    const late = setTimeout(() => { console.error("never ended: " + name); process.exit(1); }, 5000);
+    try { await check(); } catch (e) { console.error(name); throw e; }
+    clearTimeout(late);
+  }
+})().catch(e => { console.error(e); process.exit(1); });
+"""
+
+
+def test_outbox():
+    with open(os.path.join(HERE, "audit_queue.js"), encoding="utf-8") as fh:
+        script = fh.read()
+    done = subprocess.run([shutil.which("node"), "-"], input=script + CHECKS, text=True, capture_output=True, timeout=60)
+    assert done.returncode == 0 and not done.stderr, done.stderr
+
+
+if __name__ == "__main__":
+    if shutil.which("node"):
+        test_outbox()
+        print("ok")
+    else:
+        print("skipped: no node")

@@ -632,7 +632,10 @@ list behind it. Everything can be searched, filtered and sorted.
 - **To check a saint**, open one (or press "Check the next one"), dispute or reject what is
   wrong, add what is missing with its source, then "Everything is right". Its facts become
   `accepted`. If anything about the saint changes later, only that is unchecked again, and
-  the saint returns to the list. Keys: A accepts, J and K move through a list.
+  the saint returns to the list.
+- **Answers are saved in the background**, so the next question appears at once. The bar below says how many
+  aren't saved yet; keep the page open until then. One that is refused comes back as the next question, with the
+  reason. Every button shows its key: A yes, R no, 1 to 9 pick one, J skip, K back, U take back the last answer.
 - **Icons** work the same way: approving one signs off its title, license, credit and image.
   Those approved before this existed still need it.
 - **To merge**, tick facts under "Facts" (Shift+click ticks all between). "Same saint: join" makes the saints they belong to
@@ -814,7 +817,7 @@ The design is in [`docs/DESIGN.md`](docs/DESIGN.md), the reasons for it in [`doc
 | [`dedupe.py`](dedupe.py) | Finds different names of one saint. |
 | [`curate.py`](curate.py), [`curate.html`](curate.html) | The local site's server, and its approval page. |
 | [`runners.py`](runners.py) | The site's Runners page: queue, settings, progress and logs of the jobs. |
-| [`audit.py`](audit.py), [`audit.html`](audit.html) | The site's front: numbers, to-do lists, and pages to check and correct the data set. |
+| [`audit.py`](audit.py), [`audit.html`](audit.html), [`audit_queue.js`](audit_queue.js) | The site's front: numbers, to-do lists, and pages to check and correct the data set; the waiting list that saves answers in the background. |
 | [`saint_rule.py`](saint_rule.py) | Decides clear-cut saints automatically. |
 | [`curation.py`](curation.py) | Reads, checks and adds to `decisions.jsonl`; makes the permanent ids. |
 | [`export.py`](export.py) | Writes the approved catalog and its images for the Android app. |

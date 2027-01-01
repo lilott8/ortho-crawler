@@ -75,17 +75,18 @@
   fieldset { border: 1px solid var(--line); border-radius: 8px; display: grid; gap: 10px; min-width: 0; padding: 10px 12px; margin: 0; } legend { font-size: 13px; font-weight: 600; }
   #tip { position: fixed; z-index: 9; pointer-events: none; background: var(--ink); color: var(--page); font-size: 12px; padding: 5px 9px; border-radius: 6px; max-width: 280px; }
   #toast { position: fixed; right: 20px; bottom: 74px; z-index: 9; max-width: 460px; background: var(--card); border: 1px solid var(--edge); border-left: 4px solid var(--c); border-radius: 8px; padding: 10px 14px; white-space: pre-wrap; overflow-wrap: anywhere; }
-  [hidden] { display: none !important; }
+  [hidden], .said:empty { display: none !important; }
 </style>
 <nav id="nav" aria-label="Pages"></nav>
 <main id="main" tabindex="-1"><p class="soft">Reading the data set…</p></main>
 <dialog id="dialog"></dialog>
 <div id="tip" hidden></div>
 <div id="toast" role="status" hidden></div>
+<script src="/audit_queue.js"></script>
 <script>
 "use strict";
 const $ = id => document.getElementById(id);
-let D, L, facts, S = {}, E = {}, I = {}, P = {}, F = {}, T = {}, W = {}, TOPIC = {}, SHELF = {}, WROTE = {}, READ = {}, busy = false, walk = null;
+let D, L, facts, oldFacts, touched = false, S = {}, E = {}, I = {}, P = {}, F = {}, T = {}, W = {}, TOPIC = {}, SHELF = {}, WROTE = {}, READ = {}, busy = false, walk = null;
 
 // ---- small helpers. All text goes in as text, never as HTML: it comes from outside. ----
 function h(tag, props = {}, ...children) {
@@ -128,21 +129,126 @@ async function call(path, body) {
   if (!r.ok) throw new Error(reply.error || `${r.status}`);
   return reply;
 }
-async function load() {
-  D = await call("/audit"); facts = null;
+// One at a time, so that an older answer never replaces a newer one. Who asks during one gets the next.
+let reading = Promise.resolve(), nextRead = null;
+function load() { return nextRead ??= reading = reading.catch(() => {}).then(() => { nextRead = null; return read(); }); }
+async function read() {
+  D = await call("/audit"); oldFacts = true;
   S = Object.fromEntries(D.saints.map(s => [s.id, s]));
   E = Object.fromEntries(D.entries.map(e => [e.id, e]));
   I = Object.fromEntries(D.icons.map(i => [i.key, i]));
   [P, F, T, W, TOPIC, SHELF, WROTE, READ] = [D.pages, D.refs, D.ties, D.works, D.topics, D.shelf, D.wrote, D.reads].map(rows => Object.fromEntries(rows.map(r => [r.id, r])));
+  tidyWalk(); tell();
+  // Numbers on these two may follow; a question somebody reads is never drawn again.
+  if (show.at === location.hash && ["", "#/", "#/todo"].includes(show.at) && document.activeElement === document.body) show();
 }
+// After a save. Throws, so that the waiting list knows that the page's data is still the old one.
+const readAgain = () => load().catch(e => { toast("Saved, but the data couldn't be read again: " + e.message, true); throw e; });
 // Saves, reads everything again and stays on this page. True when saved.
 async function save(body, said = "Saved", path = "/save") {
   if (busy) return false;
   busy = true; document.body.style.cursor = "progress";
-  try { await call(path, body); await load(); toast(said); return true; }
+  try {
+    await outbox.settled();
+    if (path !== "/save") outbox.forget();
+    const { before } = await call(path, body);
+    if (before) outbox.note({ said, decisions: before, at: location.hash }, before);
+    await readAgain().then(() => toast(said), () => {}); return true;
+  }
   catch (e) { toast("Not saved: " + e.message, true); return false; }
   finally { busy = false; document.body.style.cursor = ""; }
 }
+
+// ---- answers: saved in the background while the next question is on screen ----
+async function post(decisions) {
+  let r, reply;
+  try { r = await fetch("/save", { method: "POST", body: JSON.stringify({ decisions }) }); reply = await r.json(); }
+  catch { throw new Error("the site can't be reached"); }
+  if (r.status === 400) throw new Refused(reply.error);
+  if (!r.ok) throw new Error(reply.error || `the site says ${r.status}`);
+  return reply.before;
+}
+const outbox = new Outbox(post, { changed: tell, refused: sendBack, saved: readAgain });
+const refusals = new Map();                  // "kind id" -> {item, reason, seen}, until looked at
+// Answers the question on screen. True if it was taken; then the next one of the list follows.
+function answer(kind, id, decisions, said) {
+  if (show.at !== location.hash) return false;        // the next question isn't drawn yet: this would answer the old one
+  if (busy) { toast("Still saving the last change; then answer again."); return false; }
+  refusals.delete(`${kind} ${id}`); $("refusal")?.remove();
+  outbox.add({ kind, id, decisions, said, name: nameOf(kind, id), at: location.hash });
+  toast(said);
+  if (walk?.kind === kind && walk.items[walk.at] === id) step(1);
+  return true;
+}
+function sendBack(item, reason) {
+  const r = { item, reason }, here = show.question === `${item.kind} ${item.id}` && show.at === location.hash;
+  refusals.set(`${item.kind} ${item.id}`, r);
+  if (here) $("main").prepend(whyRefused(r)); else comeNext(item);
+  toast(`Not saved: ${item.said} · ${item.name}. ${cap(reason)}`, true); tell();
+}
+function whyRefused(r) {
+  r.seen = true;
+  return h("section.card.banner", { id: "refusal", role: "alert", style: "--c:var(--critical);margin-bottom:16px" }, h("b", {}, `Your answer “${r.item.said}” wasn't saved`), h("p", {}, cap(r.reason)));
+}
+// Makes it the next question of the list one is going through, if it belongs there.
+function comeNext({ kind, id }) {
+  if (!walk || walk.kind !== kind || walk.items[walk.at] === id) return;
+  const at = walk.items.indexOf(id);
+  if (at >= 0) { walk.items.splice(at, 1); if (at < walk.at) walk.at--; }
+  walk.items.splice(walk.at + 1, 0, id);
+}
+// Drops coming questions that are settled, by an earlier answer or an import. Not one that came back refused.
+function tidyWalk() {
+  if (!walk?.queue) return;
+  const open = new Set(D.queues.find(q => q.id === walk.queue)?.items);
+  walk.items = walk.items.filter((id, i) => i <= walk.at || open.has(id) || refusals.has(`${walk.kind} ${id}`));
+}
+let undoing = 0, undoneAt;
+async function takeBack() {
+  if (busy) return;
+  if (!undoing++) { undoneAt = location.hash; touched = false; }
+  try {
+    const undone = outbox.undo();
+    if (outbox.waiting) toast(outbox.problem ? `Can't take it back yet: ${outbox.problem}. It is tried again.` : "Taking it back…");
+    const items = await undone;
+    if (!items) return toast("Nothing more to take back here. Your decisions are in History.");
+    const [item] = items, mine = walk && walk.kind === item.kind, said = "Taken back: " + (items.length > 1 ? `${n(items.length)} answers` : [item.said, item.name].filter(Boolean).join(" · "));
+    // Back to that question, unless somebody went on or began something else meanwhile.
+    if (location.hash !== undoneAt || touched || $("dialog").open) { items.toReversed().forEach(comeNext); return toast(said + (mine ? ". It comes next" : "")); }
+    if (mine) { const at = walk.items.indexOf(item.id); if (at >= 0) walk.at = at; else walk.items.splice(walk.at, 0, item.id); }
+    toast(said);
+    if (location.hash === item.at) show(); else location.hash = item.at;
+    undoneAt = location.hash;                // the next undo in a row starts from here
+  } catch (e) { toast(`Not taken back, so your answer stands: ${e.message}.`, true); }
+  finally { undoing--; }
+}
+// What the waiting list says, put in place: nothing else on the page is touched.
+function tell() {
+  const waiting = outbox.waiting;
+  for (const x of document.querySelectorAll(".waiting")) x.textContent = waiting ? `${n(waiting)} not saved yet${!outbox.problem ? "" : x.closest("nav") ? ", trying again" : `: ${outbox.problem}. Trying again`}` : "";
+  for (const x of document.querySelectorAll(".place")) x.textContent = placeText();
+  for (const x of document.querySelectorAll('[data-key="u"]')) x.disabled = !outbox.canUndo;
+  const said = document.querySelector(".said");
+  if (said) {
+    const item = said.item = outbox.answerTo(said.dataset.kind, said.dataset.id) ?? said.item, state = item && outbox.stateOf(item);
+    said.textContent = state ? `You said: ${item.said} (${state === "saved" ? "saved" : "not saved yet"})` : "";
+  }
+  const back = [...refusals.values()].filter(r => !r.seen);
+  $("refused")?.replaceChildren(...back.length ? [h("a", { href: pageOf[back[0].item.kind](back[0].item.id), style: "color:var(--critical)" }, `${n(back.length)} refused`)] : []);
+  if (outbox.problem && outbox.problem !== tell.problem) toast(`Your answers wait: ${outbox.problem}. Keep this page open; it tries again.`, true);
+  tell.problem = outbox.problem;
+}
+addEventListener("beforeunload", e => { if (outbox.waiting || [...refusals.values()].some(r => !r.seen)) { e.preventDefault(); e.returnValue = true; } });
+// A button that shows its key. The key clicks it.
+const key = (k, label, act, main) => h(main ? "button.main" : "button", { onclick: act, "data-key": k, "aria-keyshortcuts": k }, k ? `${label} (${k.toUpperCase()})` : label);
+// The bar under a question: its answers, the way through the list, and what became of the answers so far.
+function foot(kind, id, ...buttons) {
+  return h("div.foot", {}, h("div.row", {}, buttons, walker(kind, id), key("u", "Undo", takeBack)),
+    h("div.row.small", { style: "min-height:20px" }, h("span.said", { "data-kind": kind, "data-id": id }), h("span.waiting.soft")));      // its own line, or the buttons would move
+}
+// A question that is gone; the list goes on.
+const gone = (kind, id, ...text) => h("div.stack", {}, h("a", { href: "#/todo" }, "← To do"), h("p", {}, text), foot(kind, id));
+
 const decide = (decisions, said) => save({ decisions }, said).then(ok => ok && show());
 const undo = (key, back = { undo: true }) => decide({ [key]: back }, "Undone");
 
@@ -276,9 +382,14 @@ const nameOf = (kind, id) => kind === "work" ? W[id]?.title ?? id : kind === "to
 function start(id, random) {
   const q = D.queues.find(q => q.id === id);
   if (!q) return toast("Nothing left here.");
-  go(q.title, q.kind, q.items, random ? Math.floor(Math.random() * q.items.length) : 0);
+  go(q.title, q.kind, q.items, random ? Math.floor(Math.random() * q.items.length) : 0, q.id);
 }
-function go(title, kind, items, at) { walk = { title, kind, items: [...items], at }; location.hash = pageOf[kind](items[at]); }
+// `queue`: its id, if the list is one of those to do. What is answered already, but not in the data yet, isn't asked again.
+function go(title, kind, items, at, queue) {
+  const first = items[at]; if (queue) items = items.filter(id => !outbox.answerTo(kind, id));
+  if (!items.length) return toast("Nothing left here.");
+  walk = { title, kind, queue, items: [...items], at: Math.max(0, items.indexOf(first)) }; location.hash = pageOf[kind](walk.items[walk.at]);
+}
 function step(by) {
   if (!walk || busy) return;
   const at = walk.at + by;
@@ -289,21 +400,22 @@ function step(by) {
 function walker(kind, id) {
   if (walk?.kind !== kind) return null;
   if (walk.items[walk.at] !== id) { const at = walk.items.indexOf(id); if (at < 0) return null; walk.at = at; }
-  return [h("button", { onclick: () => step(-1), disabled: !walk.at }, "← Back (K)"), h("button", { onclick: () => step(1) }, "Skip (J) →"),
-    h("span.soft.small", {}, `${n(walk.at + 1)} of ${n(walk.items.length)} · ${walk.title}`)];
+  const back = key("k", "← Back", () => step(-1)); back.disabled = !walk.at;
+  return [back, key("j", "Skip →", () => step(1)), h("span.place.soft.small", {}, placeText())];
 }
+const placeText = () => walk ? `${n(walk.at + 1)} of ${n(walk.items.length)} · ${walk.title}` : "";
 function todo(id) {
   if (!id) return h("div.stack", {}, h("h1", {}, "To do"), h("p.soft", {}, "Most serious first."),
     h("div.tight", {}, D.queues.length ? D.queues.map(q => h("a.queue", { href: queueLink(q) }, h("b", {}, n(q.items.length)),
       h("div", {}, h("h2", {}, q.title), h("p.soft.small", {}, q.why)), chip(q.level, { critical: "blocks or breaks", serious: "look soon", warning: "to decide", info: "to fill in" }[q.level]))) : h("p", {}, "Nothing. Well done.")));
   const q = D.queues.find(q => q.id === id);
   if (!q) return h("div.stack", {}, h("h1", {}, "Nothing left here"), h("a", { href: "#/todo" }, "Back to the list"));
-  const link = (x, i) => pageOf[q.kind] ? h("a", { href: pageOf[q.kind](x), onclick: () => { walk = { title: q.title, kind: q.kind, items: [...q.items], at: i }; } }, nameOf(q.kind, x))
+  const link = (x, i) => pageOf[q.kind] ? h("a", { href: pageOf[q.kind](x), onclick: () => { walk = { title: q.title, kind: q.kind, queue: q.id, items: [...q.items], at: i }; } }, nameOf(q.kind, x))
     : q.kind === "approve" ? h("a", { href: "/approve#saint:" + encodeURIComponent(S[x].name) }, S[x].name)
     : q.kind === "decision" ? h("div.row", {}, h("span", {}, x), h("button.quiet", { onclick: () => undo(x) }, "Withdraw it")) : h("span", {}, x);
   const box = h("div.stack");
   return h("div.stack", {}, h("a", { href: "#/todo" }, "← To do"), h("h1", {}, q.title), h("p.soft", {}, `${n(q.items.length)}. ${q.why}`),
-    pageOf[q.kind] && h("div", {}, h("button.main", { onclick: () => go(q.title, q.kind, q.items, 0) }, "Go through them one by one")),
+    pageOf[q.kind] && h("div", {}, h("button.main", { onclick: () => go(q.title, q.kind, q.items, 0, q.id) }, "Go through them one by one")),
     more(box, q.items, x => h("div.card", { style: "padding:10px 16px" }, link(...x)), true));
 }
 // Rows in portions: thousands at once would make the page slow.
@@ -469,7 +581,7 @@ function ask(title, fields, saveIt, hint) {
   fields.forEach(f => { if (!f.optional) inputs[f.id].required = true; });
   const form = h("form.stack", { onsubmit: async e => {
     e.preventDefault(); const ok = await saveIt(Object.fromEntries(Object.entries(inputs).map(([k, i]) => [k, i.value.trim()])));
-    if (ok) { d.close(); show(); }
+    if (ok) { d.close(); if (ok !== "answered") show(); }
   } }, h("h2", {}, title), hint && h("p.soft.small", {}, hint), fields.map(f => h("label", {}, f.label + (f.optional ? " (optional)" : ""), inputs[f.id])),
     h("div.row", {}, h("button.main", {}, "Save"), h("button", { type: "button", onclick: () => d.close() }, "Cancel")));
   d.replaceChildren(form); if (!d.open) d.showModal();
@@ -544,7 +656,7 @@ let current = null;
 async function saint(id) {
   let s;
   try { s = await call("/saint/" + id); }
-  catch (e) { return h("div.stack", {}, h("h1", {}, nameOf("saint", id)), h("p", {}, "Isn't in the data set any more. ", e.message), h("div.row", {}, walker("saint", id))); }
+  catch (e) { return gone("saint", id, `${nameOf("saint", id)} isn't in the data set any more, or can't be read. ${e.message}`); }
   current = s;
   const of = kind => s.facts.filter(f => f.record === kind), d = s.decided;
   const whose = f => f.arrived.length ? f.arrived.map(a => h("button.quiet", { onclick: () => undo(a.key, a.undo) }, "Move back"))
@@ -556,7 +668,8 @@ async function saint(id) {
   const source = !s.qid && D.refs.find(r => r.now === s.id && !r.decision?.is);
   const lack = { birth: ["life_event", { kind: "birth" }], repose: ["life_event", { kind: "repose" }], place: ["life_event", {}], church: ["veneration", {}], type: ["classification", {}], names: ["name", {}], text: ["text", {}] };
   const ids = Object.keys(s.ids).filter(x => x !== s.id);
-  const accept = async () => { if (await save({ decisions: { [`checked:${s.id}`]: { facts: s.check } } }, `Checked: ${s.name}`)) walk?.kind === "saint" ? step(1) : show(); };
+  const accept = key("a", s.state === "checked" ? "✓ Checked" : "Everything is right", () => answer("saint", s.id, { [`checked:${s.id}`]: { facts: s.check } }, "Everything is right"), true);
+  accept.disabled = s.state === "checked";
   const page = h("div.stack", {},
     h("div.row", {}, h("h1", {}, s.name), h("button.quiet", { onclick: () => ask("Rename", [{ id: "name", label: "Name to show in the data set", value: s.name }], v => save({ decisions: { [`name:${s.id}`]: { name: v.name } } })) }, "Rename"),
       d.name && h("button.quiet", { onclick: () => undo(d.name.key) }, "Undo rename")),
@@ -598,10 +711,9 @@ async function saint(id) {
           h("button.quiet", { onclick: async () => { if (await save({ main: s.id, name }, `${name} is a saint of their own again`, "/separate")) show(); } }, "Separate"))))),
         D.refs.some(r => r.now === s.id) && h("section.card", {}, h("h2", {}, "Came from a source"), D.refs.filter(r => r.now === s.id).map(r => h("p.small", {}, h("a", { href: pageOf.ref(r.id) }, `${r.name}: ${r.id}`), r.decision ? " (you decided)" : " Somebody we had already? Say so there."))),
         ids.length > 0 && h("section.card", {}, h("h2", {}, "Former ids"), ids.map(i => h("p.small", {}, `${i}: ${s.ids[i].join("; ")}`))))),
-    h("div.foot", {}, h("div.row", {}, h("button.main", { id: "accept", onclick: accept, disabled: s.state === "checked" }, s.state === "checked" ? "✓ Checked" : "Everything is right (A)"),
-      walker("saint", s.id), d.sainthood ? h("button.push", { onclick: () => undo(d.sainthood.key) }, "Undo that ruling")
-        : h("button.push", { onclick: () => ask("Keep out of the data set", [{ id: "sainthood", label: "As", node: select(["not_a_saint", "candidate"]) }, { ...because, node: area() }], v => save({ decisions: { [`sainthood:${s.id}`]: v } }),
-          "Not a saint: no Eastern Orthodox church venerates them. Candidate: not settled yet.") }, "Keep out…"))));
+    foot("saint", s.id, accept, d.sainthood ? h("button", { onclick: () => undo(d.sainthood.key) }, "Undo that ruling")
+        : h("button", { onclick: () => ask("Keep out of the data set", [{ id: "sainthood", label: "As", node: select(["not_a_saint", "candidate"]) }, { ...because, node: area() }], v => save({ decisions: { [`sainthood:${s.id}`]: v } }),
+          "Not a saint: no Eastern Orthodox church venerates them. Candidate: not settled yet.") }, "Keep out…")));
   return page;
 }
 
@@ -621,30 +733,30 @@ function picker(chosen, people, keyOf, suggestions = [], what = "Find a saint") 
 }
 
 // ---- a page or a person in a source: who is it? ----
-function whoIs(kind, x, key, says, more, note) {
+function whoIs(kind, x, about, says, more, note) {
   const back = kind === "page" ? "pages" : "people", d = x.decision;
-  const keep = async (e, said) => { if (await save({ decisions: { [key]: e } }, said)) walk?.kind === kind ? step(1) : show(); };
+  const keep = (e, said) => answer(kind, x.id, { [about]: e }, said);
   const same = id => keep({ is: id }, `Is ${nameOf("saint", id)}`);
   const told = !d ? null : d.nobody ? (kind === "page" ? "not a saint" : "left out") : d.new ? "somebody new"
     : D.saints.find(s => s.id === d.is || d.qid && s.qid === d.qid)?.name ?? d.name ?? d.qid ?? d.is;
   const other = () => { const chosen = [], pick = picker(chosen, D.saints, s => s.id, [], "Find somebody"); Object.defineProperty(pick, "value", { get: () => chosen.join(" ") });
-    ask(`Who is ${says}?`, [{ id: "is", label: "Pick one", node: pick }], v => chosen.length === 1 ? save({ decisions: { [key]: { is: v.is } } }, `Is ${nameOf("saint", v.is)}`) : (toast("Pick one person", true), false)); };
+    ask(`Who is ${says}?`, [{ id: "is", label: "Pick one", node: pick }], v => chosen.length === 1 ? same(v.is) && "answered" : (toast("Pick one person", true), false)); };
   return h("div.stack", {}, h("a", { href: "#/todo/" + back }, "← To do"), h("div.row", {}, h("h1", {}, says), x.class && chip("warning", x.class),
-      told && [chip("accepted", "you said: " + told), h("button.quiet", { onclick: () => undo(key) }, "Undo")]),
+      told && [chip("accepted", "you said: " + told), h("button.quiet", { onclick: () => undo(about) }, "Undo")]),
     h("section.card", {}, more, h("p", {}, out(x.url, "Read it there"))),
-    h("section.card", {}, h("h2", {}, "May be"), x.leads.length ? x.leads.map(l => { const s = S[l.id]; return h("div.fact", {}, h("div", {}, h("div.says", {}, h("a", { href: "#/saint/" + l.id }, l.name)),
-      h("p.soft.small", {}, [l.why, s?.days.map(day).join(", "), s?.qid, l.id].filter(Boolean).join(" · "))), h("button", { onclick: () => same(l.id) }, "This one")); }) : h("p.soft.small", {}, "Nobody here has such a name.")),
+    h("section.card", {}, h("h2", {}, "May be"), x.leads.length ? x.leads.map((l, i) => { const s = S[l.id]; return h("div.fact", {}, h("div", {}, h("div.says", {}, h("a", { href: "#/saint/" + l.id }, l.name)),
+      h("p.soft.small", {}, [l.why, s?.days.map(day).join(", "), s?.qid, l.id].filter(Boolean).join(" · "))), key(i < 9 ? String(i + 1) : null, "This one", () => same(l.id))); }) : h("p.soft.small", {}, "Nobody here has such a name.")),
     h("p.soft.small", {}, note),
-    h("div.foot", {}, h("div.row", {}, h("button", { onclick: other }, "Another one…"), h("button", { onclick: () => keep({ new: true }, "Somebody new") }, "New: we lack them"),
-      h("button", { onclick: () => keep({ nobody: true }, "Left out") }, kind === "page" ? "Not a saint" : "Leave them out"), walker(kind, x.id))));
+    foot(kind, x.id, key("o", "Another one…", other), key("n", "New: we lack them", () => keep({ new: true }, "Somebody new")),
+      key("r", kind === "page" ? "Not a saint" : "Leave them out", () => keep({ nobody: true }, kind === "page" ? "Not a saint" : "Left out"))));
 }
 function wikiPage(id) {
-  const p = P[id]; if (!p) return h("p", {}, "This page isn't waiting any more.");
+  const p = P[id]; if (!p) return gone("page", id, "This page isn't waiting any more.");
   return whoIs("page", p, "owiki:" + p.title, p.title, [h("p", {}, p.opening), h("p.soft.small", {}, p.days.length ? "Days it names: " + p.days.map(day).join(", ") : "Names no day.")],
     "What you say here is used from the next Enrich and People runs on.");
 }
 function ref(id) {
-  const r = F[id]; if (!r) return h("p", {}, "Nobody is waiting under that id.");
+  const r = F[id]; if (!r) return gone("ref", id, "Nobody is waiting under that id.");
   return whoIs("ref", r, "person:" + r.id, r.name, [r.about && h("p", {}, r.about), h("p.soft.small", {}, r.id), r.now && h("p", {}, "Here as ", h("a", { href: "#/saint/" + r.now }, S[r.now]?.name ?? r.now))],
     "Used at once. People who came in this way aren't called saints unless a church keeps them.");
 }
@@ -654,8 +766,8 @@ const tieText = t => t ? `${S[t.a]?.name ?? t.a} ${tie(t.kind)} ${S[t.b]?.name ?
 // A passage cited follows the address of its page.
 const cited = e => { const [page, ...where] = e.locator.split(" "); return /^https?:/.test(page) ? [out(page, e.source), where.length > 0 && " " + where.join(" ")] : e.locator; };
 function tiePage(id) {
-  const t = T[id]; if (!t) return h("p", {}, "This tie isn't among those to check.");
-  const rule = async (status, note) => { if (await save({ decisions: { [t.decided ?? "fact:" + t.id]: { status, note } } }, status === "accepted" ? "Right" : "Wrong")) walk?.kind === "tie" ? step(1) : show(); };
+  const t = T[id]; if (!t) return gone("tie", id, "This tie isn't among those to check.");
+  const rule = (status, note) => answer("tie", id, { [t.decided ?? "fact:" + t.id]: { status, note } }, status === "accepted" ? "Right" : "Wrong");
   const who = x => h("div", {}, h("a", { href: "#/saint/" + x }, S[x]?.name ?? x), h("p.soft.small", {}, [S[x]?.days.map(day).join(", "), S[x]?.qid, x].filter(Boolean).join(" · ")));
   const said = D.overview.ties.filter(s => t.sources.includes(s.source));
   return h("div.stack", {}, h("a", { href: "#/todo" }, "← To do"), h("h1", {}, tieText(t)),
@@ -663,7 +775,7 @@ function tiePage(id) {
     h("section.card", {}, who(t.a), h("h2", {}, tie(t.kind)), who(t.b)),
     h("section.card", {}, h("h2", {}, "Who says so"), t.evidence.map(e => h("p", {}, cited(e), e.grade && h("span.soft.small", {}, ` ${e.grade}`)))),
     t.others.length > 0 && h("section.card", {}, h("h2", {}, "Also said of these two"), t.others.map(o => h("p", {}, tieText(o), h("span.soft.small", {}, ` ${o.sources.join(", ")}`), " ", chip(o.status)))),
-    h("div.foot", {}, h("div.row", {}, h("button.main", { id: "accept", onclick: () => rule("accepted", "Checked: the source says so") }, "Right (A)"), h("button", { onclick: () => rule("rejected", "Checked: wrong") }, "Wrong"), walker("tie", id))));
+    foot("tie", id, key("a", "Right", () => rule("accepted", "Checked: the source says so"), true), key("r", "Wrong", () => rule("rejected", "Checked: wrong"))));
 }
 
 // ---- books and topics ----
@@ -673,8 +785,6 @@ const wroteText = x => x ? `${W[x.work]?.title ?? x.work}, by ${S[x.person]?.nam
 const byHand = (r, note) => ({ ...r, note, evidence: [{ source: "decisions", locator: "fact:" + [r.record, r.work, r.topic ?? r.level].join(":"), retrieved: today() }] });
 const aboutIt = (work, topic, depth) => ({ [`fact:work_topic:${work}:${topic}`]: depth ? { record: byHand({ record: "work_topic", work, topic, depth }, depth === "main" ? "Checked: it is about this" : "Checked: a part of it is about this") }
   : { status: "rejected", note: "Checked: not about this" } });
-// A decision, and then the next one of the list.
-const answer = async (kind, decisions, said) => { if (await save({ decisions }, said)) walk?.kind === kind ? step(1) : show(); };
 function wikidataItem(s, r) {
   ask(`Which Wikidata item is ${s.name}?`, [{ id: "wikidata", label: "Its id", hint: "Q1860711" }], async v => {
     const ok = await save({ decisions: { ["person:" + r.id]: { new: true, wikidata: v.wikidata } } }, "Saved");
@@ -686,8 +796,8 @@ function wikidataItem(s, r) {
 // One line on a book: who wrote it, when, where to read about it.
 const bookLine = w => h("p", {}, h("a", { href: "#/work/" + w.id }, w.title), h("span.soft", {}, [" by ", w.by.map((a, i) => [i ? ", " : "", h("a", { href: "#/saint/" + a.person }, S[a.person]?.name ?? a.person), a.role !== "author" && ` (${words(a.role)})`]), !w.by.length && "nobody named", w.date && ` · ${w.date}`, w.kinds.length > 0 && ` · ${w.kinds.map(words).join(", ")}`]));
 function topicPage(id) {
-  const t = TOPIC[id]; if (!t) return h("p", {}, "There is no such topic.");
-  const set = (status, said) => answer("topic", { ["topic:" + id]: { status, says: t.says } }, said), links = k => t[k].map((x, i) => [i ? ", " : "", h("a", { href: "#/topic/" + x }, TOPIC[x]?.name ?? x)]);
+  const t = TOPIC[id]; if (!t) return gone("topic", id, "There is no such topic.");
+  const set = (status, said) => answer("topic", id, { ["topic:" + id]: { status, says: t.says } }, said), links = k => t[k].map((x, i) => [i ? ", " : "", h("a", { href: "#/topic/" + x }, TOPIC[x]?.name ?? x)]);
   const line = (label, value, none = "None") => h("tr", {}, h("th", {}, label), h("td", {}, value.length ? value : h("span.soft", {}, none)));
   const books = D.works.filter(w => w.topics.some(x => x.topic === id && x.status !== "rejected"));
   return h("div.stack", {}, h("a", { href: "#/topics" }, "← Topics"), h("div.row", {}, h("h1", {}, t.name), chip(t.state, t.state === "changed" ? "changed since approved" : null), t.decided && h("button.quiet", { onclick: () => undo("topic:" + id) }, "Undo")),
@@ -696,49 +806,49 @@ function topicPage(id) {
     h("p", {}, `${n(t.books)} ${t.books === 1 ? "book has" : "books have"} one of its headings; ${n(t.suggested)} more only a title that fits${t.state === "approved" ? "" : ", once it is approved"}.`),
     h("p.soft.small", {}, `To change it, edit the line ${id} in dataset/topics.jsonl. Then it is asked again.`),
     books.length > 0 && h("section.card", {}, h("h2", {}, "Books"), h("div", {}, books.map(w => h("div.row", {}, bookLine(w), chip(w.topics.find(x => x.topic === id).status))))),
-    h("div.foot", {}, h("div.row", {}, h("button.main", { id: "accept", onclick: () => set("approved", "Approved") }, "Approve (A)"), h("button", { onclick: () => set("rejected", "Rejected") }, "Reject"), walker("topic", id))));
+    foot("topic", id, key("a", "Approve", () => set("approved", "Approved"), true), key("r", "Reject", () => set("rejected", "Rejected"))));
 }
 function aboutPage(id) {
   const [w, t] = aboutOfId(id).map((x, i) => [W, TOPIC][i][x]), said = w?.topics.find(x => x.fact === id);
-  if (!said || !t) return h("p", {}, "This isn't asked any more.");
-  const set = (depth, text) => answer("about", aboutIt(w.id, t.id, depth), text);
+  if (!said || !t) return gone("about", id, "This isn't asked any more.");
+  const set = (depth, text) => answer("about", id, aboutIt(w.id, t.id, depth), text);
   return h("div.stack", {}, h("a", { href: "#/todo/work_topics" }, "← To do"), h("h1", {}, `Is “${w.title}” about ${t.name}?`),
     h("div.row", {}, chip(said.status), said.depth && h("span.soft", {}, { main: "it is about this", part: "a part of it is" }[said.depth]), said.decided && h("button.quiet", { onclick: () => undo(said.decided) }, "Undo")),
     h("section.card", {}, bookLine(w), h("p", {}, h("a", { href: "#/topic/" + t.id }, t.name), ": " + t.meaning), h("p", {}, out("https://duckduckgo.com/?q=" + encodeURIComponent(`${w.title} ${writers(w)}`), "Search the web"))),
-    h("div.foot", {}, h("div.row", {}, h("button.main", { id: "accept", onclick: () => set("main", "About this") }, "Yes, mainly (A)"), h("button", { onclick: () => set("part", "A part is") }, "A part of it"), h("button", { onclick: () => set(null, "Not about this") }, "No"), walker("about", id))));
+    foot("about", id, key("a", "Yes, mainly", () => set("main", "About this"), true), key("p", "A part of it", () => set("part", "A part is")), key("r", "No", () => set(null, "Not about this"))));
 }
-function sameBook(key, title, not) {
+function sameBook(about, title, not, settle = is => save({ decisions: { [about]: { is } } }, "One book now")) {
   const chosen = [], pick = picker(chosen, D.works.filter(w => w.id !== not).map(w => ({ id: w.id, name: `${w.title}, by ${writers(w)}`, names: [], days: [] })), w => w.id, [], "Find a book");
   Object.defineProperty(pick, "value", { get: () => chosen.join(" ") });
-  ask(`Which book is “${title}”?`, [{ id: "is", label: "Pick one", node: pick }], v => chosen.length === 1 ? save({ decisions: { [key]: { is: v.is } } }, "One book now") : (toast("Pick one book", true), false), "Everything said of the two goes together.");
+  ask(`Which book is “${title}”?`, [{ id: "is", label: "Pick one", node: pick }], v => chosen.length === 1 ? settle(v.is) : (toast("Pick one book", true), false), "Everything said of the two goes together.");
 }
 function shelfPage(id) {
-  const x = SHELF[id]; if (!x) return h("p", {}, "This book isn't waiting any more.");
-  const d = x.decision, set = (e, said) => answer("shelf", { [x.key]: e }, said);
+  const x = SHELF[id]; if (!x) return gone("shelf", id, "This book isn't waiting any more.");
+  const d = x.decision, set = (e, said) => answer("shelf", id, { [x.key]: e }, said);
   return h("div.stack", {}, h("a", { href: "#/todo/works" }, "← To do"), h("div.row", {}, h("h1", {}, x.a ? "One book or two?" : x.title), d && [chip("accepted", d.nobook ? "not a book" : d.new ? "a book" : `same as ${nameOf("work", d.is)}`), h("button.quiet", { onclick: () => undo(x.key) }, "Undo")]),
     h("section.card", {}, x.a ? [bookLine(W[x.a]), bookLine(W[x.b]), h("p.soft.small", {}, "Different works can share a title: Ephrem wrote two on repentance.")]
       : [h("p", {}, x.stranger ? "Its author isn't in our data. A book alone brings nobody in, but the book itself can come in without its author." : "A page or an item that may be a book somebody could read."), /^https?:/.test(x.url) && h("p", {}, out(x.url, "Read it there")), x.now && h("p", {}, "Here as ", h("a", { href: "#/work/" + x.now }, nameOf("work", x.now)))]),
-    h("div.foot", {}, h("div.row", {}, x.a ? [h("button", { onclick: () => set({ is: x.a }, "One book") }, "The same book"), h("button", { onclick: () => set({ new: true }, "Two books") }, "Two books")]
-      : [h("button", { onclick: () => set({ new: true }, "A book") }, "A book"), h("button", { onclick: () => set({ nobook: true }, "Not a book") }, "Not a book"), h("button", { onclick: () => sameBook(x.key, x.title) }, "Same as…")], walker("shelf", id))));
+    foot("shelf", id, x.a ? [key("s", "The same book", () => set({ is: x.a }, "One book")), key("d", "Two books", () => set({ new: true }, "Two books"))]
+      : [key("a", "A book", () => set({ new: true }, "A book")), key("r", "Not a book", () => set({ nobook: true }, "Not a book")), key("s", "Same as…", () => sameBook(x.key, x.title, null, is => set({ is }, `Same as ${nameOf("work", is)}`) && "answered"))]));
 }
 function wrotePage(id) {
-  const x = WROTE[id], w = W[x?.work]; if (!w) return h("p", {}, "This book isn't among those to check.");
-  const rule = (status, note) => answer("wrote", { [x.decided ?? "fact:" + id]: { status, note } }, status === "accepted" ? "Right" : "Wrong");
+  const x = WROTE[id], w = W[x?.work]; if (!w) return gone("wrote", id, "This book isn't among those to check.");
+  const rule = (status, note) => answer("wrote", id, { [x.decided ?? "fact:" + id]: { status, note } }, status === "accepted" ? "Right" : "Wrong");
   const topics = w.topics.filter(t => t.status === "imported");
   return h("div.stack", {}, h("a", { href: "#/todo" }, "← To do"), h("h1", {}, `Did ${S[x.person]?.name} write “${w.title}”?`),
     h("div.row", {}, chip(x.status), x.decided && h("button.quiet", { onclick: () => undo(x.decided, x.undo) }, "Undo"), D.overview.books.samples.filter(s => x.sources.includes(s.source)).map(s => h("span.soft.small", {}, `${s.source}: ${s.checked} of ${s.sample} checked, ${s.right} right`))),
     h("section.card", {}, bookLine(w), h("h2", {}, "Who says so"), x.evidence.map(e => h("p", {}, cited(e)))),
     topics.length > 0 && h("section.card", {}, h("h2", {}, "And is it about this?"), topics.map(t => h("div.row", {}, h("a", { href: "#/topic/" + t.topic }, TOPIC[t.topic]?.name), h("button.quiet", { onclick: () => decide(aboutIt(w.id, t.topic, null), "Not about this") }, "No")))),
-    h("div.foot", {}, h("div.row", {}, h("button.main", { id: "accept", onclick: () => rule("accepted", "Checked: theirs") }, "Theirs (A)"), h("button", { onclick: () => rule("rejected", "Checked: not theirs") }, "Not theirs"), walker("wrote", id))));
+    foot("wrote", id, key("a", "Theirs", () => rule("accepted", "Checked: theirs"), true), key("r", "Not theirs", () => rule("rejected", "Checked: not theirs"))));
 }
 const readLine = r => [/^https:/.test(r.read_at) ? out(r.read_at, r.title) : r.title, h("span.soft.small", {}, ` · ${r.read_at.split("/")[2]} · ${r.language ?? "language unknown"} · ${{ public_domain: "public domain in the United States, says the site", copyright: "under copyright", unknown: "rights unknown" }[r.rights]}`)];
 function readPage(id) {
-  const x = READ[id], w = W[x?.work]; if (!w) return h("p", {}, "This isn't asked any more.");
-  const rule = (status, note, said) => answer("read", { [x.decided ?? "fact:" + id]: { status, note } }, said);
+  const x = READ[id], w = W[x?.work]; if (!w) return gone("read", id, "This isn't asked any more.");
+  const rule = (status, note, said) => answer("read", id, { [x.decided ?? "fact:" + id]: { status, note } }, said);
   return h("div.stack", {}, h("a", { href: "#/todo/read" }, "← To do"), h("h1", {}, `Is this “${w.title}”?`),
     h("div.row", {}, chip(x.status), x.decided && h("button.quiet", { onclick: () => undo(x.decided, x.undo) }, "Undo")),
     h("section.card", {}, h("h2", {}, "Our book"), bookLine(w)), h("section.card", {}, h("h2", {}, "What is there"), h("p", {}, readLine(x))),
-    h("div.foot", {}, h("div.row", {}, h("button.main", { id: "accept", onclick: () => rule("accepted", "Checked: the same work", "The same") }, "The same (A)"), h("button", { onclick: () => rule("rejected", "Checked: another work", "Another work") }, "Another work"), walker("read", id))));
+    foot("read", id, key("a", "The same", () => rule("accepted", "Checked: the same work", "The same"), true), key("r", "Another work", () => rule("rejected", "Checked: another work", "Another work"))));
 }
 function addTopic(w) {
   const open = D.topics.filter(t => t.state === "approved" && !w.topics.some(x => x.topic === t.id));
@@ -777,35 +887,36 @@ function alike(e) {
     .filter(x => x[0] >= 1).sort((a, b) => b[0] - a[0]).slice(0, 8).map(x => x[1]);
 }
 function entry(id) {
-  const e = E[id]; if (!e) return h("p", {}, "There is no such entry.");
-  const chosen = [...e.saints], occasion = select(L.occasion, e.occasion), key = `entry:${e.title}`;
-  const keep = async saints => { if (await save({ decisions: { [key]: { saints, occasion: occasion.value } } })) walk?.kind === "entry" ? step(1) : show(); };
+  const e = E[id]; if (!e) return gone("entry", id, "There is no such entry.");
+  const about = `entry:${e.title}`, said = outbox.answerTo("entry", id)?.decisions[about] ?? e;
+  const chosen = [...said.saints], occasion = select(L.occasion, said.occasion);
+  const keep = saints => answer("entry", id, { [about]: { saints: [...saints], occasion: occasion.value } }, saints.map(s => nameOf("saint", s)).join(", ") || "About no saint of ours");
   return h("div.stack", {}, h("a", { href: "#/entries" }, "← Calendar entries"), h("h1", {}, e.title),
-    h("div.row", {}, e.ruled && chip("accepted", "decided by you"), e.unlinked && chip("warning", "nobody yet"), out("https://duckduckgo.com/?q=" + encodeURIComponent(e.title + " orthodox"), "Search the web"), e.ruled && h("button.quiet", { onclick: () => undo(key) }, "Undo my decision")),
+    h("div.row", {}, e.ruled && chip("accepted", "decided by you"), e.unlinked && chip("warning", "nobody yet"), out("https://duckduckgo.com/?q=" + encodeURIComponent(e.title + " orthodox"), "Search the web"), e.ruled && h("button.quiet", { onclick: () => undo(about) }, "Undo my decision")),
     h("section.card", {}, h("h2", {}, "Kept on"), h("p", {}, e.days.map((d, i) => [i ? ", " : "", h("a", { href: url("entries", { day: d }) }, day(d))]), " by ", e.churches.map(cap).join(", ")),
       h("label", {}, "Occasion ", occasion)),
     h("section.card", {}, h("h2", {}, "Which saints it means"), h("p.soft.small", {}, "Several if it names several. Suggestions share a name."), picker(chosen, D.saints, s => s.id, alike(e))),
-    h("div.foot", {}, h("div.row", {}, h("button.main", { onclick: () => chosen.length ? keep(chosen) : toast("Pick a saint first, or say it is about nobody.", true) }, "Save these saints"), h("button", { onclick: () => keep([]) }, "About no saint of ours"), walker("entry", id))));
+    foot("entry", id, h("button.main", { onclick: () => chosen.length ? keep(chosen) : toast("Pick a saint first, or say it is about nobody.", true) }, "Save these saints"), key("r", "About no saint of ours", () => keep([]))));
 }
 
 // ---- an icon ----
-function icon(key) {
-  const i = I[key]; if (!i) return h("p", {}, "There is no such icon.");
+function icon(id) {
+  const i = I[id]; if (!i) return gone("icon", id, "There is no such icon.");
   const people = D.saints.filter(s => s.qid && s.app === "approved" && !s.missing.includes("text")), chosen = [...i.saints], feasts = [...i.feasts];
   const nobody = h("input", { type: "checkbox" }); nobody.checked = i.nobody;
   const name = h("input", { value: i.name, "aria-label": "Name shown", style: "width:100%" });
   const set = async status => {
     if (status === "approved" && !chosen.length && !feasts.length && !nobody.checked) return toast("Say who or which feast it shows, or that it shows nobody in particular.", true);
-    if (await save({ key, status, name: name.value, saints: chosen, feasts, nobody: nobody.checked, check: i.check }, "Saved", "/decide")) walk?.kind === "icon" ? step(1) : show(); };
+    if (await save({ key: id, status, name: name.value, saints: chosen, feasts, nobody: nobody.checked, check: i.check }, "Saved", "/decide")) walk?.kind === "icon" ? step(1) : show(); };
   const line = (label, value) => h("tr", {}, h("th", {}, label), h("td", {}, value || h("span.soft", {}, "Blank")));
   return h("div.stack", {}, h("a", { href: "#/icons" }, "← Icons"), h("div.row", {}, h("h1", {}, i.name), chip(i.state), i.on && h("span.soft.small", {}, `signed off ${i.on}`)),
     i.held && h("p", {}, "Held back: " + words(i.held)),
-    h("div.cols", {}, h("section.card", {}, i.file && i.state !== "held" ? h("img.big", { src: "/image/" + key, alt: i.title }) : h("p.soft", {}, "No image file.")),
+    h("div.cols", {}, h("section.card", {}, i.file && i.state !== "held" ? h("img.big", { src: "/image/" + id, alt: i.title }) : h("p.soft", {}, "No image file.")),
       h("div.stack", {}, h("section.card", {}, h("h2", {}, "What you sign off"), h("table", {}, h("tbody", {}, line("Title", i.title), line("Description", /^https?:/.test(i.description ?? "") ? out(i.description, i.description) : i.description), line("License", i.license), line("Credit", i.credit), line("Address", out(i.uri, i.uri)), line("Source", i.source)))),
         i.state !== "held" && h("section.card", {}, h("h2", {}, "Name shown"), name, h("h2", {}, "Who is shown"), h("p.soft.small", {}, "Only saints approved for the app."), picker(chosen, people, s => "saint:" + s.qid),
           h("h2", {}, "Which feast"), h("p.soft.small", {}, "An entry of the calendar, such as the Nativity."), picker(feasts, D.entries.map(e => ({ id: e.id, name: e.title, names: [], days: e.days })), e => e.id, [], "Find a feast"),
           h("label.row", {}, nobody, "Shows nobody in particular")))),
-    h("div.foot", {}, h("div.row", {}, i.state !== "held" && [h("button.main", { id: "accept", onclick: () => set("approved") }, "Approve and sign off (A)"), h("button", { onclick: () => set("rejected") }, "Reject")], walker("icon", key))));
+    foot("icon", id, i.state !== "held" && [key("a", "Approve and sign off", () => set("approved"), true), key("r", "Reject", () => set("rejected"))]));
 }
 
 // ---- history ----
@@ -853,7 +964,7 @@ async function readRunners() {
   try {
     R = await call("/runs");
     const newest = R.runs.find(r => r.ended && !R.runners.some(c => c.last?.id === r.id && ["running", "stopping"].includes(c.state)))?.id;
-    if (lastRun !== undefined && newest !== lastRun) { const again = load(); again.catch(() => {}); ready = again; }
+    if (lastRun !== undefined && newest !== lastRun) { const again = load(); again.catch(() => {}); ready = again; }       // show() waits for it
     lastRun = newest;
     if (open()) { $("runnersError").textContent = ""; drawRunners(); }
   } catch (e) { if (open()) $("runnersError").textContent = "Can't reach the site: " + e.message; }
@@ -949,24 +1060,32 @@ async function show() {
   const turn = ++shown, [path, query] = location.hash.replace(/^#\/?/, "").split(/\?(.*)/s), [page, id] = path.split("/"), args = Object.fromEntries(new URLSearchParams(query ?? ""));
   current = null;
   const find = h("input", { type: "search", placeholder: "Find a saint", "aria-label": "Find a saint", onkeydown: e => { if (e.key === "Enter" && e.target.value.trim()) location.hash = url("saints", { q: e.target.value.trim() }); } });
-  $("nav").replaceChildren(...NAV.map(([p, t]) => h("a", { href: "#/" + p, "aria-current": (PARENT[page] ?? page) === p ? "page" : null }, t)), h("a", { href: "/approve" }, "Approve for the app"), find);
+  $("nav").replaceChildren(...NAV.map(([p, t]) => h("a", { href: "#/" + p, "aria-current": (PARENT[page] ?? page) === p ? "page" : null }, t)), h("a", { href: "/approve" }, "Approve for the app"), h("span.waiting.soft.small", { role: "status" }), h("span.small", { id: "refused" }), find);
+  tell();
   tip(null);
   let view;
   try {
-    if (page !== "runners") await ready;      // the runners also work while there is no data set
-    if (page === "facts" && !facts) facts = await call("/facts");
+    // The runners also work while there is no data set. A list one goes through doesn't wait for an import's data.
+    if (page !== "runners" && !(D && L && walk?.kind === page)) await ready;
+    if (page === "facts" && (!facts || oldFacts)) { oldFacts = false; facts = await call("/facts").catch(e => { oldFacts = true; throw e; }); }
     view = page === "runners" ? runnersPage() : page === "todo" ? todo(id) : page === "release" ? release() : page === "history" ? await past(args) : page === "saint" ? await saint(id)
       : page === "entry" ? entry(id) : page === "icon" ? icon(id) : page === "page" ? wikiPage(id) : page === "ref" ? ref(decodeURIComponent(id)) : page === "tie" ? tiePage(decodeURIComponent(id))
       : page === "work" ? await workPage(id) : page === "topic" ? topicPage(id) : page === "about" ? aboutPage(decodeURIComponent(id)) : page === "shelf" ? shelfPage(decodeURIComponent(id)) : page === "wrote" ? wrotePage(decodeURIComponent(id)) : page === "read" ? readPage(decodeURIComponent(id)) : LISTS[page] ? browse(page, args) : overview();
   } catch (e) { view = h("p", {}, "This page failed: " + e.message); console.error(e); }
   if (turn !== shown) return;                 // somebody clicked on meanwhile
-  const y = show.at === location.hash ? scrollY : 0; show.at = location.hash;
-  $("main").replaceChildren(view); scrollTo(0, y);
+  const again = show.at === location.hash, y = again ? scrollY : 0; show.at = location.hash; touched = false;
+  show.question = pageOf[page] && id ? `${page} ${decodeURIComponent(id)}` : null;
+  if (!again) for (const [k, r] of refusals) if (r.seen) refusals.delete(k);
+  const refused = refusals.get(show.question);
+  $("main").replaceChildren(...refused ? [whyRefused(refused)] : [], view); scrollTo(0, y); tell();
 }
 addEventListener("hashchange", show);
+for (const began of ["input", "click"]) $("main").addEventListener(began, e => { if (!e.target.closest(".foot")) touched = true; });
 addEventListener("keydown", e => {
   if (e.target.matches("input, select, textarea") || $("dialog").open || e.metaKey || e.ctrlKey || e.altKey || e.repeat) return;
-  const k = e.key.toLowerCase(); k === "a" ? $("accept")?.click() : k === "j" ? step(1) : k === "k" && step(-1);
+  const k = e.key.toLowerCase();
+  if (k === "u") return void takeBack();
+  if (show.at === location.hash) document.querySelector(`#main [data-key="${CSS.escape(k)}"]`)?.click();      // not the old question's
 });
 let ready = Promise.all([load(), call("/lists").then(x => { L = x; })]);
 ready.catch(() => {});                        // show() tells
