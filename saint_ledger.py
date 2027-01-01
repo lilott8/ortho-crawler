@@ -41,7 +41,7 @@ _SAINT_FIELD_COLUMNS = {
 }
 
 # Kept with their source for the data set, but not served: no column in saints.
-_RECORDED_FIELDS = frozenset({"life_event"})
+_RECORDED_FIELDS = frozenset({"life_event", "stated_feast"})
 
 # Weight for human corrections (the `curated` source). Far above any producer so
 # an explicit operator decision always wins the reducer.

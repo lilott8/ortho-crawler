@@ -9,6 +9,7 @@ source, not a per-record signal worth threading through a gate.
 
 from __future__ import annotations
 
+import json
 import logging
 import re
 from dataclasses import dataclass, field
@@ -16,6 +17,7 @@ from datetime import date
 from typing import AsyncIterator, List, Optional, Tuple
 
 from config import SaintsConfig
+from feast_text import stated
 from http_client import Http, HttpError
 from mediawiki import WIKIDATA_API_URL, WIKIPEDIA_API_URL, ApiError, api_get
 from saint_story import intro, tell
@@ -150,6 +152,7 @@ class SaintRecord:
     description: Optional[str] = None                     # CC0 Wikidata one-liner (core data)
     qid_from_correction: bool = False                    # QID came from a saint_qid override
     intro: str = ""                                       # the opening, for saint_rule
+    stated_feasts: List[str] = field(default_factory=list)   # days the article states (feast_text), as JSON
     facts: Optional[WikidataFacts] = None                 # None = no QID, or the lookup failed
 
 # ponytail: only mainspace article links are saints; everything else
@@ -253,9 +256,16 @@ async def fetch_saint_records(cfg: SaintsConfig, http: Http,
             feast_days=feast_days,
             feasts_complete=feasts_complete,
             description=facts.description if facts else None,
+            stated_feasts=stated_feasts(article, "https://en.wikipedia.org/wiki/" + title.replace(" ", "_")),
             facts=facts,
             qid_from_correction=from_correction,
         )
+
+
+def stated_feasts(article: str, page: str) -> List[str]:
+    """Values of ``stated_feast`` claims: a hint for a person, which nothing serves."""
+    return [json.dumps({"day": day, "page": page, "says": says}, sort_keys=True, ensure_ascii=False)
+            for day, says in stated(article)]
 
 
 def _wikipedia_attribution(title: str) -> str:

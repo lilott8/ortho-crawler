@@ -597,6 +597,7 @@ class FakeWiki:
     def __init__(self, qids=None):
         self.qids, self.failure, self.broken = qids or {}, None, None
         self.days = {"Q10": "28 April", "Q11": "12 July"}
+        self.article = "Jason was a bishop."
 
     async def get_json(self, url, params=None, **_):
         what = params.get("ids") or params["action"]
@@ -609,7 +610,7 @@ class FakeWiki:
         if what == "parse":
             return {"parse": {"wikitext": "* [[Jason]]"}}
         if what == "query":
-            return {"query": {"pages": [{"title": "Jason", "extract": "Jason was a bishop.",
+            return {"query": {"pages": [{"title": "Jason", "extract": self.article,
                                          "pageprops": {"wikibase_item": "Q1"}}]}}
         if what in self.days:
             return {"entities": {what: {"labels": {"en": {"value": self.days[what]}}}}}
@@ -638,6 +639,18 @@ async def test_failed_lookups_take_nothing_away():
             for http.failure in (HttpError("down", status=503), {"error": {"code": "readonly"}}):
                 for http.broken in ({"Q11"}, {"Q10", "Q11"}, {"Q1"}, {"query"}, {"parse"}):
                     assert await run() == whole, (http.failure, http.broken)
+            # A feast day the article states is kept for a person to look at, and never served.
+            async def stated():
+                return [json.loads(c["value"]) for c in await db.dataset_claims() if c["field"] == "stated_feast"]
+            assert await stated() == []
+            http.failure, http.article = None, "Jason was a bishop. His feast day is May 5."
+            assert await run() == whole
+            said = [{"day": "05-05", "page": "https://en.wikipedia.org/wiki/Jason", "says": "His feast day is May 5."}]
+            assert await stated() == said
+            http.failure, http.broken = HttpError("down", status=503), {"query"}
+            assert await run() == whole and await stated() == said, "a failed request takes nothing away"
+            http.failure, http.article = None, "Jason was a bishop."
+            assert await run() == whole and await stated() == [], "the article no longer says so"
             # A feast item that was deleted is no outage, so what else is gone does go.
             http.days["Q12"], http.broken = "", {"Q12"}
             http.failure = {"error": {"code": "no-such-entity"}}
