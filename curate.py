@@ -300,6 +300,12 @@ def make_server(items: List[dict], decisions_path: str, port: int,
                     if any(by_key.get(s, {}).get("kind") != "saint" for s in saints):
                         raise ValueError("unknown saint")
                     entry["saints"] = saints
+                    # /approve only knows saints, and keeps what was said about the rest.
+                    before = {f: v for f, v in decisions.get(item["key"], {}).items()
+                              if f == "feasts" or f == "nobody" and not saints}
+                    entry.update({f: body.get(f, before.get(f)) for f in ("feasts", "nobody")
+                                  if body.get(f, before.get(f))})
+                    curation.check(item["key"], entry)
                     if entry["status"] == curation.APPROVED:
                         if body["check"] != item["check"]:
                             raise ValueError("this icon changed since you opened the page; reload it")

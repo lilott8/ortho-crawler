@@ -556,11 +556,11 @@ async function saint(id) {
 }
 
 // Picks saints by name; ids or app keys go to `chosen`.
-function picker(chosen, people, keyOf, suggestions = []) {
+function picker(chosen, people, keyOf, suggestions = [], what = "Find a saint") {
   const list = h("div.tight"), found = h("div.tight"), label = k => people.find(p => keyOf(p) === k)?.name ?? k;
   const add = k => { if (!chosen.includes(k)) chosen.push(k); find.value = ""; draw(); };
   const row = p => h("button", { type: "button", style: "text-align:left", onclick: () => add(keyOf(p)) }, `+ ${p.name}`, h("span.soft.small", {}, ` ${p.days.map(day).join(", ")} ${p.id}`));
-  const find = h("input", { type: "search", placeholder: "Find a saint", "aria-label": "Find a saint", oninput: draw });
+  const find = h("input", { type: "search", placeholder: what, "aria-label": what, oninput: draw });
   function draw() {
     list.replaceChildren(...chosen.map(k => h("div.row", {}, h("b", {}, label(k)), h("button.quiet", { type: "button", "aria-label": "Remove " + label(k), onclick: () => { chosen.splice(chosen.indexOf(k), 1); draw(); } }, "✕"))));
     const w = fold(find.value).split(/\s+/).filter(Boolean);
@@ -592,15 +592,20 @@ function entry(id) {
 // ---- an icon ----
 function icon(key) {
   const i = I[key]; if (!i) return h("p", {}, "There is no such icon.");
-  const people = D.saints.filter(s => s.qid && s.app === "approved" && !s.missing.includes("text")), chosen = [...i.saints];
+  const people = D.saints.filter(s => s.qid && s.app === "approved" && !s.missing.includes("text")), chosen = [...i.saints], feasts = [...i.feasts];
+  const nobody = h("input", { type: "checkbox" }); nobody.checked = i.nobody;
   const name = h("input", { value: i.name, "aria-label": "Name shown", style: "width:100%" });
-  const set = async status => { if (await save({ key, status, name: name.value, saints: chosen, check: i.check }, "Saved", "/decide")) walk?.kind === "icon" ? step(1) : show(); };
+  const set = async status => {
+    if (status === "approved" && !chosen.length && !feasts.length && !nobody.checked) return toast("Say who or which feast it shows, or that it shows nobody in particular.", true);
+    if (await save({ key, status, name: name.value, saints: chosen, feasts, nobody: nobody.checked, check: i.check }, "Saved", "/decide")) walk?.kind === "icon" ? step(1) : show(); };
   const line = (label, value) => h("tr", {}, h("th", {}, label), h("td", {}, value || h("span.soft", {}, "Blank")));
   return h("div.stack", {}, h("a", { href: "#/icons" }, "← Icons"), h("div.row", {}, h("h1", {}, i.name), chip(i.state), i.on && h("span.soft.small", {}, `signed off ${i.on}`)),
     i.held && h("p", {}, "Held back: " + words(i.held)),
     h("div.cols", {}, h("section.card", {}, i.file && i.state !== "held" ? h("img.big", { src: "/image/" + key, alt: i.title }) : h("p.soft", {}, "No image file.")),
       h("div.stack", {}, h("section.card", {}, h("h2", {}, "What you sign off"), h("table", {}, h("tbody", {}, line("Title", i.title), line("Description", /^https?:/.test(i.description ?? "") ? out(i.description, i.description) : i.description), line("License", i.license), line("Credit", i.credit), line("Address", out(i.uri, i.uri)), line("Source", i.source)))),
-        i.state !== "held" && h("section.card", {}, h("h2", {}, "Name shown"), name, h("h2", {}, "Who is shown"), h("p.soft.small", {}, "Only saints approved for the app. None is fine for a feast or a cross."), picker(chosen, people, s => "saint:" + s.qid)))),
+        i.state !== "held" && h("section.card", {}, h("h2", {}, "Name shown"), name, h("h2", {}, "Who is shown"), h("p.soft.small", {}, "Only saints approved for the app."), picker(chosen, people, s => "saint:" + s.qid),
+          h("h2", {}, "Which feast"), h("p.soft.small", {}, "An entry of the calendar, such as the Nativity."), picker(feasts, D.entries.map(e => ({ id: e.id, name: e.title, names: [], days: e.days })), e => e.id, [], "Find a feast"),
+          h("label.row", {}, nobody, "Shows nobody in particular")))),
     h("div.foot", {}, h("div.row", {}, i.state !== "held" && [h("button.main", { id: "accept", onclick: () => set("approved") }, "Approve and sign off (A)"), h("button", { onclick: () => set("rejected") }, "Reject")], walker("icon", key))));
 }
 

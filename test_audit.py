@@ -16,6 +16,7 @@ import curation
 import saint_ids
 from curate import build_items, make_server
 from dataset import digest, fact_key
+from dataset_build import _entry_id
 from test_dataset_build import example
 
 ICON = {"uri": "http://x/a", "title": "Icon", "description": None, "license": "PD", "attribution": "Museum",
@@ -379,6 +380,23 @@ def test_server():
         for page, title in links:
             assert f'<a href="/#/{page}">{title}</a>' in call("GET", "/approve")[1].decode(), title
         assert call("GET", "/history")[1][0]["when"] == "", "not in git"
+
+        key, nativity = curation.icon_key(ICON["uri"]), _entry_id("Nativity of Christ")
+        approve = {"key": key, "status": "approved", "name": "Icon", "saints": [], "check": audit.icon_facts(ICON)}
+
+        def saved():
+            return {k: v for k, v in curation.load(s.decisions_path)[key].items() if k not in ("status", "name")}
+        assert call("POST", "/decide", approve)[0] == 200 and queue(s, "icons-nobody") == [key]
+        assert call("POST", "/decide", {**approve, "feasts": [nativity]})[0] == 200
+        assert saved() == {"saints": [], "feasts": [nativity]} and not queue(s, "icons-nobody")
+        row = next(i for i in s.summary(0)["icons"] if i["key"] == key)
+        assert row["feasts"] == [nativity] and not row["nobody"]
+        assert call("POST", "/decide", approve)[0] == 200 and saved()["feasts"] == [nativity], "the other page knows no feasts"
+        assert call("POST", "/decide", {**approve, "feasts": [nativity], "nobody": True})[0] == 400
+        assert call("POST", "/decide", {**approve, "feasts": [], "nobody": True})[0] == 200
+        assert saved() == {"saints": [], "nobody": True} and not queue(s, "icons-nobody")
+        assert call("POST", "/decide", {**approve, "feasts": [], "nobody": False})[0] == 200
+        assert saved() == {"saints": []} and queue(s, "icons-nobody") == [key]
         assert call("GET", "/facts")[1] and call("GET", "/lists")[1]["church"]
         sid = id_of(s, "Undecided")
         name = {"decisions": {f"name:{sid}": {"name": "Zoë <b>"}}}
