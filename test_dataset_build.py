@@ -162,6 +162,20 @@ def test_build():
     assert built.report["no_church"] == ["Undecided: 02-02"], built.report["no_church"]
 
 
+def test_ids_and_digests_never_change():
+    """People's sign-offs are stored with these."""
+    records = build(*example(), []).records
+    said = {dataset.fact_key(r): dataset.digest(r) for r in records if r["record"] in dataset.FACTS}
+    said.update((r["id"], dataset.digest(r)) for r in records if r["record"] in ("saint", "person"))
+    for key, digest in {
+            "s000001": "e9c5c432726b", "s000004": "f85d20a36b49",
+            "commemoration_saint:c-6bd6c20d0e2b:s000001": "2bb4ab95e4c6",
+            "name:s000001:Nikolaos": "1f802cef4bb7",
+            "observance:c-6bd6c20d0e2b:greek_tradition:12-06": "f6fd9f48eaae",
+            "text:s000001:life:en:wikipedia_en": "0d326f358c20"}.items():
+        assert said[key] == digest, key
+
+
 def test_build_again():
     saints, claims, bios, decisions = example()
     first = build(saints, claims, bios, decisions, [])
