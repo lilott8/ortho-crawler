@@ -190,12 +190,20 @@ def test_checked_person():
 def test_corrections_from_decisions():
     decisions = {
         "feast:Q1": {"days": ["04-28"], "remove": ["05-11"]}, "feast:Q2": {"remove": ["01-17"]},
+        "owiki:Named": {"name": "Holy Martyr Pionius (250)"}, "owiki:New": {"new": True}, "owiki:Nobody": {"nobody": True},
         "qid:Foo": {"qid": "Q3"}, "owiki:Bar: a title": {"qid": "none"}, "orthocal:Baz": {"qid": "Q4"},
         "saint:Q9": {"status": "approved", "name": "x"}}
     c = curation.corrections(decisions)
     assert c.feast == {"Q1": ["04-28"]} and c.feast_remove == {"Q1": ["05-11"], "Q2": ["01-17"]}
     assert (c.saint_qid, c.owiki_qid, c.orthocal_qid) == (
-        {"Foo": "Q3"}, {"Bar: a title": "none"}, {"Baz": "Q4"})
+        {"Foo": "Q3"}, {"Bar: a title": "none", "Nobody": "none", "New": "none"}, {"Baz": "Q4"})
+    assert c.owiki_name == {"Named": "Holy Martyr Pionius (250)"} and c.owiki_new == {"New"}
+    for bad in ({}, {"qid": "Q1", "new": True}, {"name": " "}, {"new": False}):
+        try:
+            curation.check("owiki:T", bad)
+        except ValueError:
+            continue
+        raise AssertionError(f"must be refused: {bad}")
     with tempfile.TemporaryDirectory() as d:
         path = os.path.join(d, "d.jsonl")
         cfg = SimpleNamespace(saints=SimpleNamespace(curation_path=path), corrections=None)

@@ -11,7 +11,7 @@ import os
 import re
 from dataclasses import dataclass, field
 from datetime import timedelta
-from typing import Dict, List, Optional
+from typing import Dict, List, Optional, Set
 
 from pyhocon import ConfigFactory
 
@@ -295,6 +295,8 @@ class Corrections:
     # otherwise remove a wrong date, e.g. a bad Wikidata P841 claim).
     feast_remove: Dict[str, List[str]] = field(default_factory=dict)
     owiki_qid: Dict[str, str] = field(default_factory=dict)        # OrthodoxWiki title -> QID
+    owiki_name: Dict[str, str] = field(default_factory=dict)       # title -> a name of the saint
+    owiki_new: Set[str] = field(default_factory=set)               # titles of people we lack
     # Orthocal commemoration string -> QID of the *existing* saint it belongs to.
     # The merge instruction: orthocal's claims attach to that saint instead of
     # creating a row, and any row already created under the verbatim string is
@@ -303,7 +305,7 @@ class Corrections:
 
     def __bool__(self) -> bool:
         return bool(self.saint_qid or self.feast or self.feast_remove
-                    or self.owiki_qid or self.orthocal_qid)
+                    or self.owiki_qid or self.owiki_name or self.orthocal_qid)
 
 
 @dataclass

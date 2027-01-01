@@ -14,7 +14,7 @@ import logging
 import re
 from dataclasses import dataclass, field
 from datetime import date
-from typing import AsyncIterator, List, Optional, Tuple
+from typing import AsyncIterator, Dict, List, Optional, Set, Tuple
 
 from config import SaintsConfig
 from feast_text import stated
@@ -45,6 +45,19 @@ async def resolve_qid(label: str, http) -> Optional[str]:
         "limit": 1, "type": "item"})
     hits = data.get("search") or []
     return hits[0].get("id") if hits else None
+
+
+async def wikidata_pages(http) -> Dict[int, Set[str]]:
+    """{number of an OrthodoxWiki page: the Wikidata ids that name it (P7819)}."""
+    data = await http.get_json("https://query.wikidata.org/sparql", {
+        "query": "SELECT ?page ?item { ?item wdt:P7819 ?page }", "format": "json"})
+    found: Dict[int, Set[str]] = {}
+    for row in (data.get("results") or {}).get("bindings", ()):
+        if row["page"]["value"].isdigit():
+            found.setdefault(int(row["page"]["value"]), set()).add(row["item"]["value"].rsplit("/", 1)[-1])
+    if not found:
+        raise HttpError("Wikidata lists no OrthodoxWiki pages")
+    return found
 
 
 _WD_P841_FEAST = "P841"   # Wikidata "feast day" -> a calendar-day item
