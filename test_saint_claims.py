@@ -371,12 +371,13 @@ async def test_orthodoxwiki_pages():
         await page(2, "Jason")                          # another Jason, says Wikidata
         await page(3, "Gerasimos of Kephalonia", "He was a monk, commemorated on [[October 20]].")
         await page(4, "Theology", category="Category:Theology")
+        await page(8, "Jason (book)", category="Category:Scripture")    # came along with Texts
         await page(5, "Pionius")
         await ledger.contribute(ids["Isaac I of Optina"], orthocal.source_id, 150, alt_names=Claim(["Isaac II of Optina"]))
         await page(6, "Isaac II of Optina", "The second.")
         await page(7, "Isaac I of Optina", "The first.")
         cfg = SimpleNamespace(saints=SaintsConfig(enabled=True, orthodoxwiki_weight=50), corrections=Corrections())
-        http = FakeWiki(numbers={1: "Q1", 2: "Q77"})
+        http = FakeWiki(numbers={1: "Q1", 2: "Q77", 8: "Q2"})
 
         async def attached():
             await saint_intake.run_enrich(cfg, db, http)

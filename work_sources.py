@@ -133,7 +133,7 @@ def text_pages(pages: List[dict], items: Dict[int, str]) -> ByPage:
 
 def search_words(label: str) -> str:
     """An author's name without the years: the search takes the minus in "-407" for "not"."""
-    return re.sub(r",? *(?:(?:active|approximately|born|died|flourished) *)?\(?-?\b\d.*$", "", label)
+    return re.sub(r",? *-?(?:(?:active|approximately|born|died|flourished) *)?\(?-?\b\d.*$", "", label)
 
 
 def holdings(by: str, author: str, label: str, answer: dict) -> List[Tuple[str, dict]]:

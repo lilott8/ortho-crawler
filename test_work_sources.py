@@ -106,7 +106,8 @@ def test_library():
 def test_what_to_search():
     for label, want in ((SCHMEMANN, "Shmeman, Aleksandr"), ("John Chrysostom, Saint, -407", "John Chrysostom, Saint"),
                         ("John, Climacus, Saint, active 6th century", "John, Climacus, Saint"), ("Gregory I, Pope, approximately 540-604", "Gregory I, Pope"),
-                        ("Basil, Saint, Bishop of Caesarea, approximately 329-379", "Basil, Saint, Bishop of Caesarea"), ("Origen", "Origen")):
+                        ("Basil, Saint, Bishop of Caesarea, approximately 329-379", "Basil, Saint, Bishop of Caesarea"),
+                        ("Apollinaris, Bishop of Laodicea, -approximately 390", "Apollinaris, Bishop of Laodicea"), ("Origen", "Origen")):
         assert ws.search_words(label) == want, ws.search_words(label)
 
 
