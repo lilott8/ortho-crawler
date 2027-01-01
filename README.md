@@ -678,6 +678,13 @@ names. If the loss is right, add `--allow-losses`. The comparison uses
 **Don't pass a release on yet.** The feast days come from orthocal.info, whose author should
 be asked first. Don't write it into `published/` either: pushing that folder makes it public.
 
+### Compare with another list
+
+`compare_saints.py` holds our saints against the CC0 list of
+[orthodox-saints](https://github.com/SimplyThomas/orthodox-saints): who we miss, and where
+feast days differ. It changes nothing in the database. The top of the file says how to run it;
+results are in `docs/saint-comparison-*`. Their list is a lead, not evidence.
+
 ### Visibility (`stats`)
 
 `stats` prints a read-only coverage report straight from the ledger:
