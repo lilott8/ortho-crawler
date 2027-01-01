@@ -61,6 +61,12 @@ def icon_state(icon: dict, decisions: Dict[str, dict]) -> str:
     return "checked" if seen["facts"] == icon_facts(icon) else "changed"
 
 
+def _holds(main, pair: dict) -> bool:
+    """Whether a pair decision is true of the saints ``main`` finds."""
+    a, b = map(main, pair["pair"])
+    return None not in (a, b) and (a == b) == (pair["status"] == curation.SAME)
+
+
 # --- The data set ------------------------------------------------------------
 
 def _says(r: dict, called: Dict[str, str]) -> str:
@@ -539,7 +545,7 @@ class Model:
         kept_by = Counter(("slavic_tradition" in s["churches"], "greek_tradition" in s["churches"])
                           for s in confirmed)
         return {
-            "joins": sum(map(len, dedupe.decided(self.rows, self.decisions))),     # decided, database not changed yet
+            "joins": sum(map(len, dedupe.decided(self.rows, self.decisions, log.debug))),     # decided, database not changed yet
             "sainthood": Counter(s["sainthood"] for s in saints),
             "state": Counter(s["state"] for s in confirmed),
             "fields": [{"id": f, "title": t, "have": sum(f not in s["missing"] for s in confirmed)}
@@ -728,8 +734,7 @@ class Site:
                     entries[key] = {"facts": d["facts"], "on": d.get("on") or date.today().isoformat()}
             decisions = {**before.decisions, **entries}
             decisions = {k: d for k, d in decisions.items() if not d.get("undo")}
-            self._joinable(decisions, [d["pair"] for k, d in entries.items()
-                                       if k.startswith("pair:") and d.get("status") == curation.SAME])
+            held = self._check_pairs(before.decisions, decisions, entries)
             # An id must be written down before anything names it, or it could go to somebody else.
             named = set(re.findall(r"\b[spw]\d{6}\b", json.dumps(entries)))
             first, works = ([] if named.isdisjoint(line["id"] for line in new) else new
@@ -744,38 +749,61 @@ class Site:
             saint_ids.append(self.works_path, works)
             curation.append(self.decisions_path, entries)
             self.model, self.error, self._built_from = after, error, self._files()
-            return {k: self._earlier(k, before.decisions.get(k), after) for k in entries}
+            return {k: self._earlier(k, before.decisions.get(k), after, held) for k in entries}
 
     @staticmethod
-    def _earlier(key: str, d: Optional[dict], after: Model) -> dict:
-        """What to save to get ``d`` back. A sign-off or topic answer about what has changed since
-        would be refused, so there is nothing to return to."""
+    def _earlier(key: str, d: Optional[dict], after: Model, held: set) -> dict:
+        """What to save to get ``d`` back. A sign-off or topic answer about what has changed since,
+        or a pair answer that didn't hold, would be refused, so there is nothing to return to."""
         kind, _, ident = key.partition(":")
         stale = d is None \
+            or kind == "pair" and key not in held \
             or kind == "checked" and (ident not in after.people or d["facts"] != after.check_of(ident)) \
             or kind == "topic" and d["says"] not in {digest(t) for t in after.lines if t["id"] == ident}
         return {"undo": True} if stale else dict(d)
 
-    def _joinable(self, decisions: Dict[str, dict], same: List[List[str]]) -> None:
-        """ValueError unless the database could make each of these pairs one saint."""
-        if not same:
-            return
+    def _check_pairs(self, old: Dict[str, dict], new: Dict[str, dict], entries: Dict[str, dict]) -> set:
+        """ValueError unless every pair answer of ``entries``, and every one that held before it,
+        holds once carried out. Returns the keys that held before."""
+        said = {k for k in entries if k.startswith("pair:")}
+        if not said:
+            return set()
+        main = self._mains(old)
+        held = {k for k, d in old.items() if k.startswith("pair:") and _holds(main, d)}
+        said = {k for k in said if k in new}
+        if not said:                        # only taking back: always allowed
+            return held
+        main = self._mains(new)
+        broken = [k for k, d in new.items() if k in held | said and not _holds(main, d)]
+        if not broken:
+            return held
+        key = min(broken, key=lambda k: k in said)      # rather name an answer that was there
+        d = new[key]
+        gone = next((x for x in d["pair"] if main(x) is None), None)
+        if gone:
+            raise ValueError(f"{gone} is gone from the database; reload and look again")
+        why = "that would join two Wikidata ids" if d["status"] == curation.SAME else "they would still be one saint"
+        if key not in said:
+            raise ValueError(f"this goes against the answer {d['name']}: with both, {why}")
+        theirs = {main(x) for x in d["pair"]}
+        other = next((o["name"] for k, o in new.items() if k != key and k in held | said
+                      and theirs & {main(x) for x in o["pair"]}), None)
+        raise ValueError(f"{d['name']} can't be: {why}" + (f" (see the answer {other})" if other else ""))
+
+    def _mains(self, decisions: Dict[str, dict]):
+        """Name or Wikidata id -> the row id of its main saint once ``decisions`` are carried
+        out, or None if the database has no such saint."""
         claims = [c for c in self.data[1] if c["field"] == "feast_day"]
-        rows = dedupe.carried_out(self.data[0], *dedupe.decided(self.data[0], decisions), claims)
+        rows = dedupe.carried_out(self.data[0], *dedupe.decided(self.data[0], decisions, log.debug), claims)
         by_id = {r["id"]: r for r in rows}
         find = {k: r for r in rows for k in (r["qid"], r["canonical_name"]) if k}
 
         def main(name):
-            if name not in find:
-                raise ValueError(f"{name} is gone from the database; reload and look again")
-            row = find[name]
-            while row["merged_into"]:
+            row = find.get(name)
+            while row and row["merged_into"]:
                 row = by_id[row["merged_into"]]
-            return row
-
-        for a, b in same:
-            if main(a) is not main(b):
-                raise ValueError(f"{a} and {b} can't be joined: that would join two Wikidata ids")
+            return row and row["id"]
+        return main
 
     def combine(self, keep: str, others: List[str]) -> None:
         """Say that ``others`` are the fact ``keep`` in other words."""

@@ -613,9 +613,10 @@ async def _plan(rows: List[dict], db: Storage, http: Http,
     return plan(saints), saints
 
 
-def decided(rows: List[dict], decisions: Dict[str, dict]
+def decided(rows: List[dict], decisions: Dict[str, dict], warn=log.warning
             ) -> Tuple[List[str], List[Tuple[str, str]]]:
-    """(names to split off, names to join to a main saint) to get to what was decided."""
+    """(names to split off, names to join to a main saint) to get to what was decided.
+    ``warn`` is told of the pairs that can't be."""
     by_id = {r["id"]: r for r in rows}
     find = {k: r for r in rows for k in (r["qid"], r["canonical_name"]) if k}
     main = {r["id"]: r["merged_into"] or r["id"] for r in rows}
@@ -636,15 +637,15 @@ def decided(rows: List[dict], decisions: Dict[str, dict]
     join = []
     for a, b in curation.pairs(decisions, curation.SAME):
         if a not in find or b not in find:
-            log.warning("[dedupe] %r + %r not joined: no saint called %r.",
-                        a, b, a if a not in find else b)
+            warn("[dedupe] %r + %r not joined: no saint called %r.",
+                 a, b, a if a not in find else b)
             continue
         loser, winner = sorted((main_of(find[a]), main_of(find[b])),
                                key=lambda r: (r["qid"] is not None, -r["id"]))
         if loser is winner:
             continue
         if loser["qid"]:
-            log.warning("[dedupe] %r + %r not joined: that would join two Wikidata ids.", a, b)
+            warn("[dedupe] %r + %r not joined: that would join two Wikidata ids.", a, b)
             continue
         main[loser["id"]] = winner["id"]
         join.append((loser["canonical_name"], winner["canonical_name"]))

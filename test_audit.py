@@ -15,6 +15,7 @@ import threading
 import audit
 import curation
 import dataset_build
+import dedupe
 import saint_ids
 from curate import build_items, make_server
 from dataset import digest, fact_key
@@ -235,13 +236,26 @@ def test_before():
         assert s.save({key: {"undo": True}}) == {key: {"undo": True}}, "the topic has changed since"
 
 
-def test_pairs_from_the_page():
-    def pair(a, b, status="same"):
-        return {curation.pair_key(a, b): {"status": status, "name": f"{a} = {b}", "pair": [a, b]}}
+def test_pairs_are_quiet():
+    """`dedupe` warns of a pair it can't carry out; a page load says nothing."""
+    with tempfile.TemporaryDirectory() as d:
+        s = site(d)
+        curation.append(s.decisions_path, pair("Q1", "Nobody"))
+        said = []
+        handler = logging.Handler(logging.WARNING)
+        handler.emit = said.append
+        logging.getLogger("ortho_scraper").addHandler(handler)
+        try:
+            s.summary(0)
+            s.save(pair("Q1", "Holy Martyr Pionius (250)"))
+            assert not said, [r.getMessage() for r in said]
+            dedupe.decided(s.data[0], curation.load(s.decisions_path))
+            assert said
+        finally:
+            logging.getLogger("ortho_scraper").removeHandler(handler)
 
-    quiet = logging.getLogger("ortho_scraper.dedupe")      # it warns of the pairs refused here
-    level = quiet.level
-    quiet.setLevel(logging.ERROR)
+
+def test_pairs_from_the_page():
     with tempfile.TemporaryDirectory() as d:
         s = site(d)
         pionius = "Holy Martyr Pionius (250)"
@@ -263,7 +277,45 @@ def test_pairs_from_the_page():
         s.save(before)
         assert joins() == 0 and not curation.load(s.decisions_path).keys() & first.keys()
         s.save(pair("Q1", "Q5", "different"))
-    quiet.setLevel(level)
+
+
+def pair(a, b, status="same"):
+    return {curation.pair_key(a, b): {"status": status, "name": f"{a} = {b}", "pair": [a, b]}}
+
+
+def test_pairs_hold_together():
+    """No answer is lost without a word to another one."""
+    pionius = "Holy Martyr Pionius (250)"
+    with tempfile.TemporaryDirectory() as d:
+        s = site(d)
+        s.save(pair("Q1", pionius, "different"))
+        s.save(pair(pionius, "Q5"))
+        refused(s, pair("Q1", pionius), f"{pionius} = Q5")      # its key is older, so it would be applied first
+        refused(s, pair("Q1", pionius), "two Wikidata ids")
+
+    with tempfile.TemporaryDirectory() as d:
+        s = site(d)
+        refused(s, {**pair("Q1", pionius), **pair(pionius, "Q5")}, f"Q1 = {pionius}")
+
+    with tempfile.TemporaryDirectory() as d:
+        s = site(d)
+        s.save(pair("Q1", pionius))
+        s.save(pair(pionius, "miracle"))
+        refused(s, pair("Q1", "miracle", "different"), f"Q1 = {pionius}")
+        first = pair(pionius, "miracle")
+        assert s.save({k: {"undo": True} for k in first}) == first, "undoing is always allowed"
+        s.save(pair("Q1", "miracle", "different"))
+        refused(s, first, "Q1 = miracle")
+
+    with tempfile.TemporaryDirectory() as d:
+        s = site(d)
+        # Answers that can't hold, from elsewhere: they block nothing, and aren't returned to.
+        old = {**pair("Q1", "Nobody"), **pair("Q1", "Q5")}
+        curation.append(s.decisions_path, old)
+        s.save(pair("Q1", pionius))
+        apart = s.save(pair("Q1", "Q5", "different"))
+        assert apart == {curation.pair_key("Q1", "Q5"): {"undo": True}}
+        s.save(apart)
 
 
 def test_kept_between_saves():

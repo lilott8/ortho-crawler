@@ -5,10 +5,12 @@ Offline. Run: ./.venv/bin/python test_dedupe.py
 from __future__ import annotations
 
 import asyncio
+import logging
 import os
 import tempfile
 
 import curation
+import dedupe
 from config import DatabaseConfig
 from dedupe import (apply, build_saints, fetch_articles, fold, is_group, plan, preview,
                     told_apart, _years)
@@ -145,6 +147,24 @@ def test_wikipedia_redirects():
         merges, unsure = wiki(name, days, title, title_days,
                               "John Maximovitch, a saint. Boniface served the martyr Aglaida.")
         assert merges == {} and unsure == [(name, title)], (merges, unsure)
+
+
+def test_pairs_that_cannot_be():
+    """``decided`` warns of them; the review site, which asks on every page load, takes that away."""
+    rows = [{"id": 1, "canonical_name": "A", "qid": "Q1", "merged_into": None},
+            {"id": 2, "canonical_name": "B", "qid": "Q2", "merged_into": None}]
+    pairs, said = decided(same=[("A", "B"), ("A", "Nobody")]), []
+    assert dedupe.decided(rows, pairs, lambda *a: said.append(a)) == ([], []) and len(said) == 2
+    handler = logging.Handler(logging.WARNING)
+    handler.emit = said.append
+    logger = logging.getLogger("ortho_scraper")
+    logger.addHandler(handler)
+    said.clear()
+    try:
+        dedupe.decided(rows, pairs)
+        assert len(said) == 2
+    finally:
+        logger.removeHandler(handler)
 
 
 def test_human_decisions():
