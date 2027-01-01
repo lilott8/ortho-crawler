@@ -237,8 +237,10 @@ async def main(args) -> None:
         await db.close()
     known = saint_ids.load(args.ids)
     built = build(names, claims, bios, curation.load(args.curation), known)
-    people = {r["id"]: r["scope"] for r in built.records
-              if r["record"] == "saint" and not r.get("merged_into")}
+    people = {r["id"]: r["sainthood"] for r in built.records
+              if r["record"] == "person" and not r.get("merged_into")}
+    if "confirmed" not in people.values():
+        raise SystemExit("No saint of ours is confirmed: has `calendar` been run, or did the records change?")
     of_key = {key: people[line["id"]] for line in saint_ids.current(known + built.new_ids).values()
               if line["id"] in people for key in line["keys"]}
     scope = {s["canonical_name"]: of_key.get(s["qid"]) or of_key.get(s["canonical_name"], "not in data set")
