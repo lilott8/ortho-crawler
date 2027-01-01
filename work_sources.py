@@ -1,4 +1,4 @@
-"""Books from Wikidata, OrthodoxWiki and the Library of Congress, for the ``books`` subcommand.
+"""Books from Wikidata, OrthodoxWiki, the Library of Congress and Open Library, for the ``books`` subcommand.
 What each says goes into ``source_record``; ``works.py`` turns it into works.
 
 Only people who are in the data set are asked about: a book alone brings nobody in. Everything
@@ -8,12 +8,15 @@ Self-check: test_work_sources.py
 
 from __future__ import annotations
 
+import asyncio
 import logging
+import os
 import re
 from collections import Counter, defaultdict
 from typing import Collection, Dict, List, Optional, Tuple
 
 import curation
+import open_library
 import people_sources
 import saint_ids
 import saint_life
@@ -224,13 +227,18 @@ async def _wikidata(config, db, http: Http, _) -> None:
              ", ".join(f"{n} {what}" for what, n in said.most_common()), ", ".join(f"{t} ({n})" for t, n in unknown.most_common(20)) or "none")
 
 
-async def _loc(config, db, http: Http, library: Http) -> None:
-    """One page for each author, so that a run can be stopped; the next starts with whom it hasn't read."""
+async def _writers(config, db, http: Http) -> Tuple[Dict[str, str], Dict[str, dict]]:
+    """Everybody, and what Wikidata has on whoever wrote something, by its own word or because a
+    source calls them a writer."""
     people = await _wikidata_people(config, db)
-    # Whoever wrote something, by Wikidata or because a source calls them a writer.
     writers = {by.split(":")[1] for r in await _rows(db, "wikidata") if r["value"]["is"] == "work" for by, _ in r["value"]["by"]}
     writers |= await _called_writers(config, db)
-    entities = await saint_life.fetch_entities(http, writers & people.keys(), "claims", "books")
+    return people, await saint_life.fetch_entities(http, writers & people.keys(), "claims", "books")
+
+
+async def _loc(config, db, http: Http, library: Http) -> None:
+    """One page for each author, so that a run can be stopped; the next starts with whom it hasn't read."""
+    people, entities = await _writers(config, db, http)
     authors = {f"{LIBRARY}/authorities/names/{n}": (q, n) for q, e in sorted(entities.items())
                for s in saint_life.best(e, "P244") for n in [saint_life.value_in(s)] if n}
     source = await db.upsert_source(name="loc.gov", base_license=LIBRARY_LICENSE, attribution_template=None,
@@ -274,6 +282,26 @@ async def _loc(config, db, http: Http, library: Http) -> None:
     log.info("[books] Library of Congress: %d books of %d authors.", found, len(order))
 
 
+async def _openlibrary(config, db, http: Http, _) -> None:
+    folder = config.books.openlibrary_folder
+    if not os.path.isdir(folder):
+        log.info("[books] Open Library is passed over: its two files aren't in %s (scraper.conf says where they are).", folder)
+        return
+    _, entities = await _writers(config, db, http)
+
+    def ids(entity: dict, prop: str) -> set:
+        return {str(x) for s in saint_life.best(entity, prop) for x in [saint_life.value_in(s)] if x}
+    writers = {f"wikidata:{q}": {"ids": {x for x in ids(e, "P648") if x.endswith("A")}, "viaf": ids(e, "P214"), "lived": lived(e)}
+               for q, e in entities.items()}
+    pages = await asyncio.to_thread(open_library.read, folder, writers)
+    source = await db.upsert_source(name="openlibrary.org", base_license="unknown", attribution_template=None,
+                                    requires_per_item_check=False, notes="Open Library: titles and subjects.")
+    keep = {r["locator"] for r in await _rows(db, "openlibrary.org") if r["value"]["by"] not in writers}     # not answered for
+    await _store(db, "openlibrary.org", source.source_id, pages, "unknown", {}, "openlibrary.org", keep - pages.keys())
+    log.info("[books] Open Library: %d titles of %d writers; %d writers not found there.", sum(map(len, pages.values())),
+             len({v["by"] for them in pages.values() for _, v in them}), len(writers) - len({v["by"] for them in pages.values() for _, v in them}))
+
+
 async def _called_writers(config, db) -> set:
     """The Wikidata ids of those a source calls a writer or hymnographer."""
     out = set()
@@ -284,7 +312,7 @@ async def _called_writers(config, db) -> set:
     return out
 
 
-_SOURCES = {"orthodoxwiki": _orthodoxwiki, "wikidata": _wikidata, "loc": _loc}      # each asks about what the one before found
+_SOURCES = {"orthodoxwiki": _orthodoxwiki, "wikidata": _wikidata, "loc": _loc, "openlibrary": _openlibrary}      # each asks about what the one before found
 
 
 async def run_books(config, db, http: Http, library: Http) -> None:

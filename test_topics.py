@@ -12,7 +12,7 @@ import topics
 from dataset import HERE, digest
 from test_dataset import refuse
 from test_people import LIBANIUS
-from test_works import NICHOLAS, holding, made as works_made, titles, work
+from test_works import NICHOLAS, holding, made as works_made, open_book, titles, work
 
 
 def topic(n, name, *wordings, title_words=(), headings=(), **more):
@@ -71,6 +71,12 @@ def test_what_a_book_is_about():
         ((ids["De incarnatione"], "t000001"), "imported", 1), ((ids["On Fasting"], "t000003"), "suggested", 1),
         ((ids["On the Incarnation"], "t000001"), "imported", 1)}
     assert not any(r.get("depth") for r in found.values())
+    b = made([work(7, "Letters", NICHOLAS), open_book(1, "Letters", NICHOLAS, "Fasting", "Cookery"), work(8, "Poems", NICHOLAS),
+              holding(3, "Poems", NICHOLAS, "n5", "Fasting"), open_book(2, "Poems", NICHOLAS, "Fasting")])
+    ids, found = titles(b), about(b)
+    assert {(k, r["status"], len(r["evidence"])) for k, r in found.items()} == {
+        ((ids["Letters"], "t000003"), "suggested", 1), ((ids["Poems"], "t000003"), "imported", 2)}
+    assert not b.report["no_topic"], "its other subjects are no work for anybody"
     # A heading and a title, from two places: one fact, which the heading decides.
     b = made([work(7, "De ieiunio", NICHOLAS), holding(3, "De jejunio", NICHOLAS, "n5", "Fasting")])
     (fact,) = about(b).values()

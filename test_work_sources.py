@@ -17,6 +17,7 @@ from config import BOOK_SOURCES, BooksConfig, Corrections, DatabaseConfig, Peopl
 from http_client import HttpError
 from saint_ledger import Claim, SaintLedger
 from storage import create_storage
+from test_open_library import author, book, write
 from test_people_sources import item, year
 
 # As Wikidata had them on 2027-01-01, shortened.
@@ -246,6 +247,31 @@ async def _run():
             cfg.books.sources = []
             assert not await used()
             cfg.books.sources = list(BOOK_SOURCES)
+
+            # Open Library's files: not there, there, one cut off, gone again.
+            cfg.books.openlibrary_folder = files = os.path.join(d, "ol")
+            cfg.books.only = ["openlibrary"]
+            net.items["Q317072"]["claims"]["P648"] = item("x", ("P648", "OL1A"))["claims"]["P648"]
+            before = await stored()
+            await ws.run_books(cfg, db, net, net)
+            assert await stored() == before
+            os.mkdir(files)
+            write(files, "authors", [author("OL1A"), author("OL2A", remote_ids={"wikidata": "Q8018"})])
+            write(files, "works", [book("OL5W", "Ladder", "OL1A", subjects=["Prayer"]), book("OL6W", "Confessions", "OL2A"), book("OL7W", "Else", "OL9A")])
+            await ws.run_books(cfg, db, net, net)
+            after = await stored()
+            assert {r["value"]["ref"] for r in await db.source_records() if r["source"] == "openlibrary.org"} == {"openlibrary.org:OL5W", "openlibrary.org:OL6W"}
+            assert {r["license"] for r in await db.source_records() if r["source"] == "openlibrary.org"} == {"unknown"}
+            await ws.run_books(cfg, db, net, net)
+            assert await stored() == after and ("openlibrary.org", "holding") in await used()
+            for net.fail in ({"Q8018"}, {"Q317072"}):
+                await ws.run_books(cfg, db, net, net)
+                assert await stored() == after, "who wasn't answered for keeps their books"
+            net.fail = set()
+            write(files, "works", [book("OL5W", "Ladder", "OL1A")], "2027-01-31", cut=20)
+            await ws.run_books(cfg, db, net, net)
+            assert await stored() == after, "a file that ends early takes nothing away"
+            cfg.books.only, cfg.books.openlibrary_folder = [], os.path.join(d, "none")
 
             # Stopped halfway, it goes on with who wasn't read yet.
             await db.driver.execute("DELETE FROM source_record WHERE locator LIKE '%/n2'")

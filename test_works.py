@@ -261,6 +261,35 @@ def test_modern_writers_get_what_the_library_adds():
     assert "The inner kingdom" not in titles(theirs(1934, 2022, **{"work:id.loc.gov:n5 inner kingdom": {"nobook": True}}))
 
 
+def open_book(n, title, by, *headings, years=(1900, 1980), author="OL1A"):
+    return rec("openlibrary.org", "holding", {"ref": f"openlibrary.org:OL{n}W", "title": title, "by": by, "author": author, "headings": list(headings),
+                                              "lived": list(years)}, f"https://openlibrary.org/authors/{author}")
+
+
+def test_open_library():
+    ours = [work(7, "On Prayer", NICHOLAS), lived(1900, 1980, holding(1, "The Way of Peace", NICHOLAS))]
+    theirs = [open_book(1, "On prayer.", NICHOLAS, "Prayer"), open_book(2, "The way of peace", NICHOLAS), open_book(3, "The Light of Day", NICHOLAS),
+              open_book(4, "Licht", NICHOLAS), open_book(5, "The Way of Peace and War", NICHOLAS)]
+    b = made(ours + theirs)
+    assert [w["keys"][0] for w in b.new_works] == [w["keys"][0] for w in made(ours).new_works], "its books bring no work"
+    ids = {(r["scheme"], r["value"]): r["work"] for r in b.records if r["record"] == "work_external_id"}
+    assert ids["openlibrary.org", "OL1W"] == ids["wikidata", "Q7"] and ids["openlibrary.org", "OL2W"] == ids["loc.gov", "1"]
+    assert not facts(b, "work_name"), "its spelling of a title is no other title"
+    who = next(f for f in facts(b, "authorship").values() if f["work"] == ids["wikidata", "Q7"])
+    assert [e["locator"] for e in who["evidence"]][-1] == "https://openlibrary.org/works/OL1W"
+    lead, = b.works.leads
+    assert (lead["ref"], lead["title"], lead["url"]) == ("openlibrary.org:OL1A light of day", "The Light of Day",
+                                                       "https://openlibrary.org/works/OL3W")
+    assert lead["person"] == who["person"]
+    key = f"work:{lead['ref']}"
+    b = made(ours + theirs, **{key: {"new": True}})
+    assert not b.works.leads and "The Light of Day" in {r["title"] for r in b.records if r["record"] == "work"}
+    assert not made(ours + theirs, **{key: {"nobook": True}}).works.leads
+    assert not made([*ours, open_book(3, "The Light of Day", NICHOLAS, years=(300, 380))]).works.leads, "older writers' titles are mostly translations"
+    twice = made([work(7, "On Prayer", NICHOLAS), work(8, "On Prayer", NICHOLAS), open_book(1, "On Prayer", NICHOLAS)])
+    assert not [r for r in twice.records if r["record"] == "work_external_id" and r["scheme"] == "openlibrary.org"]
+
+
 def reading(ref, title, at="https://ccel.org/a"):
     return rec("ccel.org", "reading", {"work": ref, "title": title, "read_at": at, "language": "en", "rights": "public_domain"}, at)
 

@@ -1,8 +1,8 @@
 """From what the ``books`` importer read (``source_record``) to works, and facts about them.
 
 A source names a work by a *reference*: ``wikidata:Q2625363``, ``orthodoxwiki:1234`` (a page's
-number), and for books that only the library has ``id.loc.gov:<the author's id there> <plain
-title>``. Two references are one work when a source says so by an id, or a person decided it
+number), and for a library's books ``id.loc.gov:<the author's id there> <plain title>``, or
+``openlibrary.org:`` likewise. Two references are one work when a source says so by an id, or a person decided it
 (``work:<reference>``). A title joins only a library's record to a work, if exactly one work of that
 author has it: Ephrem wrote two De paenitentia. Pure. Self-check: test_works.py
 """
@@ -23,7 +23,7 @@ import saint_ids
 from people import NAME, PAGE, WIKIDATA, _Groups, as_key, as_ref, evidence
 
 READINGS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "dataset", "readings.jsonl")
-LIBRARY = "id.loc.gov:"
+LIBRARY, OPEN = "id.loc.gov:", "openlibrary.org:"      # the second only adds to what others have
 _SCHEMES = {"id.loc.gov": "loc.gov"}            # of a reference -> the source's name
 _LEADING = {"the", "a", "an", "de", "on"}
 
@@ -38,6 +38,7 @@ class Works(NamedTuple):
     undecided: List[dict]                       # pages nobody said are a book, and books by somebody who isn't here
     used: Collection[str]                       # decisions
     report: Dict[str, List[str]]
+    leads: Collection[dict] = ()                # books only Open Library has, for somebody to add
 
 
 @lru_cache(maxsize=100_000)
@@ -101,11 +102,11 @@ def modern(lived: Optional[List[Optional[int]]]) -> bool:
 def _order(ref: str) -> tuple:
     """Wikidata's ids first, the older before the newer, then pages, then the library's."""
     number = re.fullmatch(r"\w+:Q?(\d+)", ref)
-    return (not ref.startswith(WIKIDATA), ref.startswith(LIBRARY), int(number[1]) if number else 0, ref)
+    return (not ref.startswith(WIKIDATA), (ref.startswith(OPEN), ref.startswith(LIBRARY)), int(number[1]) if number else 0, ref)
 
 
 def _as_ref(key: str) -> str:
-    return key if key.startswith(LIBRARY) else as_ref(key)
+    return key if key.startswith((LIBRARY, OPEN)) else as_ref(key)
 
 
 def gather(records: List[dict], place_of: Dict[str, str], known: List[dict], decisions: Dict[str, dict]) -> Works:
@@ -122,7 +123,7 @@ def gather(records: List[dict], place_of: Dict[str, str], known: List[dict], dec
         if r["kind"] == "work":
             said[v["ref"]].append(r)
         elif v["by"] in place_of and plain_title(v["title"]):
-            shelf[f"{LIBRARY}{v['author']} {plain_title(v['title'])}"].append(r)
+            shelf[f"{v['ref'].partition(':')[0]}:{v['author']} {plain_title(v['title'])}"].append(r)
 
     def authors(refs: Collection[str]) -> Dict[str, List[tuple]]:
         """{person: [(role, record)]}"""
@@ -174,7 +175,7 @@ def gather(records: List[dict], place_of: Dict[str, str], known: List[dict], dec
     ruled = {family[0]: {k for ref in family for k in ruling.get(ref, ())} for family in families}
 
     # Which of them are works by somebody here.
-    left_out, undecided, good, books = Counter(), [], {}, []
+    left_out, undecided, leads, good, books = Counter(), [], [], {}, []
     for family in families:
         refs, why = [x for x in family if x in said], None
         if "nobook" in ruled[family[0]]:
@@ -233,15 +234,25 @@ def gather(records: List[dict], place_of: Dict[str, str], known: List[dict], dec
     for family in books:
         found = {first for ref in family for r in shelf[ref]
                  for first in by_title.get((place_of[r["value"]["by"]], plain_title(r["value"]["title"])), ())}
+        opened, here = family[0].startswith(OPEN), any(k in line["keys"] for k in family for line in now.values())
         if "new" not in ruled[family[0]] and len(found) == 1:
             good[found.pop()] += family
+        elif opened and not here and not {"new", "is"} & ruled[family[0]]:
+            v = min((r["value"] for ref in family for r in shelf[ref]), key=lambda v: _order(v["ref"]))
+            if found or not adds(family):
+                left_out["only Open Library has it"] += 1
+            else:
+                leads.append({"ref": family[0], "person": place_of[v["by"]], "title": v["title"], "url": _page(v["ref"])})
         elif "new" not in ruled[family[0]] and found:
             report["two_titles"].append(f"{names(family)[0][0]} ({family[0]})")
-        elif {"new", "is"} & ruled[family[0]] or any(k in line["keys"] for k in family for line in now.values()) \
+        elif {"new", "is"} & ruled[family[0]] or here \
                 or not writers & authors(family).keys() or adds(family):
             good[family[0]] = family
             for person in authors(family).keys() & writers:
                 theirs[person] |= {plain_title(text) for text, _, _ in names(family)}
+            for person in authors(family):
+                for text, _, _ in names(family):
+                    by_title[person, plain_title(text)].add(family[0])
         else:
             left_out["only the library has it"] += 1
     nowhere = sum(not any(r["value"]["work"] in family for family in good.values()) for r in places)
@@ -270,7 +281,7 @@ def gather(records: List[dict], place_of: Dict[str, str], known: List[dict], dec
             for role, r in them:
                 add("authorship", r, person=person, role=role)
         for text, language, r in others:
-            if text != title:
+            if text != title and r["source"] != "openlibrary.org":       # many spellings, on unknown terms
                 add("work_name", r, text=text, language=language)
         for r in (r for x in family for r in said.get(x, ())):
             v = r["value"]
@@ -280,7 +291,7 @@ def gather(records: List[dict], place_of: Dict[str, str], known: List[dict], dec
             for kind in v.get("kinds", ()):
                 add("work_kind", r, kind=kind)
             headings[id_] += [("wikidata", s.split(":")[1], e) for s in v.get("subjects", ()) for e in _evidence(r)]
-        headings[id_] += [("lcsh", h, e) for x in family for r in shelf.get(x, ()) for h in r["value"]["headings"] for e in _evidence(r)]
+        headings[id_] += [("openlibrary" if x.startswith(OPEN) else "lcsh", h, e) for x in family for r in shelf.get(x, ()) for h in r["value"]["headings"] for e in _evidence(r)]
     for r in places:
         v, id_ = r["value"], work_of.get(r["value"]["work"])
         if id_:         # which work it is was decided by reading; only the same title is beyond doubt
@@ -293,11 +304,16 @@ def gather(records: List[dict], place_of: Dict[str, str], known: List[dict], dec
         if into != id_ and into in titles:
             plain.append({"record": "work", "id": id_, "title": titles[into], "merged_into": into})
     return Works(plain, facts, new_ids, work_of, {k: v for k, v in headings.items() if v}, called,
-                 sorted(undecided, key=lambda u: (u["title"], u["ref"])), used, report)
+                 sorted(undecided, key=lambda u: (u["title"], u["ref"])), used, report, leads)
+
+
+def _page(ref: str) -> str:
+    site, _, number = ref.partition(":")
+    return f"https://{site}/{'works' if ref.startswith(OPEN) else 'resources/works'}/{number}"
 
 
 def _evidence(r: dict) -> List[dict]:
     """A record of the library is a page of its own; we keep one list for each author."""
     if r["kind"] == "holding":
-        r = {**r, "locator": f"https://id.loc.gov/resources/works/{r['value']['ref'].split(':')[1]}"}
+        r = {**r, "locator": _page(r["value"]["ref"])}
     return evidence(r)

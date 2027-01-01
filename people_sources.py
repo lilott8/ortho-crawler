@@ -232,7 +232,7 @@ def wikidata_records(entities: Dict[str, dict], ours: Set[str], confirmed: Set[s
 
 # --- Running -----------------------------------------------------------------------
 
-_NAMES = {"patristic": "patristic.io", "orthodoxwiki": "orthodoxwiki", "wikidata": "wikidata", "loc": "loc.gov"}
+_NAMES = {"patristic": "patristic.io", "orthodoxwiki": "orthodoxwiki", "wikidata": "wikidata", "loc": "loc.gov", "openlibrary": "openlibrary.org"}
 
 
 async def records(config, db) -> List[dict]:
