@@ -183,6 +183,8 @@ def _check_person(ident: str, d: dict) -> None:
     if len({"is", "new", "nobody"} & d.keys()) != 1 or d.get("new", True) is not True or \
             d.get("nobody", True) is not True or "is" in d and not _is_saint_id(d["is"]):
         raise ValueError("say who they are (is: an id like s000001), or new: true, or nobody: true")
+    if "wikidata" in d and not ("new" in d and _QID.fullmatch(str(d["wikidata"]))):
+        raise ValueError("only somebody new gets a Wikidata id, like Q1")
 
 
 def _check_work(ident: str, d: dict) -> None:

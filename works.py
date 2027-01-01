@@ -31,7 +31,7 @@ class Works(NamedTuple):
     work_of: Dict[str, str]                     # reference -> work
     headings: Dict[str, List[Tuple[str, str, dict]]]       # work -> (scheme, value, evidence)
     titles: Dict[str, List[Tuple[str, dict]]]   # work -> (title, evidence)
-    undecided: List[dict]                       # pages nobody said are a book
+    undecided: List[dict]                       # pages nobody said are a book, and books by somebody who isn't here
     used: Collection[str]                       # decisions
     report: Dict[str, List[str]]
 
@@ -132,16 +132,15 @@ def gather(records: List[dict], place_of: Dict[str, str], known: List[dict], dec
             why = kinds[0] if kinds and "work" not in kinds else None
         if why:
             left_out[why] += 1
-        elif authors(family):
+        elif "new" in ruled[family[0]] or authors(family):
             good[family[0]] = family
         elif any(r["value"]["by"] for x in refs for r in said[x]):
             title, _, r = names(refs)[0]
             report["no_author"].append(f"{title} ({refs[0]})")
-        elif "new" in ruled[family[0]]:
-            good[family[0]] = family
+            undecided.append({"ref": refs[0], "title": title, "url": r["locator"], "stranger": True})
         else:
             pages = [x for x in refs if x.startswith(PAGE)]
-            undecided += [{"ref": x, "title": r["value"]["title"], "url": r["locator"]} for x in pages[:1] for r in said[x][:1]]
+            undecided += [{"ref": x, "title": r["value"]["title"], "url": r["locator"], "stranger": False} for x in pages[:1] for r in said[x][:1]]
     of_ref = {x: first for first, family in good.items() for x in family}
 
     def is_part(first: str) -> bool:

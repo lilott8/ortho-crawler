@@ -23,7 +23,7 @@ from functools import partial
 
 import curation
 import dedupe
-from config import load_config, parse_duration
+from config import BOOK_SOURCES, RateLimitConfig, load_config, parse_duration
 from storage import create_storage
 from feast_days import copies_by_saint, feast_divergences, gives_gregorian, is_calendar, to_julian
 from saint_ledger import SaintLedger
@@ -40,6 +40,7 @@ from export import run_export
 import runners
 import saint_intake
 import people_sources
+import work_sources
 import saint_life
 from saint_sources import build_name_index, normalize_name
 from saint_story import is_story
@@ -104,6 +105,12 @@ async def run_life(config, db) -> None:
 async def run_people(config, db) -> None:
     async with _open_http(config, config.saints.rate_limit) as http:
         await people_sources.run_people(config, db, http)
+
+
+async def run_books(config, db) -> None:
+    async with _open_http(config, config.saints.rate_limit) as http, \
+            _open_http(config, RateLimitConfig(1 / work_sources.LIBRARY_PAUSE, 1, 1)) as library:
+        await work_sources.run_books(config, db, http, library)
 
 
 async def run_calendar(config, db) -> None:
@@ -279,12 +286,12 @@ def _print_worklist(saint_names, owiki_titles, possible_duplicates=(), divergenc
 # 'saints' already covers internally when orthodoxwiki_weight > 0.
 _INGEST_FUNCS = {"wiki": run_wiki, "icons": run_icons, "saints": run_saints,
                  "enrich": run_enrich, "life": run_life, "calendar": run_calendar, "oca": run_oca, "dedupe": run_dedupe,
-                 "people": run_people,
+                 "people": run_people, "books": run_books,
                  "notify": run_notify}
 # 'dedupe' needs everything 'saints' and 'calendar' bring; both sit before 'notify' so the new feast days reach sync_recurring_events
 # in the same pass.
 # Icons link only to saints that already exist, so saints come first.
-_ALL_SEQUENCE = ["wiki", "saints", "life", "calendar", "oca", "dedupe", "people", "icons", "notify"]
+_ALL_SEQUENCE = ["wiki", "saints", "life", "calendar", "oca", "dedupe", "people", "books", "icons", "notify"]
 # New names arrive with these, so their duplicates are joined right away.
 _THEN_DEDUPE = ("saints", "calendar", "oca")
 
@@ -341,6 +348,7 @@ async def main_ingest_async(args, modes: list) -> int:
     config.icons.force_recrawl = bool(getattr(args, "force_recrawl", False))
     config.saints.curation_path = getattr(args, "curation", None)
     config.people.ids_path = getattr(args, "ids", config.people.ids_path)
+    config.books.only = getattr(args, "sources", [])
     label = "+".join(modes)
 
     if args.loop:
@@ -430,6 +438,12 @@ def _stop_with_portal() -> None:
     threading.Thread(target=wait, daemon=True).start()
 
 
+def _book_source(text: str) -> str:
+    if text not in BOOK_SOURCES:            # argparse's own choices refuse an empty list
+        raise argparse.ArgumentTypeError(f"choose from {', '.join(BOOK_SOURCES)}")
+    return text
+
+
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="OrthodoxWiki category scraper")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -501,6 +515,14 @@ def _build_parser() -> argparse.ArgumentParser:
     people_p.add_argument("--ids", default="dataset/saint_ids.jsonl", metavar="PATH",
                           help="Everybody's permanent id (default: dataset/saint_ids.jsonl).")
 
+    books_p = sub.add_parser("books", parents=[loopable, decisions],
+                             help="What the people in the data set wrote, from Wikidata, OrthodoxWiki and the "
+                                  "Library of Congress.")
+    books_p.add_argument("sources", nargs="*", metavar="source", type=_book_source, default=[],
+                         help=f"Read only these: {', '.join(BOOK_SOURCES)} (default: all in books.sources).")
+    books_p.add_argument("--ids", default="dataset/saint_ids.jsonl", metavar="PATH",
+                         help="Everybody's permanent id (default: dataset/saint_ids.jsonl).")
+
     sub.add_parser("notify", parents=[loopable],
                    help="Daily follower-notification job (feast/nameday/veneration/"
                         "new-icon).")
@@ -514,7 +536,7 @@ def _build_parser() -> argparse.ArgumentParser:
                         "needs-review pile, and approved saints with little text.")
 
     all_p = sub.add_parser("all", parents=[loopable, decisions],
-                           help="Run wiki, saints, life, calendar, oca, dedupe, people, icons, then notify in "
+                           help="Run wiki, saints, life, calendar, oca, dedupe, people, books, icons, then notify in "
                                 "sequence (enrich is already covered by saints).")
     all_p.add_argument("--force-recrawl", action="store_true",
                        help="Icons: ignore icons.recrawl_after and re-fetch every "
@@ -583,7 +605,7 @@ def main() -> int:
         coro = main_ingest_async(args, _ALL_SEQUENCE)
     elif args.command == "dedupe" and args.dry_run:
         coro = main_readonly_async(args, partial(run_dedupe, dry_run=True))
-    else:  # wiki, icons, saints, enrich, life, calendar, oca, dedupe, people, notify
+    else:  # wiki, icons, saints, enrich, life, calendar, oca, dedupe, people, books, notify
         coro = main_ingest_async(
             args, [args.command] + ["dedupe"] * (args.command in _THEN_DEDUPE))
 

@@ -9,7 +9,7 @@ import tempfile
 from types import SimpleNamespace
 
 import people_sources as ps
-from config import PEOPLE_SOURCES, Corrections, DatabaseConfig, PeopleConfig
+from config import PEOPLE_SOURCES, BooksConfig, Corrections, DatabaseConfig, PeopleConfig
 from http_client import HttpError
 from saint_ledger import Claim, SaintLedger
 from storage import create_storage
@@ -204,7 +204,7 @@ async def _run():
             calendar = await db.upsert_source(name="orthocal_slavic", base_license="unknown", attribution_template=None,
                                               requires_per_item_check=False)
             await SaintLedger(db, Corrections()).contribute(basil, calendar.source_id, 1, feast_day=Claim(["01-01"]))
-            cfg = SimpleNamespace(people=PeopleConfig(enabled=True), corrections=Corrections(),
+            cfg = SimpleNamespace(people=PeopleConfig(enabled=True), books=BooksConfig(), corrections=Corrections(),
                                   saints=SimpleNamespace(curation_path=None))
             http = Net()
 

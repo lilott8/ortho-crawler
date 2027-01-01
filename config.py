@@ -367,6 +367,17 @@ class PeopleConfig:
     ids_path: str = "dataset/saint_ids.jsonl"       # set by --ids
 
 
+BOOK_SOURCES = ("wikidata", "orthodoxwiki", "loc")
+
+
+@dataclass
+class BooksConfig:
+    """What the people in the data set wrote (see work_sources.py)."""
+    enabled: bool = False
+    sources: List[str] = field(default_factory=lambda: list(BOOK_SOURCES))
+    only: List[str] = field(default_factory=list)   # set by `books <source>`: read just these
+
+
 @dataclass
 class OcaConfig:
     """The Orthodox Church in America's calendar, from oca.org (see oca.py)."""
@@ -441,6 +452,7 @@ class Config:
     orthocal: OrthocalConfig = field(default_factory=OrthocalConfig)
     oca: OcaConfig = field(default_factory=OcaConfig)
     people: PeopleConfig = field(default_factory=PeopleConfig)
+    books: BooksConfig = field(default_factory=BooksConfig)
     license_policies: List[LicensePolicy] = field(default_factory=list)
     corrections: Corrections = field(default_factory=Corrections)
 
@@ -652,6 +664,15 @@ def _load_people(conf) -> PeopleConfig:
     return PeopleConfig(enabled=bool(node.get("enabled", False)), sources=sources)
 
 
+def _load_books(conf) -> BooksConfig:
+    node, d = conf.get("books", {}), BooksConfig()
+    sources = list(node.get("sources", d.sources))
+    if set(sources) - set(BOOK_SOURCES):
+        raise ValueError(f"books.sources: choose from {', '.join(BOOK_SOURCES)}")
+    # The library's speed isn't a setting: it's what its robots.txt asks for.
+    return BooksConfig(enabled=bool(node.get("enabled", False)), sources=sources)
+
+
 def load_config(path: str, overrides: Optional[dict] = None) -> Config:
     """``overrides``: dotted key -> value, used instead of what the file says."""
     conf = ConfigFactory.parse_file(path)
@@ -701,4 +722,5 @@ def load_config(path: str, overrides: Optional[dict] = None) -> Config:
     return Config(scraper=scraper, database=database, icons=_load_icons(conf),
                   saints=_load_saints(conf), orthocal=_load_orthocal(conf), oca=_load_oca(conf),
                   people=_load_people(conf),
+                  books=_load_books(conf),
                   license_policies=_load_license_policies(conf))

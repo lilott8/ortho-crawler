@@ -141,6 +141,9 @@ def test_what_is_no_book():
 def test_unknown_author():
     b = made([work(7, "Poems", "wikidata:Q555"), work(8, "Both", "wikidata:Q555", NICHOLAS)])
     assert titles(b).keys() == {"Both"} and b.report["no_author"] == ["Poems (wikidata:Q7)"]
+    assert b.works.undecided == [{"ref": "wikidata:Q7", "title": "Poems", "url": "https://www.wikidata.org/wiki/Q7", "stranger": True}]
+    hers = made([work(7, "Poems", "wikidata:Q555")], **{"work:wikidata:Q7": {"new": True}})
+    assert titles(hers).keys() == {"Poems"} and not hers.works.undecided and not facts(hers, "authorship"), "the book without its author"
     assert set(facts(b, "authorship")) == {f"authorship:{titles(b)['Both']}:s000001"}
     assert titles(made([LIBANIUS, work(7, "Poems", "wikidata:Q100")])).keys() == {"Poems"}, "a teacher, by another source"
 
