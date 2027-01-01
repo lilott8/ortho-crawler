@@ -20,7 +20,7 @@ from dataset_build import _entry_id
 from test_dataset_build import example
 from test_people import OW, PIO, person, rec, tie
 from test_topics import topic
-from test_works import holding, page as text_page, reading, work
+from test_works import holding, open_book, page as text_page, reading, work
 
 ICON = {"uri": "http://x/a", "title": "Icon", "description": None, "license": "PD", "attribution": "Museum",
         "crawl_status": "approved", "quarantine_reason": None, "local_path": "/nowhere/ab12.jpg", "source": "met_api"}
@@ -608,6 +608,24 @@ def test_where_to_read():
         assert not queue(s, "read") and s.summary(0)["overview"]["books"]["read"] == 2
         s.save({f"fact:{asked}": {"undo": True}})
         assert queue(s, "read") == [asked]
+
+
+def test_books_only_open_library_has():
+    with tempfile.TemporaryDirectory() as d:
+        s = site(d, records=[work(9, "On Fasting", NICK), open_book(3, "The Light of <Day>", NICK), open_book(4, "The Way of Peace", NICK)])
+        nicholas = id_of(s, "Nicholas")
+
+        def more():
+            return [b["title"] for b in s.current().saint(nicholas)["more_books"]]
+        assert more() == ["The Light of <Day>", "The Way of Peace"] and not any(s.current().saint(x)["more_books"] for x in s.current().saints if x != nicholas)
+        ref = s.current().saint(nicholas)["more_books"][0]["ref"]
+        s.save({f"work:{ref}": {"new": True}})
+        assert more() == ["The Way of Peace"] and work_id(s, "The Light of <Day>")
+        s.save({f"work:{ref}": {"undo": True}})
+        s.save({f"work:{ref}": {"nobook": True}})
+        assert more() == ["The Way of Peace"]
+        row = next(x for x in s.summary(0)["shelf"] if x["id"] == ref)
+        assert row["title"] == "The Light of <Day>" and row["url"] == "https://openlibrary.org/works/OL3W", "where to take it back"
 
 
 def test_sample_of_books():

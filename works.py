@@ -57,6 +57,11 @@ def plain_title(text: str) -> str:
     return " ".join(words)
 
 
+def shelf_ref(v: dict) -> str:
+    """The reference all of a library's records of one author's title share."""
+    return f"{v['ref'].partition(':')[0]}:{v['author']} {plain_title(v['title'])}"
+
+
 def readings_of(lines: Iterable[str]) -> List[dict]:
     """As source records. ValueError if one can't be right: the file is edited by hand."""
     out = []
@@ -123,7 +128,7 @@ def gather(records: List[dict], place_of: Dict[str, str], known: List[dict], dec
         if r["kind"] == "work":
             said[v["ref"]].append(r)
         elif v["by"] in place_of and plain_title(v["title"]):
-            shelf[f"{v['ref'].partition(':')[0]}:{v['author']} {plain_title(v['title'])}"].append(r)
+            shelf[shelf_ref(v)].append(r)
 
     def authors(refs: Collection[str]) -> Dict[str, List[tuple]]:
         """{person: [(role, record)]}"""
@@ -242,7 +247,7 @@ def gather(records: List[dict], place_of: Dict[str, str], known: List[dict], dec
             if found or not adds(family):
                 left_out["only Open Library has it"] += 1
             else:
-                leads.append({"ref": family[0], "person": place_of[v["by"]], "title": v["title"], "url": _page(v["ref"])})
+                leads.append({"ref": family[0], "person": place_of[v["by"]], "title": v["title"], "url": page_of(v["ref"])})
         elif "new" not in ruled[family[0]] and found:
             report["two_titles"].append(f"{names(family)[0][0]} ({family[0]})")
         elif {"new", "is"} & ruled[family[0]] or here \
@@ -307,7 +312,7 @@ def gather(records: List[dict], place_of: Dict[str, str], known: List[dict], dec
                  sorted(undecided, key=lambda u: (u["title"], u["ref"])), used, report, leads)
 
 
-def _page(ref: str) -> str:
+def page_of(ref: str) -> str:
     site, _, number = ref.partition(":")
     return f"https://{site}/{'works' if ref.startswith(OPEN) else 'resources/works'}/{number}"
 
@@ -315,5 +320,5 @@ def _page(ref: str) -> str:
 def _evidence(r: dict) -> List[dict]:
     """A record of the library is a page of its own; we keep one list for each author."""
     if r["kind"] == "holding":
-        r = {**r, "locator": _page(r["value"]["ref"])}
+        r = {**r, "locator": page_of(r["value"]["ref"])}
     return evidence(r)

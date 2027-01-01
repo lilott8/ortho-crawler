@@ -335,6 +335,9 @@ class Model:
         for r in self.records:
             if r["kind"] == "work":
                 said.setdefault(r["value"]["ref"], r)
+            elif r["kind"] == "holding":
+                v = r["value"]
+                said.setdefault(topics.library.shelf_ref(v), {**r, "locator": topics.library.page_of(v["ref"])})
         refs = defaultdict(list)                # a work's references, the one its decisions name first
         for ref, id_ in self.built.works.work_of.items():
             refs[id_].append(ref)
@@ -588,6 +591,7 @@ class Model:
                  **{k: f"{k}:{qid}" if f"{k}:{qid}" in self.decisions else None for k in ("feast", "nofeast")}}
         return {**self.saints[sid], "stated": self.stated[sid], "sainthood_note": self.people[sid].get("sainthood_note"),
                 "facts": [self._shown(f) for f in self.facts_of(sid)], "ids": lines,
+                "more_books": sorted((b for b in self.built.works.leads if b["person"] == sid), key=lambda b: b["title"].casefold()),
                 "decided": {k: {"key": key, **self.decisions[key]} for k, key in about.items() if key},
                 "on": max((d.get("on") or "" for k, d in self.decisions.items() if curation.checked_person(k)
                            and saint_ids.final(known, curation.checked_person(k)) == sid), default=""),

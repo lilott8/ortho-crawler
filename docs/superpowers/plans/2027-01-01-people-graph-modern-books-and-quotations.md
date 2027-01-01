@@ -2,7 +2,24 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-Status: **planned, not built.** Tasks 1 to 5 wait for phase 4 on `main`. Task 6 waits for the owner's verdict on the Origen pilot. The owner said to go on through the phases, so the defaults below apply unless they say otherwise.
+Status: **Tasks 1 to 5 built 2027-01-01;** "What came out" below says how they differ from this plan. Task 6 waits for the owner's verdict on the Origen pilot. The owner said to go on through the phases, so the defaults below apply unless they say otherwise.
+
+## What came out (2027-01-01, on copies)
+
+| | Expected | Measured |
+|---|---|---|
+| 1. New works of modern writers | 233 | 231; Ware 7, Florovsky 6. In 50 picked at random and read, every title is by its author; a few are anthologies or letters |
+| 3. Open Library, 37 writers | 199 works joined | 331, as the 231 new ones and the library's own count too. 72 works would gain a suggested topic if all topics were approved. No new work, 284 leads. A million lines take 1.3 s |
+| 4. CCEL | not known | 134 works paired by reading; 26 have the same title and count, 108 wait for a yes or no |
+| 5. A save on the site | 5.2 s, at most 0.3 more | 5.6 to 5.7 s, with Open Library's 2,420 rows of 37 writers |
+
+**Built otherwise than planned:**
+
+- Task 1: `gather` keeps its signature. The library's rows carry `lived: [born, died]`, which the importer takes from the Wikidata item it reads anyway. Rows from before this have none, so the 231 books come with the next run of `books loc`.
+- Task 2: an `edition` comes from our own list, not from a `holding` with `read_at`.
+- Task 3: no leads by an author's name, and no `"openlibrary"` in a `person:` decision. Nearly everybody has an id by Wikidata, by Open Library's own word or by VIAF. If wrong: a writer without one gets nothing from there until somebody gives them an id in Wikidata. Without the two files it is passed over with a line in the log.
+- Task 4: no crawler. These volumes are from the 1890s and don't change, their tables of contents each look different, and only 16 of 98 titles match by themselves. So `dataset/readings.jsonl` names 134 works with CCEL's title and address: paired once by reading, checked by the site's questions. If wrong: a new volume has to be added by hand. Nothing floods the queue of books. The volumes' XML has the later works as `<div1 id="vii" title="…">`, at `https://ccel.org/ccel/schaff/npnf204/npnf204.vii.html`.
+- Task 5: no `works:ccel.org` sample, as each pair is asked; no count of modern books in the overview.
 
 **Goal:** Modern Orthodox writers get the books they wrote, old books get a place where they can be read for free, and each of these says where it comes from.
 
@@ -258,8 +275,8 @@ If one of these changes before it is merged, change the task named: `works.gathe
 2. If you want Open Library: download its two files, 3.4 GB, and run `books openlibrary`.
 3. Run `books` on the real database.
 4. Say for Open Library and CCEL whether their facts may be shown. A release asks.
-5. Tie CCEL's titles to our works, accept the suggested topics, and check 50 works per source; 48 must be right.
-6. Give the 64 writers without an item a Wikidata or Open Library id, if they should have books.
+5. Answer "Is this where to read it?" on the site, accept the suggested topics, and check 50 works per source; 48 must be right.
+6. Give the 64 writers without an item a Wikidata id, if they should have books.
 
 ## Not in this phase
 

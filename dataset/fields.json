@@ -52,7 +52,7 @@
  "work": {"": "Books, letters, homilies and hymns by people in the data set, or by nobody we know of. The work, not a printing of it.",
   "id": "Permanent, and never used for another work.", "title": "The title to show, in English where there is one.",
   "merged_into": "This turned out to be that work; use that id."},
- "work_external_id": {"": "The same work elsewhere.", "work": "The work's id.", "scheme": "wikidata, orthodoxwiki (the page's number) or loc.gov.", "value": "The id there."},
+ "work_external_id": {"": "The same work elsewhere.", "work": "The work's id.", "scheme": "wikidata, orthodoxwiki (the page's number), loc.gov or openlibrary.org.", "value": "The id there."},
  "authorship": {"": "Who wrote a work. None: nobody knows, or we don't.", "fact": "The fact's id.", "work": "The work's id.", "person": "The person's id.",
   "role": "author, attributed (it goes under their name, but that is doubted) or compiler."},
  "work_name": {"": "Other titles of a work.", "fact": "The fact's id.", "work": "The work's id.", "text": "The title.", "language": "Language code. Blank: unknown."},
