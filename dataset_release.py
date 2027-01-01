@@ -80,19 +80,28 @@ def _public(built: Built) -> List[dict]:
              for r in built.records if "evidence" not in r and (r["record"] != "person" or r["id"] in ids)
              and r["record"] != "included_for"
              # Somebody's id at a source that isn't settled, is held back, or says no.
-             and not (r["record"] == "external_id" and r["scheme"] in sources and dataset_sources.standing(
+             and not (r["record"] in ("external_id", "work_external_id") and r["scheme"] in sources and dataset_sources.standing(
                  sources[r["scheme"]], sources[r["scheme"]]) not in ("yes", "shown"))
              and not (r["record"] == "commemoration" and r["id"] in gone)
              and not (r["record"] == "icon" and dataset_sources.standing(r, sources[r["source"]]) in ("no", "held"))]
     icons = {r["id"] for r in plain if r["record"] == "icon"}
+    works = _works(built, plain + facts, ids)
     out = [r for r in plain + why + facts if all(r[f] in ids for f in about if f in r)
-           and (r["record"] != "depicts" or r["icon"] in icons)]
+           and (r["record"] != "depicts" or r["icon"] in icons)
+           and (r["record"] != "work" or (r.get("merged_into") or r["id"]) in works) and r.get("work", "") in {"", *works}]
     places = {r["place"] for r in out if r["record"] == "life_event" and r.get("place")}
     cited = {e["source"] for r in out for e in r.get("evidence", ())} | {
         r["source"] for r in out if r["record"] == "icon"} | {
-        r["scheme"] for r in out if r["record"] == "external_id"}
+        r["scheme"] for r in out if r["record"] in ("external_id", "work_external_id")}
     return [r for r in out if (r["record"] != "place" or r["id"] in places)
             and (r["record"] != "source" or r["id"] in cited)]
+
+
+def _works(built: Built, left: List[dict], people: Collection[str]) -> Set[str]:
+    """Works by somebody released, and those nobody ever named an author of, if anything about them is ``left``."""
+    by = {r["work"] for r in built.records if r["record"] == "authorship"}
+    return {r["work"] for r in left if "work" in r and (
+        r["work"] not in by or r["record"] == "authorship" and r["person"] in people and r["status"] in ("imported", "accepted"))}
 
 
 def _names(built: Built, facts: List[dict], gone: Set[str]) -> Dict[str, Optional[str]]:

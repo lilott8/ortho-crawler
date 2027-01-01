@@ -24,5 +24,7 @@
  "role": ["writer", "hymnographer", "teacher", "founder", "apostle", "bishop", "abbot", "abbess", "priest", "deacon",
   "deaconess", "monastic", "ruler"],
  "link": ["influenced", "taught", "quoted_by", "commented_on_by", "opposed_by", "baptized", "ordained", "succeeded_by",
-  "wrote_to", "met", "knew_of", "companion", "parent", "spouse", "sibling"]
+  "wrote_to", "met", "knew_of", "companion", "parent", "spouse", "sibling"],
+ "work_kind": ["homily", "commentary", "letter", "treatise", "rule", "hymn", "liturgical", "life", "sayings", "poem", "history",
+  "catechesis", "other"]
 }

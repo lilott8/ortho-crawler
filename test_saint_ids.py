@@ -92,6 +92,21 @@ def test_file():
                 raise AssertionError("a damaged file must stop the run: it would hand out ids twice")
 
 
+def test_works_have_their_own_file():
+    with tempfile.TemporaryDirectory() as d:
+        path = os.path.join(d, "ids.jsonl")
+        ids, new = saint_ids.assign([], [["Q7", "orthodoxwiki:7"]], "w")
+        assert ids == ["w000001"]
+        saint_ids.append(path, new)
+        assert saint_ids.load(path, "w") == new
+        try:
+            saint_ids.load(path)
+        except ValueError as exc:
+            assert "line 1" in str(exc)
+        else:
+            raise AssertionError("a work among the people")
+
+
 def test_follows_merges_to_the_end():
     known = [{"id": "s000001", "keys": ["A"]}, {"id": "s000002", "keys": ["B"], "merged_into": "s000001"},
              {"id": "s000003", "keys": ["C"], "merged_into": "s000002"}]

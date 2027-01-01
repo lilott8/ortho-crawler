@@ -2,7 +2,13 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-Status: **draft, waiting for the owner's answers** to the seven questions below. Starts when phase 3 is merged.
+Status: **being built**, on the merged phase 3 (a04e4a9). Rulings made before the start:
+
+- The owner said to go on through the phases, so the **defaults of all seven decisions** below apply.
+- Task 5, step 5 doesn't stop the work. The 25 questions were committed as `"approved": false` before any topic wording of Task 6 was written, and stay as they are. The site and the score say that nobody has approved them yet. The 10 held-out ones are for the owner to write.
+- Nothing is approved on the owner's behalf: no topic, question, suggestion or sample in the committed files. Only throwaway copies approve, to measure.
+- Task 8 waits for the owner's verdict on the Origen pilot.
+- Where phase 3 as merged differs from what this plan assumed, the merged code wins.
 
 **Goal:** The books of the people we have join the data set, each under topics in everyday words, so that a plain question finds something to read.
 

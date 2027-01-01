@@ -133,6 +133,42 @@ CREATE TABLE depicts (                -- somebody, or a feast
     CHECK ((person IS NULL) != (commemoration IS NULL))
 );
 
+-- Books. A book is the work, not a printing or a translation.
+CREATE TABLE work (
+    id          TEXT PRIMARY KEY,
+    title       TEXT NOT NULL CHECK (title != ''),
+    merged_into TEXT REFERENCES work(id)        -- found to be the same as this one; the id stays
+);
+CREATE TABLE work_external_id (
+    work TEXT NOT NULL REFERENCES work(id), scheme TEXT NOT NULL, value TEXT NOT NULL,
+    PRIMARY KEY (scheme, value)
+);
+CREATE TABLE topic (id TEXT PRIMARY KEY, name TEXT NOT NULL UNIQUE, meaning TEXT NOT NULL);     -- our own list
+CREATE TABLE topic_name (topic TEXT NOT NULL REFERENCES topic(id), text TEXT NOT NULL, PRIMARY KEY (topic, text));
+CREATE TABLE topic_heading (          -- what others call it
+    topic TEXT NOT NULL REFERENCES topic(id), scheme TEXT NOT NULL CHECK (scheme IN ('lcsh', 'wikidata')),
+    value TEXT NOT NULL, PRIMARY KEY (scheme, value)
+);
+CREATE TABLE topic_link (             -- read: other_topic is broader than topic, or to be read with caution beside it
+    topic TEXT NOT NULL REFERENCES topic(id), kind TEXT NOT NULL CHECK (kind IN ('broader', 'related', 'caution')),
+    other_topic TEXT NOT NULL REFERENCES topic(id), PRIMARY KEY (topic, kind, other_topic), CHECK (topic != other_topic)
+);
+CREATE TABLE authorship (
+    fact TEXT PRIMARY KEY REFERENCES fact(id), work TEXT NOT NULL REFERENCES work(id),
+    person TEXT NOT NULL REFERENCES person(id), role TEXT NOT NULL CHECK (role IN ('author', 'attributed', 'compiler'))
+);
+CREATE TABLE work_name (fact TEXT PRIMARY KEY REFERENCES fact(id), work TEXT NOT NULL REFERENCES work(id),
+                        text TEXT NOT NULL, language TEXT);
+CREATE TABLE work_date (fact TEXT PRIMARY KEY REFERENCES fact(id), work TEXT NOT NULL REFERENCES work(id), date TEXT NOT NULL);
+CREATE TABLE work_language (fact TEXT PRIMARY KEY REFERENCES fact(id), work TEXT NOT NULL REFERENCES work(id), language TEXT NOT NULL);
+CREATE TABLE work_kind (fact TEXT PRIMARY KEY REFERENCES fact(id), work TEXT NOT NULL REFERENCES work(id), kind TEXT NOT NULL);
+CREATE TABLE work_topic (
+    fact TEXT PRIMARY KEY REFERENCES fact(id), work TEXT NOT NULL REFERENCES work(id),
+    topic TEXT NOT NULL REFERENCES topic(id), depth TEXT CHECK (depth IN ('main', 'part'))
+);
+CREATE TABLE work_level (fact TEXT PRIMARY KEY REFERENCES fact(id), work TEXT NOT NULL REFERENCES work(id),
+                         level TEXT NOT NULL CHECK (level IN ('first', 'further', 'advanced')));
+
 CREATE INDEX name_person ON name (person);
 CREATE INDEX life_event_person ON life_event (person);
 CREATE INDEX commemoration_saint_person ON commemoration_saint (person);
@@ -141,4 +177,6 @@ CREATE INDEX link_other_person ON link (other_person);
 CREATE INDEX role_person ON role (person);
 CREATE INDEX gender_person ON gender (person);
 CREATE INDEX observance_commemoration ON observance (commemoration);
+CREATE INDEX authorship_person ON authorship (person);
+CREATE INDEX work_topic_topic ON work_topic (topic);
 CREATE INDEX evidence_fact ON evidence (fact);

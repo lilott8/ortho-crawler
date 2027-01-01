@@ -5,6 +5,7 @@ Run: ./.venv/bin/python test_dataset.py
 from __future__ import annotations
 
 import copy
+import hashlib
 import json
 import os
 import tempfile
@@ -151,6 +152,34 @@ def test_roles_and_gender():
     refuse(lambda: load(records + [role(role="boss")]), "a role that isn't in the list")
     refuse(lambda: load(records + [role(since="around 600")]), "a bad date")
     refuse(lambda: load(records + [{**woman, "value": "unknown"}]), "unknown is no fact")
+
+
+def test_works():
+    records = saints()
+    conn = load(records)
+    work = [r for r in records if "work" in r and "evidence" in r]
+    assert {dataset.fact_key(r) for r in work} == {
+        "authorship:w000001:s000044", "work_name:w000001:De incarnatione", "work_date:w000001:0330~",
+        "work_language:w000001:grc", "work_kind:w000001:treatise", "work_topic:w000001:t000007", "work_level:w000001:first"}
+    assert dataset.flat(conn, "s000044")["works"] == [{"id": "w000001", "title": "On the Incarnation", "role": "author"}]
+    about = next(r for r in work if r["record"] == "work_topic")
+    assert dataset.digest(about) == dataset.digest({**about, "work": "w000002"}) != dataset.digest({**about, "depth": "part"})
+    date, by = (next(r for r in work if r["record"] == k) for k in ("work_date", "authorship"))
+    refuse(lambda: load(records + [{**about, "topic": "t000099"}]), "a topic that isn't there")
+    refuse(lambda: load(records + [{**about, "topic": "t000008", "depth": "a bit"}]), "an unknown depth")
+    refuse(lambda: load(records + [{**date, "date": "330"}]), "a bad date")
+    refuse(lambda: load(records + [{**by, "person": "s0001", "role": "editor"}]), "an unknown role")
+    refuse(lambda: load(records + [{**by, "record": "work_kind", "kind": "novel"}]), "a kind that isn't in the list")
+    joined = {"record": "work", "id": "w000002", "title": "De incarnatione", "merged_into": "w000001"}
+    dataset.check(load(records + [joined]))
+    assert "w000002" in refuse(lambda: dataset.check(load(records + [joined, {**date, "work": "w000002"}])),
+                               "a fact about a work that was joined to another")
+
+
+def test_digests_stay():
+    """Sign-offs compare them. Worked out before there were works."""
+    digests = [dataset.digest(r) for r in saints() if "evidence" in r and "work" not in r and r.get("commemoration") != "c0040"]
+    assert hashlib.sha1("".join(digests).encode()).hexdigest() == "e98e03988db5f65f2be195ec70cfd4cb0638b23f"
 
 
 def test_merged_saint_points_on():

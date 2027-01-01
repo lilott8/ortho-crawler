@@ -190,6 +190,9 @@ def reasons(people: Iterable[dict], facts: Iterable[dict]) -> Dict[str, Set[str]
         for one, other in ((x["person"], x["other_person"]), (x["other_person"], x["person"])):
             if other in own and one not in own:
                 out[one].add("linked")
+    for a in _live(facts, "authorship"):        # a book alone brings nobody in
+        if a["person"] in out:
+            out[a["person"]].add("wrote")
     return dict(out)
 
 

@@ -120,6 +120,44 @@ def test_places_of_released_saints_only():
     assert [r["id"] for r in public if r["record"] == "place"] == ["Q1"], public
 
 
+def test_works_of_released_people_only():
+    def fact(record, source="wikidata", status="imported", **fields):
+        return {"record": record, **fields, "status": status, "evidence": [
+            {"source": source, "locator": source, "retrieved": "2026-12-30", "license": "CC0-1.0"}]}
+
+    def work(n, *authors, topic="imported"):
+        id_ = f"w00000{n}"
+        return [{"record": "work", "id": id_, "title": id_},
+                {"record": "work_external_id", "work": id_, "scheme": "wikidata", "value": f"Q{n}"},
+                fact("work_topic", work=id_, topic="t000001", status=topic), fact("work_date", work=id_, date="0330"),
+                *(fact("authorship", work=id_, person=p, role="author", status=s) for p, s in authors)]
+
+    def released(held=()):
+        sources = [{"record": "source", "id": s, "may_release": "unknown" if s in held else "yes", "show": False,
+                    "license": "x"} for s in ("wikidata", "calendar", "orthodoxwiki")]
+        public = _public(Built([*sources, *records, {"record": "topic", "id": "t000001", "name": "T", "meaning": "M."}], [], {}))
+        ids = {r["id"] for r in public if r["record"] == "work"}
+        assert {r["work"] for r in public if "work" in r} <= ids, "nothing points nowhere"
+        return ids, public
+    records = [fact("veneration", "calendar", person="s000001", church="oca", veneration="venerated"),
+               {"record": "person", "id": "s000001", "name": "Basil", "sainthood": "confirmed"},
+               {"record": "person", "id": "s000002", "name": "Catherine", "sainthood": "candidate"},
+               *work(1, ("s000001", "imported"), topic="suggested"), *work(2, ("s000002", "imported")), *work(3),
+               *work(4, ("s000001", "rejected")), *work(5, ("s000001", "imported"), ("s000002", "imported")),
+               {"record": "work", "id": "w000006", "title": "Joined", "merged_into": "w000001"},
+               {"record": "work", "id": "w000007", "title": "A page"},
+               {"record": "work_external_id", "work": "w000007", "scheme": "orthodoxwiki", "value": "7"}]
+    ids, public = released()
+    assert ids == {"w000001", "w000003", "w000005", "w000006", "w000007"}, "the id of a joined work points on"
+    assert {r["work"] for r in public if r["record"] == "work_topic"} == {"w000003", "w000005"}, "a suggestion isn't released"
+    assert {r["person"] for r in public if r["record"] == "authorship"} == {"s000001"}
+    assert {(r["person"], r["reason"]) for r in public if r["record"] == "included_for"} == {
+        ("s000001", "venerated"), ("s000001", "wrote")}, "a book alone brings nobody in"
+    ids, public = released(["calendar"])
+    assert ids == {"w000003", "w000007"} and not [r for r in public if r["record"] == "person"]
+    assert "w000007" not in released(["orthodoxwiki"])[0], "only a held source knew of it"
+
+
 def test_a_flagged_source_stops_the_release():
     with tempfile.TemporaryDirectory() as d:
         place = Place(d, settled=False)
