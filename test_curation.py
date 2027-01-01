@@ -103,7 +103,7 @@ def test_damaged_line_is_named():
                     '{"record": "name", "person": "s000001", "text": "Amos", "kind": "variant"}}',
                     '{"key": "fact:saint:s000001", "record": {"record": "saint", "id": "s000001"}}',
                     '{"key": "name:Q1", "name": "x"}', '{"key": "name:s000001", "name": " "}',
-                    '{"key": "place:Myra", "name": "Myra"}', '{"key": "nonsense:x", "undo": true}',
+                    '{"key": "place:Myra", "name": "Myra"}', '{"key": "place:p000001", "name": "Myra"}', '{"key": "nonsense:x", "undo": true}',
                     '{"key": "source:x", "may_release": "maybe", "on": "2027-01-05"}',
                     *('{"key": "source:x", "may_release": "yes", ' + ", ".join(
                         f'"{k}": "{v}"' for k, v in YES.items() if k != left_out) + "}" for left_out in YES),
@@ -138,12 +138,15 @@ def test_damaged_line_is_named():
                      '{"key": "fact:name:s000001:Amos", "status": "rejected", "note": "x"}',
                      '{"key": "sainthood:s000001", "sainthood": "not_a_saint", "note": "x"}',
                      '{"key": "entry:Repose of St X", "saints": ["s000001"], "occasion": "repose"}',
+                     '{"key": "place:g000001", "name": "Myra"}', '{"key": "name:p000001", "name": "Origen"}',
+                     '{"key": "checked:p000001", "facts": {"saint:p000001": "0123456789ab"}}',
+                     '{"key": "entry:Origen", "saints": ["p000001"]}',
                      json.dumps({"key": "source:orthocal.info", "may_release": "yes", **YES}),
                      '{"key": "source:oca.org", "may_release": "no", "terms": "Refused.", "on": "2027-01-05"}',
                      '{"key": "source:Some Book", "may_release": "unknown", "show": false, "on": "2027-01-05"}')
         with open(path, "w", encoding="utf-8") as fh:
             fh.write("\n".join(good_ones))
-        assert len(curation.load(path)) == 6
+        assert len(curation.load(path)) == 10
         # A bad new decision must not reach the file either.
         os.remove(path)
         try:
@@ -152,6 +155,12 @@ def test_damaged_line_is_named():
             assert not os.path.exists(path)
         else:
             raise AssertionError("a bad decision must be refused")
+
+
+def test_checked_person():
+    assert [curation.checked_person(k) for k in (
+        "checked:s000001", "checked:p000001", "checked:icon:0123456789ab", "name:s000001")] == [
+        "s000001", "p000001", None, None]
 
 
 def test_corrections_from_decisions():

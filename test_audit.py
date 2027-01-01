@@ -116,11 +116,11 @@ def test_edits():
                 raise AssertionError(r)
         s.save({f"fact:{fact_key(kept)}": {"undo": True}})
 
-        born = {"record": "life_event", "person": sid, "kind": "birth", "place": "p000001", "evidence": seen}
+        born = {"record": "life_event", "person": sid, "kind": "birth", "place": "g000001", "evidence": seen}
         key = f"fact:{fact_key(born)}"
         refused(s, {key: {"record": born}}, "FOREIGN KEY")
-        s.save({"place:p000001": {"name": "Smyrna"}, key: {"record": born}})
-        refused(s, {"place:p000001": {"undo": True}}, "FOREIGN KEY")
+        s.save({"place:g000001": {"name": "Smyrna"}, key: {"record": born}})
+        refused(s, {"place:g000001": {"undo": True}}, "FOREIGN KEY")
         page = s.current().saint(sid)
         assert next(f["says"] for f in page["facts"] if f["record"] == "life_event") == "birth · Smyrna"
         s.save({key: {"record": {**born, "status": "disputed", "note": "x"}}})

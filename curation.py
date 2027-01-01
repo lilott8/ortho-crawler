@@ -15,7 +15,7 @@ import json
 import os
 import re
 from datetime import date
-from typing import Dict, List, Tuple
+from typing import Dict, List, Optional, Tuple
 
 from config import Corrections
 from dataset import COMBINABLE, FACTS, LISTS, fact_key
@@ -150,8 +150,8 @@ def _check_name(ident: str, d: dict) -> None:
 
 
 def _check_place(ident: str, d: dict) -> None:
-    if not re.fullmatch(r"p\d{6}", ident):
-        raise ValueError("a place needs an id like p000001")
+    if not re.fullmatch(r"g\d{6}", ident):
+        raise ValueError("a place needs an id like g000001")
     if not (isinstance(d.get("name"), str) and d["name"].strip()):
         raise ValueError("a place needs a name")
     if d.get("wikidata") and not _QID.fullmatch(str(d["wikidata"])):
@@ -184,8 +184,14 @@ def _check_checked(ident: str, d: dict) -> None:
         raise ValueError("checked needs its facts, each with the digest of what it said")
 
 
+def checked_person(key: str) -> Optional[str]:
+    """Whom a ``checked:`` decision signs off; None for icons and for other decisions."""
+    kind, _, ident = key.partition(":")
+    return ident if kind == "checked" and _is_saint_id(ident) else None
+
+
 def _is_saint_id(value) -> bool:
-    return isinstance(value, str) and bool(re.fullmatch(r"s\d{6}", value))
+    return isinstance(value, str) and bool(re.fullmatch(r"[sp]\d{6}", value))
 
 
 _QID = re.compile(r"Q[1-9]\d*")

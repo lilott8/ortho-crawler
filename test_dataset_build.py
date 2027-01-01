@@ -361,11 +361,11 @@ def test_name_and_place():
     saints, claims, bios, decisions = example()
     known = build(saints, claims, bios, decisions, []).new_ids
     pionius = next(x["id"] for x in known if x["keys"][0].startswith("Holy Martyr Pionius"))
-    born = {"record": "life_event", "person": pionius, "kind": "birth", "date": "0200~", "place": "p000001",
+    born = {"record": "life_event", "person": pionius, "kind": "birth", "date": "0200~", "place": "g000001",
             "evidence": [{"source": "x", "locator": "y", "retrieved": "2026-12-30"}]}
     b = build(saints, claims, bios, {
         **decisions, f"name:{pionius}": {"name": "Pionius of Smyrna"},
-        "place:p000001": {"name": "Smyrna", "modern_country": "Turkey"},
+        "place:g000001": {"name": "Smyrna", "modern_country": "Turkey"},
         "fact:" + dataset.fact_key(born): {"record": born}}, known)
     doc = dataset.flat(load(b.records), pionius)
     assert doc["name"] == "Pionius of Smyrna" and doc["life"][0]["place"] == "Smyrna"

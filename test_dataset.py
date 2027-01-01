@@ -70,6 +70,8 @@ def test_fact_keys():
     assert dataset.fact_key({"record": "observance", "commemoration": "c-1a", "church": "oca",
                              "day": "08-30"}) == "observance:c-1a:oca:08-30"
 
+    assert dataset.moved("name:p000001:Origen", "s000002") == "name:s000002:Origen"
+
 
 def test_mistakes_are_refused():
     records = saints()

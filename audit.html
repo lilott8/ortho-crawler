@@ -429,7 +429,7 @@ function rule(f, status) {
     v => save({ decisions: { ["fact:" + f.id]: { status, note: v.note } } }), status === "rejected" ? "It stays on record with your reason, and imports can't bring it back." : "It is released, marked as disputed.");
 }
 // Saint ids in a text, as links with their names.
-const linked = text => text.split(/\b(s\d{6})\b/).map((t, i) => i % 2 ? h("a", { href: "#/saint/" + t }, nameOf("saint", t)) : t);
+const linked = text => text.split(/\b([sp]\d{6})\b/).map((t, i) => i % 2 ? h("a", { href: "#/saint/" + t }, nameOf("saint", t)) : t);
 function moveFact(f, s) {
   const feasts = s.facts.filter(x => x.record === "commemoration_saint" && ["imported", "accepted"].includes(x.status));
   const only = f.record === "commemoration_saint" && s.sainthood === "confirmed" && feasts.length === 1;
@@ -461,10 +461,10 @@ function addFact(sid, record, preset = {}) {
     const { source, locator, retrieved, ...said } = v, decisions = {};
     const r = { record, person: sid, evidence: [{ source, locator, retrieved }] };
     for (const [k, x] of Object.entries(said)) if (x) r[k] = x;
-    if (r.other_person) r.other_person = r.other_person.match(/s\d{6}/)?.[0] ?? r.other_person;
+    if (r.other_person) r.other_person = r.other_person.match(/[sp]\d{6}/)?.[0] ?? r.other_person;
     if (r.place) {
       const known = D.places.find(p => fold(p.name) === fold(r.place));
-      const id = known?.id ?? "p" + String(Math.max(0, ...D.places.filter(p => p.id[0] === "p").map(p => +p.id.slice(1))) + 1).padStart(6, "0");
+      const id = known?.id ?? "g" + String(Math.max(0, ...D.places.filter(p => p.id[0] === "g").map(p => +p.id.slice(1))) + 1).padStart(6, "0");
       if (!known) decisions[`place:${id}`] = { name: r.place };
       r.place = id;
     }
@@ -582,7 +582,7 @@ async function past(args) {
   const lines = await call("/history"), box = h("div"), count = h("span.soft"), open = lines.filter(x => x.when === null).length;
   const find = h("input", { type: "search", placeholder: "Search", "aria-label": "Search", value: args.q ?? "", oninput: draw }), who = select(["by hand", "automatic"], "", "Everybody");
   who.addEventListener("input", draw);
-  const label = x => { const id = x.key.match(/s\d{6}/)?.[0]; return id && S[id] ? `${S[id].name}: ` : ""; };
+  const label = x => { const id = x.key.match(/[sp]\d{6}/)?.[0]; return id && S[id] ? `${S[id].name}: ` : ""; };
   const what = x => x.decision.undo ? "withdrawn" : x.decision.moved_to ? `moved to ${nameOf("saint", x.decision.moved_to)}` : x.decision.same_as ? `same as ${x.decision.same_as}` : x.decision.record ? "added" : x.decision.facts ? `${Object.keys(x.decision.facts).length} facts signed off`
     : Object.entries(x.decision).filter(([k]) => k !== "auto").map(([k, v]) => `${k}: ${Array.isArray(v) ? v.join(", ") || "none" : v}`).join(" · ");
   function draw() {

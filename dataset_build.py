@@ -116,14 +116,14 @@ def _is_orthodox(church: Optional[str]) -> bool:
 
 def _now(known: List[dict], text: str) -> str:
     """A key with the ids of joined saints replaced by those that stand for them."""
-    return re.sub(r"(?<=:)s\d{6}(?=:|$)", lambda m: saint_ids.final(known, m[0]), text)
+    return re.sub(r"(?<=:)[sp]\d{6}(?=:|$)", lambda m: saint_ids.final(known, m[0]), text)
 
 
 def passed(decisions: Dict[str, dict], known: List[dict]) -> Set[Tuple[str, str]]:
     """(fact id, digest) of everything a person signed off. A joined saint's checks still
     count, for the facts that say the same as they did then."""
     return {(_now(known, fact), said) for key, d in decisions.items()
-            if key.startswith("checked:s") for fact, said in d["facts"].items()}
+            if curation.checked_person(key) for fact, said in d["facts"].items()}
 
 
 def _follow_merges(decisions: Dict[str, dict], known: List[dict]) -> Dict[str, str]:
@@ -431,8 +431,8 @@ def build(saints: List[dict], claims: List[dict], bios: List[dict],
         if f["status"] == "imported" and (key, digest(f)) in signed_off:
             f["status"] = "accepted"
     used -= {written[f"fact:{fact_id}"] for fact_id in failed}
-    used |= {k for k in decisions if k.startswith("checked:s")
-             and saint_ids.final(known_ids, k[len("checked:"):]) in ids}
+    used |= {k for k in decisions if curation.checked_person(k)
+             and saint_ids.final(known_ids, curation.checked_person(k)) in ids}
 
     # Ids that turned out to be the same saint as another stay, and point to it.
     sainthood = {p["id"]: p["sainthood"] for p in people}

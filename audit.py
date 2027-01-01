@@ -88,8 +88,7 @@ class Model:
                 new = moved(old, saint_ids.final(known, to))
                 if new != old:
                     self.arrived[new].append(old)
-        self.signed = {saint_ids.final(known, k[len("checked:"):])
-                       for k in decisions if k.startswith("checked:s")}
+        self.signed = {saint_ids.final(known, sid) for sid in map(curation.checked_person, decisions) if sid}
         self.by = defaultdict(list)
         for r in built.records:
             self.by[r["record"]].append(r)
@@ -194,7 +193,7 @@ class Model:
         confirmed = [s for s in saints if s["sainthood"] == "confirmed"]
         lost = dataset_release.disappeared(self.released, {s["id"]: s for s in confirmed},
                                            self.known, self.decisions)
-        lost = [re.search(r"\((s\d{6})\)$", x)[1] for x in lost]
+        lost = [re.search(r"\(([sp]\d{6})\)$", x)[1] for x in lost]
 
         def q(id_, level, kind, title, why, items):
             return {"id": id_, "level": level, "kind": kind, "title": title, "why": why, "items": items}
@@ -300,7 +299,7 @@ class Model:
             written = self.written.get(f"fact:{key}")
             ruling = self.decisions.get(written, {})
             return {**f, "id": key, "undo": self.without_move(written), "arrived": [
-                        {"saint": re.search(r"(?<=:)s\d{6}", old)[0], "key": self.written[f"fact:{old}"],
+                        {"saint": re.search(r"(?<=:)[sp]\d{6}", old)[0], "key": self.written[f"fact:{old}"],
                          "undo": self.without_move(self.written[f"fact:{old}"])} for old in self.arrived.get(key, ())],
                     "says": _says(f, self.place), "decided": written,
                     "by_hand": "record" in ruling and not {"same_as", "moved_to"} & ruling.keys(),
@@ -313,8 +312,8 @@ class Model:
         return {**self.saints[sid], "sainthood_note": self.people[sid].get("sainthood_note"),
                 "facts": [shown(f) for f in self.facts_of(sid)], "ids": lines,
                 "decided": {k: {"key": key, **self.decisions[key]} for k, key in about.items() if key},
-                "on": max((d.get("on") or "" for k, d in self.decisions.items() if k.startswith("checked:s")
-                           and saint_ids.final(self.known, k[len("checked:"):]) == sid), default=""),
+                "on": max((d.get("on") or "" for k, d in self.decisions.items() if curation.checked_person(k)
+                           and saint_ids.final(self.known, curation.checked_person(k)) == sid), default=""),
                 "check": self.check_of(sid)}
 
 

@@ -57,6 +57,18 @@ def test_numbers_are_never_reused():
     assert assign(known, ["C"])[0] == ["s000003"], "nor those of saints that are gone"
 
 
+def test_people_who_are_no_saints():
+    _, known = assign([], ["Q1", "Nicholas"], ["Q2", "George"])
+    ids, new = saint_ids.assign(known, [["Q9", "Origen"]], "p")
+    assert ids == ["p000001"], "counted apart from the saints"
+    known += new
+    assert saint_ids.assign(known, [["Q9", "Origen"]])[0] == ["p000001"], "the id stays, whatever they become"
+    assert assign(known, ["Q3", "Basil"])[0] == ["s000003"]
+    # Entered as somebody else, then found to be a saint we have.
+    joined, known = assign(known, ["Q1", "Nicholas", "Q9", "Origen"])
+    assert joined == ["s000001"] and saint_ids.final(known, "p000001") == "s000001"
+
+
 def test_file():
     with tempfile.TemporaryDirectory() as d:
         path = os.path.join(d, "ids.jsonl")

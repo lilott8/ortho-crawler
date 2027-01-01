@@ -87,7 +87,7 @@ def combinable(a: str, b: str) -> bool:
 
 def moved(fact_id: str, saint: str) -> str:
     """The id a fact has once it is about ``saint`` instead."""
-    return re.sub(r"(?<=:)s\d{6}(?=:|$)", saint, fact_id, count=1)
+    return re.sub(r"(?<=:)[sp]\d{6}(?=:|$)", saint, fact_id, count=1)
 
 
 # Not part of what a record says: how sure it is, where it's from, and whom it's about

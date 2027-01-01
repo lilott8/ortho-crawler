@@ -143,11 +143,11 @@ def test_run():
     assert [r["name"] for r in built.records if r["record"] == "place"] == ["Myra"]
     # A place somebody wrote down is the same place; their ruling on a date stands.
     key = "life_event:s000001:repose:0343-12-06"
-    built = build(*rows, {"place:p000001": {"name": "Myra", "wikidata": "Q1"},
+    built = build(*rows, {"place:g000001": {"name": "Myra", "wikidata": "Q1"},
                           f"fact:{key}": {"status": "accepted"}}, [])
-    assert [(r["id"]) for r in built.records if r["record"] == "place"] == ["p000001"]
+    assert [(r["id"]) for r in built.records if r["record"] == "place"] == ["g000001"]
     assert [(e["status"], e["place"]) for e in built.records if e["record"] == "life_event"] == [
-        ("accepted", "p000001"), ("disputed", "p000001")]
+        ("accepted", "g000001"), ("disputed", "g000001")]
 
 
 if __name__ == "__main__":
