@@ -57,8 +57,8 @@ RUNNERS: Dict[str, Runner] = {
     "dedupe": Runner("Dedupe", "Joins different names of one saint.", None, True, True, True),
     "people": Runner("People and ties", "Teachers, writers, offices and who taught whom, from patristic.io, OrthodoxWiki and "
                      "Wikidata.", "people.enabled", True, False, True),
-    "books": Runner("Books", "What they wrote and its subjects, from Wikidata, OrthodoxWiki and the Library of Congress "
-                    "(3 seconds a request).", "books.enabled", True, False, True),
+    "books": Runner("Books", "What they wrote and its subjects, from Wikidata, OrthodoxWiki, the Library of Congress "
+                    "(3 seconds a request) and Open Library's files, if you downloaded them.", "books.enabled", True, False, True),
     "icons": Runner("Icons", "Icon images whose license allows it.",
                     "icons.enabled", False, False, True),
     "notify": Runner("Notifications", "Today's feast and new-icon notices for followers."),

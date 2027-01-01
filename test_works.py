@@ -224,6 +224,140 @@ def test_two_people_with_one_library_id():
     assert len(titles(b)) == 1 and len(facts(b, "authorship")) == 2
 
 
+def test_what_is_english():
+    for title in ("The inner kingdom", "How are we saved?", "Bread in the wilderness", "The Orthodox church / Timothy Ware"):
+        assert works.in_english(title), title
+    for title in ("Pravoslavna crkva", "Ein Fastenbrief an den Allrussischen Patriarchen", "Dans le désert de Dieu", "Ultimate questions",
+                  "Sobranie statei [The collected works]", "Путь of Russia", "Ho Hagios Grēgorios ho Palamas", ""):
+        assert not works.in_english(title), title
+
+
+def test_longer_titles():
+    """Review focus: only whole words from the start, and two of them."""
+    for a, b, same in (("prince caspian", "prince caspian the return to narnia", True), ("acts", "acts of loue", False),
+                       ("how are we saued", "how are we saued today", True), ("the way", "the wayfarer", False), ("a b", "a c", False)):
+        assert works.longer(a, b) == works.longer(b, a) == same, (a, b)
+
+
+def lived(born, died, r):
+    return {**r, "value": {**r["value"], "lived": [born, died]}}
+
+
+def test_modern_writers_get_what_the_library_adds():
+    known = work(7, "How Are We Saved?", "wikidata:Q100")
+    def theirs(born, died, **decisions):
+        return made([LIBANIUS, known, *(lived(born, died, holding(n, title, "wikidata:Q100", "n5")) for n, title in enumerate((
+            "How are we saved? : the understanding of salvation", "The inner kingdom", "Pravoslavna crkva", "How are we saved today",
+            "The inner kingdom and the outer", "The inner kingdom : volume 1"), 1))], **decisions)
+    b = theirs(1934, 2022)
+    assert set(titles(b)) == {"How Are We Saved?", "The inner kingdom"}
+    assert ("loc.gov", "1") in ids(b, titles(b)["How Are We Saved?"]) and ("loc.gov", "6") in ids(b, titles(b)["The inner kingdom"])
+    assert facts(b)[f"authorship:{titles(b)['The inner kingdom']}:p000001"]["status"] == "imported"
+    assert "only the library has it: 3" in b.report["left_out"]
+    assert set(titles(theirs(1934, None))) == set(titles(theirs(None, 1800))) == set(titles(b))
+    for years in ((330, 379), (None, None), (1700, 1799), (1700, None)):
+        assert set(titles(theirs(*years))) == {"How Are We Saved?"}, years
+    assert "Pravoslavna crkva" in titles(theirs(1934, 2022, **{"work:id.loc.gov:n5 prauoslauna crkua": {"new": True}}))
+    assert "The inner kingdom" not in titles(theirs(1934, 2022, **{"work:id.loc.gov:n5 inner kingdom": {"nobook": True}}))
+
+
+def open_book(n, title, by, *headings, years=(1900, 1980), author="OL1A"):
+    return rec("openlibrary.org", "holding", {"ref": f"openlibrary.org:OL{n}W", "title": title, "by": by, "author": author, "headings": list(headings),
+                                              "lived": list(years)}, f"https://openlibrary.org/authors/{author}")
+
+
+def test_open_library():
+    ours = [work(7, "On Prayer", NICHOLAS), lived(1900, 1980, holding(1, "The Way of Peace", NICHOLAS))]
+    theirs = [open_book(1, "On prayer.", NICHOLAS, "Prayer"), open_book(2, "The way of peace", NICHOLAS), open_book(3, "The Light of Day", NICHOLAS),
+              open_book(4, "Licht", NICHOLAS), open_book(5, "The Way of Peace and War", NICHOLAS)]
+    b = made(ours + theirs)
+    assert [w["keys"][0] for w in b.new_works] == [w["keys"][0] for w in made(ours).new_works], "its books bring no work"
+    ids = {(r["scheme"], r["value"]): r["work"] for r in b.records if r["record"] == "work_external_id"}
+    assert ids["openlibrary.org", "OL1W"] == ids["wikidata", "Q7"] and ids["openlibrary.org", "OL2W"] == ids["loc.gov", "1"]
+    assert not facts(b, "work_name"), "its spelling of a title is no other title"
+    who = next(f for f in facts(b, "authorship").values() if f["work"] == ids["wikidata", "Q7"])
+    assert [e["locator"] for e in who["evidence"]][-1] == "https://openlibrary.org/works/OL1W"
+    lead, = b.works.leads
+    assert (lead["ref"], lead["title"], lead["url"]) == ("openlibrary.org:OL1A light of day", "The Light of Day",
+                                                       "https://openlibrary.org/works/OL3W")
+    assert lead["person"] == who["person"]
+    key = f"work:{lead['ref']}"
+    b = made(ours + theirs, **{key: {"new": True}})
+    assert not b.works.leads and "The Light of Day" in {r["title"] for r in b.records if r["record"] == "work"}
+    assert not made(ours + theirs, **{key: {"nobook": True}}).works.leads
+    assert not made([*ours, open_book(3, "The Light of Day", NICHOLAS, years=(300, 380))]).works.leads, "older writers' titles are mostly translations"
+    twice = made([work(7, "On Prayer", NICHOLAS), work(8, "On Prayer", NICHOLAS), open_book(1, "On Prayer", NICHOLAS)])
+    assert not [r for r in twice.records if r["record"] == "work_external_id" and r["scheme"] == "openlibrary.org"]
+
+
+def test_open_library_and_others():
+    def titled(b):
+        return sorted(r["title"] for r in b.records if r["record"] == "work")
+    day = "The Light of Day"
+    key = "work:openlibrary.org:OL1A light of day"
+    # One record by two of ours.
+    both = [open_book(3, day, NICHOLAS), open_book(3, day, "wikidata:Q100", author="OL2A")]
+    b = made([LIBANIUS, work(7, day, NICHOLAS), work(8, day, "wikidata:Q100"), *both])
+    assert titled(b) == [day, day] and not any(r.get("scheme") == "openlibrary.org" for r in b.records), "which one, nobody knows"
+    b = made([LIBANIUS, work(7, day, NICHOLAS), *both])
+    assert titled(b) == [day] and not b.works.leads
+    assert sorted(f["status"] for f in facts(b, "authorship").values()) == ["imported", "suggested"], "who wrote the foreword is an author there"
+    b = made([LIBANIUS, *both])
+    assert len({x["person"] for x in b.works.leads}) == 2 and not titled(b), "offered to each"
+    assert titled(made([LIBANIUS, *both], **{f"work:{b.works.leads[1]['ref']}": {"new": True}})) == [day]
+    # An id handed out doesn't let it in later: only a person does.
+    one = made([work(7, "On Prayer", NICHOLAS), open_book(1, "On Prayer", NICHOLAS)])
+    assert titled(made([work(7, "Concerning Prayer", NICHOLAS), open_book(1, "On Prayer", NICHOLAS)], one.new_works)) == ["Concerning Prayer"]
+    added = made([work(7, "Letters", NICHOLAS), open_book(1, day, NICHOLAS)], **{key: {"new": True}})
+    assert titled(added) == ["Letters", day]
+    undone = made([work(7, "Letters", NICHOLAS), open_book(1, day, NICHOLAS)], added.new_works)
+    assert titled(undone) == ["Letters"] and len(undone.works.leads) == 1
+    # Added, and then the library has it too, or another record of his does.
+    for other in (lived(1900, 1980, holding(5, day, NICHOLAS)), open_book(6, day, NICHOLAS, author="OL0A")):
+        for known in ((), added.new_works):
+            assert titled(made([work(7, "Letters", NICHOLAS), open_book(1, day, NICHOLAS), other], known, **{key: {"new": True}})) == ["Letters", day]
+
+
+def test_what_was_left_out_stays_out():
+    day, mine = "The Light of Day", lived(1900, 1980, holding(5, "The Light of Day", NICHOLAS))
+
+    def there(*records, **decisions):
+        b = made([work(7, "On Prayer", NICHOLAS), *records, mine, open_book(1, day, NICHOLAS)], **decisions)
+        return day in {r["title"] for r in b.records if r["record"] == "work"} or bool(b.works.leads)
+    assert there()
+    assert not there(work(8, day, NICHOLAS), **{"work:wikidata:Q8": {"nobook": True}})
+    assert not there(work(8, day, NICHOLAS, part_of="wikidata:Q7")) and not there(work(8, day, NICHOLAS, **{"is": "song"}))
+    assert not there(**{"work:openlibrary.org:OL1A light of day": {"nobook": True}})
+    assert not there(**{"work:id.loc.gov:n1 light of day": {"nobook": True}})
+
+
+def reading(ref, title, at="https://ccel.org/a"):
+    return rec("ccel.org", "reading", {"work": ref, "title": title, "read_at": at, "language": "en", "rights": "public_domain"}, at)
+
+
+def test_where_to_read():
+    one, two = work(7, "De incarnatione", NICHOLAS, names=[["On the Incarnation", "en"]]), work(8, "Against the Heathen", NICHOLAS)
+    there = [reading("wikidata:Q7", "On the Incarnation. (De Incarnatione Verbi.)"), reading("wikidata:Q7", "Another Name", "https://ccel.org/b"),
+             reading("wikidata:Q8", "Contra Gentes. (Against the Heathen.)", "https://ccel.org/c"), reading("wikidata:Q9", "Not here", "https://ccel.org/d")]
+    b = made([one, two, *there])
+    found = facts(b, "edition")
+    assert {k: f["status"] for k, f in found.items()} == {"edition:w000001:https://ccel.org/a": "imported", "edition:w000001:https://ccel.org/b": "suggested",
+                                                         "edition:w000002:https://ccel.org/c": "imported"}
+    e = found["edition:w000001:https://ccel.org/a"]["evidence"][0]
+    assert e["source"] == "ccel.org" and e["locator"] == "https://ccel.org/a"
+    assert "can be read, but isn't here: 1" in b.report["left_out"] and b.new_works == made([one, two]).new_works
+    b = made([one, two, *there], b.new_works, **{"work:wikidata:Q8": {"is": "w000001"}, "fact:edition:w000002:https://ccel.org/c": {"status": "accepted"}})
+    assert facts(b, "edition")["edition:w000001:https://ccel.org/c"]["status"] == "accepted"
+
+
+def test_the_list_of_places_to_read():
+    """The committed file."""
+    rows = works.readings()
+    assert rows and len({r["locator"] for r in rows}) == len(rows)
+    assert refuse(lambda: works.readings_of(['{"work": "wikidata:Q1", "title": "X", "read_at": "http://x", "language": "en", "rights": "public_domain", "checked": "2027-01-01"}']), "no https")
+    assert refuse(lambda: works.readings_of(['{"work": "Q1"}']), "fields missing")
+
+
 def test_order_is_free():
     records = [LIBANIUS, EPHREM, work(70, "A", NICHOLAS), work(8, "B", "wikidata:Q90"), work(9, "B", "wikidata:Q90", names=[["C", "la"]]),
                holding(1, "X", "wikidata:Q100", "n5"), holding(2, "X : y", "wikidata:Q100", "n5"), holding(3, "C", "wikidata:Q90", "n9", "H"),

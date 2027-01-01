@@ -182,8 +182,12 @@ per-field reducer materializes the winners into `saints.*`. Modules:
 - `work_sources.py` — `books`: OrthodoxWiki's Texts, Wikidata and the Library of Congress into `source_record`
   (kinds `work`, `holding`). The library is asked per author, unread ones first, so a stopped run resumes; a
   partly failed answer adds and removes nothing. Keep its 3 seconds. Self-check: `test_work_sources.py`.
+- `open_library.py` — Open Library's monthly files, which the owner downloads, to `holding`s. Never ask its API: its rules
+  forbid bulk use. An author is ours by an id, never by a name; take titles and subjects only, no descriptions. Self-check: `test_open_library.py`.
 - `works.py` — from those to works, inside `dataset_build.build`. Same id or a `work:` decision joins; a library book joins
-  a work of the same author only when exactly one has its title. A book never brings in its author. Work ids
+  a work of the same author only when exactly one has its title. Of a modern writer the Library of Congress also adds English titles
+  Wikidata lacks; Open Library adds none, only `Works.leads`. `dataset/readings.jsonl` (our own list, paired by Claude, to be checked on the site) says where a work can be
+  read, as `edition` facts: `imported` only under the same title. A book never brings in its author. Work ids
   (`w`) are permanent, in `dataset/work_ids.jsonl`, which only a release or a decision naming one fills.
   Self-check: `test_works.py`.
 - `topics.py` — `dataset/topics.jsonl` (ids `t`, permanent) and `dataset/questions.jsonl`. Only a topic with a `topic:` decision

@@ -367,7 +367,7 @@ class PeopleConfig:
     ids_path: str = "dataset/saint_ids.jsonl"       # set by --ids
 
 
-BOOK_SOURCES = ("wikidata", "orthodoxwiki", "loc")
+BOOK_SOURCES = ("wikidata", "orthodoxwiki", "loc", "openlibrary")
 
 
 @dataclass
@@ -375,6 +375,7 @@ class BooksConfig:
     """What the people in the data set wrote (see work_sources.py)."""
     enabled: bool = False
     sources: List[str] = field(default_factory=lambda: list(BOOK_SOURCES))
+    openlibrary_folder: str = "build/openlibrary"   # its monthly files, downloaded by hand
     only: List[str] = field(default_factory=list)   # set by `books <source>`: read just these
 
 
@@ -670,7 +671,8 @@ def _load_books(conf) -> BooksConfig:
     if set(sources) - set(BOOK_SOURCES):
         raise ValueError(f"books.sources: choose from {', '.join(BOOK_SOURCES)}")
     # The library's speed isn't a setting: it's what its robots.txt asks for.
-    return BooksConfig(enabled=bool(node.get("enabled", False)), sources=sources)
+    return BooksConfig(enabled=bool(node.get("enabled", False)), sources=sources,
+                       openlibrary_folder=str(node.get("openlibrary_folder", d.openlibrary_folder)))
 
 
 def _check_database(conf: ConfigTree) -> None:

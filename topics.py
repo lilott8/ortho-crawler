@@ -140,10 +140,11 @@ def about(books: library.Works, lines: List[dict], here: List[dict]) -> Tuple[Li
     ``here``: those that count."""
     index, ids, facts, left = _by_heading(lines), {t["id"] for t in here}, [], Counter()
     for work, said in sorted(books.headings.items()):
-        for scheme, value, e in said:
-            topic = _find_heading(value if scheme == "lcsh" else f"{scheme}:{value}", index)
+        # Open Library's subjects come from anybody, so they only suggest; last, as a fact keeps its first status.
+        for scheme, value, e in sorted(said, key=lambda x: x[0] == "openlibrary"):
+            topic = _find_heading(value if scheme in ("lcsh", "openlibrary") else f"{scheme}:{value}", index)
             if topic in ids:
-                facts.append(("work_topic", e, "imported", {"work": work, "topic": topic}))
+                facts.append(("work_topic", e, "suggested" if scheme == "openlibrary" else "imported", {"work": work, "topic": topic}))
             elif not topic and scheme == "lcsh":
                 left[value.strip(" .")] += 1
     kinds, words = {}, _by_title(here)

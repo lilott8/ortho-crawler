@@ -160,7 +160,8 @@ def test_works():
     work = [r for r in records if "work" in r and "evidence" in r]
     assert {dataset.fact_key(r) for r in work} == {
         "authorship:w000001:s000044", "work_name:w000001:De incarnatione", "work_date:w000001:0330~",
-        "work_language:w000001:grc", "work_kind:w000001:treatise", "work_topic:w000001:t000007", "work_level:w000001:first"}
+        "work_language:w000001:grc", "work_kind:w000001:treatise", "work_topic:w000001:t000007", "work_level:w000001:first",
+        "edition:w000001:https://ccel.org/ccel/schaff/npnf204/npnf204.vii.html"}
     assert dataset.flat(conn, "s000044")["works"] == [{"id": "w000001", "title": "On the Incarnation", "role": "author"}]
     about = next(r for r in work if r["record"] == "work_topic")
     assert dataset.digest(about) == dataset.digest({**about, "work": "w000002"}) != dataset.digest({**about, "depth": "part"})
@@ -170,6 +171,10 @@ def test_works():
     refuse(lambda: load(records + [{**date, "date": "330"}]), "a bad date")
     refuse(lambda: load(records + [{**by, "person": "s0001", "role": "editor"}]), "an unknown role")
     refuse(lambda: load(records + [{**by, "record": "work_kind", "kind": "novel"}]), "a kind that isn't in the list")
+    read = next(r for r in work if r["record"] == "edition")
+    load(records + [{**read, "read_at": "https://example.org/other"}])
+    for bad in ({"read_at": None}, {"read_at": "http://ccel.org"}, {"read_at": "javascript:https://"}, {"rights": "free"}, {"rights": None}, {"title": ""}):
+        refuse(lambda: load(records + [{**read, "read_at": "https://example.org/other", **bad}]), str(bad))
     joined = {"record": "work", "id": "w000002", "title": "De incarnatione", "merged_into": "w000001"}
     dataset.check(load(records + [joined]))
     assert "w000002" in refuse(lambda: dataset.check(load(records + [joined, {**date, "work": "w000002"}])),

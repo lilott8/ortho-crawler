@@ -73,7 +73,7 @@ def _says(r: dict, called: Dict[str, str]) -> str:
               "observance": ("day", "church", "occasion"), "classification": ("type",),
               "link": ("kind", "other_person"), "role": ("role", "office", "since", "until"), "gender": ("value",), "depicts": ("icon",),
               "authorship": ("work", "role"), "work_name": ("text",), "work_date": ("date",), "work_language": ("language",),
-              "work_kind": ("kind",), "work_topic": ("topic", "depth"), "work_level": ("level",)}[kind]
+              "work_kind": ("kind",), "work_topic": ("topic", "depth"), "work_level": ("level",), "edition": ("title", "read_at")}[kind]
     return " · ".join(called.get(r[f], r[f]) if f in ("place", "work", "topic") else str(r[f])
                       for f in fields if r.get(f))
 
@@ -335,6 +335,9 @@ class Model:
         for r in self.records:
             if r["kind"] == "work":
                 said.setdefault(r["value"]["ref"], r)
+            elif r["kind"] == "holding":
+                v = r["value"]
+                said.setdefault(topics.library.shelf_ref(v), {**r, "locator": topics.library.page_of(v["ref"])})
         refs = defaultdict(list)                # a work's references, the one its decisions name first
         for ref, id_ in self.built.works.work_of.items():
             refs[id_].append(ref)
@@ -361,6 +364,15 @@ class Model:
                               "sources": sorted({e["source"] for e in f["evidence"]}), "evidence": f["evidence"]}
                              for f in self.by["authorship"]], ("work", "holding"))
 
+    def reads(self) -> List[dict]:
+        """Where works can be read, by title."""
+        def decided(key):
+            written = self.written.get(f"fact:{key}")
+            return {"id": key, "decided": written, "undo": self.without_move(written)}
+        return sorted(({**decided(fact_key(f)), "status": f["status"], **{k: f.get(k) for k in ("work", "title", "read_at", "language", "rights")}}
+                       for f in self.by["edition"]),
+                      key=lambda r: (self.works[r["work"]].casefold(), r["id"]))
+
     def _asked(self) -> Dict[str, int]:
         """{name of a topic a question is about: that question's place}"""
         out = {}
@@ -381,6 +393,8 @@ class Model:
               "then it is asked again.", [t["id"] for t in rows if t["state"] in ("undecided", "changed")]),
             q("work_topics", "warning", "about", "Is this book about this?", "Its title suggests it. Topics our questions ask about come first.",
               [x[-1] for x in suggested]),
+            q("read", "warning", "read", "Is this where to read it?", "Claude paired them by what they are about; the titles differ.",
+              [r["id"] for r in self.reads() if r["status"] == "suggested"]),
             q("works", "warning", "shelf", "Books to settle", "Pages that may be a book, books by somebody we lack, and one author's books with the same title.",
               [x["id"] for x in shelf if x["waiting"]]),
             *(q(f"works:{x['source']}", "warning", "wrote", f"Books to check from {x['source']}", f"{x['checked']} of {x['sample']} checked, {x['right']} right. "
@@ -393,7 +407,7 @@ class Model:
         score = topics.score(self.questions, here, self.built.records)
         held = [r for r in score.rows if r["held_out"]]
         authors, used = Counter(a["person"] for w in works for a in w["by"]), {t["topic"] for w in works for t in w["topics"] if t["status"] in LIVE}
-        return {"damaged": self.damaged, "works": len(works), "about": sum(any(t["status"] in LIVE for t in w["topics"]) for w in works), "authors": authors.most_common(15), "writers": len(authors),
+        return {"damaged": self.damaged, "works": len(works), "about": sum(any(t["status"] in LIVE for t in w["topics"]) for w in works), "read": len({f["work"] for f in self.by["edition"] if f["status"] in LIVE}), "authors": authors.most_common(15), "writers": len(authors),
                 "gender": Counter(self.saints[p]["gender"] for p in authors), "topics": Counter(t["state"] for t in rows),
                 "without": [t["id"] for t in rows if t["id"] not in used],
                 "score": {"passed": score.passed, "of": score.of, "approved": sum(r["approved"] for r in score.rows if not r["held_out"]),
@@ -577,6 +591,7 @@ class Model:
                  **{k: f"{k}:{qid}" if f"{k}:{qid}" in self.decisions else None for k in ("feast", "nofeast")}}
         return {**self.saints[sid], "stated": self.stated[sid], "sainthood_note": self.people[sid].get("sainthood_note"),
                 "facts": [self._shown(f) for f in self.facts_of(sid)], "ids": lines,
+                "more_books": sorted((b for b in self.built.works.leads if b["person"] == sid), key=lambda b: b["title"].casefold()),
                 "decided": {k: {"key": key, **self.decisions[key]} for k, key in about.items() if key},
                 "on": max((d.get("on") or "" for k, d in self.decisions.items() if curation.checked_person(k)
                            and saint_ids.final(known, curation.checked_person(k)) == sid), default=""),
@@ -813,7 +828,7 @@ class Site:
             entries, icons, pages, refs, (ties, progress) = m.entries(), m.icon_rows(), m.pages(), m.refs(), m.ties()
             works, rows, (wrote, samples) = m.work_rows(), m.topic_rows(), m.authorships()
             shelf = m.shelf(works)
-            return {"works": works, "topics": rows, "shelf": shelf, "wrote": wrote, "saints": list(m.saints.values()), "entries": entries, "icons": icons, "sources": m.sources(),
+            return {"works": works, "topics": rows, "shelf": shelf, "wrote": wrote, "reads": m.reads(), "saints": list(m.saints.values()), "entries": entries, "icons": icons, "sources": m.sources(),
                     "places": list(m.place.values()), "pages": pages, "refs": refs, "ties": ties,
                     "queues": m.queues(entries, icons, pairs, pages, refs, ties, progress, lambda q: m.book_queues(works, rows, shelf, samples, q)),
                     "overview": {**m.overview(icons, progress), "books": m.book_overview(works, rows, samples)}, "error": self.error}

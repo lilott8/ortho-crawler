@@ -20,7 +20,7 @@ from dataset_build import _entry_id
 from test_dataset_build import example
 from test_people import OW, PIO, person, rec, tie
 from test_topics import topic
-from test_works import holding, page as text_page, work
+from test_works import holding, open_book, page as text_page, reading, work
 
 ICON = {"uri": "http://x/a", "title": "Icon", "description": None, "license": "PD", "attribution": "Museum",
         "crawl_status": "approved", "quarantine_reason": None, "local_path": "/nowhere/ab12.jpg", "source": "met_api"}
@@ -591,6 +591,41 @@ def test_damaged_questions():
         assert s.summary(0)["overview"]["books"]["damaged"] is None
         write_topics(s, [MAN])
         assert "no topic 'Fasting'" in s.summary(0)["overview"]["books"]["damaged"]
+
+
+def test_where_to_read():
+    with tempfile.TemporaryDirectory() as d:
+        at = "https://ccel.org/"
+        rows = [reading("wikidata:Q9", "On <Fasts>", at + "a"), reading("wikidata:Q9", "On Fasting", at + "b"), reading("wikidata:Q7", "Of the Word", at + "c")]
+        s = site(d, records=[work(9, "On Fasting", NICK), work(7, "On the Incarnation", NICK), *rows])
+        fast, man = work_id(s, "On Fasting"), work_id(s, "On the Incarnation")
+        asked = f"edition:{fast}:{at}a"
+        assert queue(s, "read") == [asked, f"edition:{man}:{at}c"]
+        assert s.summary(0)["overview"]["books"]["read"] == 1
+        row = next(x for x in s.summary(0)["reads"] if x["id"] == asked)
+        assert row["title"] == "On <Fasts>" and row["read_at"] == at + "a" and row["rights"] == "public_domain"
+        s.save({f"fact:{asked}": {"status": "rejected", "note": "Checked: another work"}, f"fact:edition:{man}:{at}c": {"status": "accepted", "note": "Checked: the same work"}})
+        assert not queue(s, "read") and s.summary(0)["overview"]["books"]["read"] == 2
+        s.save({f"fact:{asked}": {"undo": True}})
+        assert queue(s, "read") == [asked]
+
+
+def test_books_only_open_library_has():
+    with tempfile.TemporaryDirectory() as d:
+        s = site(d, records=[work(9, "On Fasting", NICK), open_book(3, "The Light of <Day>", NICK), open_book(4, "The Way of Peace", NICK)])
+        nicholas = id_of(s, "Nicholas")
+
+        def more():
+            return [b["title"] for b in s.current().saint(nicholas)["more_books"]]
+        assert more() == ["The Light of <Day>", "The Way of Peace"] and not any(s.current().saint(x)["more_books"] for x in s.current().saints if x != nicholas)
+        ref = s.current().saint(nicholas)["more_books"][0]["ref"]
+        s.save({f"work:{ref}": {"new": True}})
+        assert more() == ["The Way of Peace"] and work_id(s, "The Light of <Day>")
+        s.save({f"work:{ref}": {"undo": True}})
+        s.save({f"work:{ref}": {"nobook": True}})
+        assert more() == ["The Way of Peace"]
+        row = next(x for x in s.summary(0)["shelf"] if x["id"] == ref)
+        assert row["title"] == "The Light of <Day>" and row["url"] == "https://openlibrary.org/works/OL3W", "where to take it back"
 
 
 def test_sample_of_books():

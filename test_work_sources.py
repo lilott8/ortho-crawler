@@ -17,6 +17,7 @@ from config import BOOK_SOURCES, BooksConfig, Corrections, DatabaseConfig, Peopl
 from http_client import HttpError
 from saint_ledger import Claim, SaintLedger
 from storage import create_storage
+from test_open_library import author, book, write
 from test_people_sources import item, year
 
 # As Wikidata had them on 2027-01-01, shortened.
@@ -101,6 +102,15 @@ def test_library():
                      "author": "n50074808", "headings": ["Radio Liberty--Public opinion", "Religion and culture--Russia (Federation)--History"]}),
         ("holding", {"ref": "id.loc.gov:5", "title": "For the life of the world", "by": "wikidata:Q1860711", "author": "n50074808",
                      "headings": ["Sacraments"]})]
+
+
+def test_when_somebody_lived():
+    def at(p, *years, precision=9):
+        return {p: [{"rank": "normal", "mainsnak": {"datavalue": {"value": {"time": f"{y:+05d}-00-00T00:00:00Z", "precision": precision}}}} for y in years]}
+    assert ws.lived({"claims": {**at("P569", 1921), **at("P570", 1983)}}) == [1921, 1983]
+    assert ws.lived({"claims": {**at("P569", 1921)}}) == [1921, None] and ws.lived({}) == [None, None]
+    assert ws.lived({"claims": at("P570", -43)}) == [None, -43]
+    assert ws.lived({"claims": {"P570": [{"rank": "normal", "mainsnak": {"snaktype": "somevalue"}}]}}) == [None, None]
 
 
 def test_what_to_search():
@@ -230,13 +240,41 @@ async def _run():
             assert not await stored("person") and len(await stored("work")) == 9
 
             async def used():
-                return {(r["source"], r["kind"]) for r in await people_sources.records(cfg, db)}
+                return {(r["source"], r["kind"]) for r in await people_sources.records(cfg, db) if r["kind"] != "reading"}
             assert await used() == {("wikidata", "work"), ("orthodoxwiki", "work"), ("loc.gov", "holding")}
             cfg.people.sources, cfg.books.sources = [], ["wikidata", "orthodoxwiki"]
             assert await used() == {("wikidata", "work"), ("orthodoxwiki", "work")}
             cfg.books.sources = []
             assert not await used()
             cfg.books.sources = list(BOOK_SOURCES)
+
+            # Open Library's files: not there, there, one cut off, gone again.
+            cfg.books.openlibrary_folder = files = os.path.join(d, "ol")
+            cfg.books.only = ["openlibrary"]
+            net.items["Q317072"]["claims"]["P648"] = item("x", ("P648", "OL1A"))["claims"]["P648"]
+            before = await stored()
+            await ws.run_books(cfg, db, net, net)
+            assert await stored() == before
+            os.mkdir(files)
+            write(files, "authors", [author("OL1A"), author("OL2A", remote_ids={"wikidata": "Q8018"})])
+            write(files, "works", [book("OL5W", "Ladder", "OL1A", subjects=["Prayer"]), book("OL6W", "Confessions", "OL2A"), book("OL7W", "Else", "OL9A")])
+            await ws.run_books(cfg, db, net, net)
+            after = await stored()
+            assert {r["value"]["ref"] for r in await db.source_records() if r["source"] == "openlibrary.org"} == {"openlibrary.org:OL5W", "openlibrary.org:OL6W"}
+            assert {r["license"] for r in await db.source_records() if r["source"] == "openlibrary.org"} == {"unknown"}
+            await ws.run_books(cfg, db, net, net)
+            assert await stored() == after and ("openlibrary.org", "holding") in await used()
+            for net.fail in ({"Q8018"}, {"Q317072"}):
+                await ws.run_books(cfg, db, net, net)
+                assert await stored() == after, "who wasn't answered for keeps their books"
+            net.fail = set()
+            write(files, "works", [book("OL5W", "Ladder", "OL1A")], "2027-01-31", cut=20)
+            await ws.run_books(cfg, db, net, net)
+            assert await stored() == after, "a file that ends early takes nothing away"
+            write(files, "works", [book("OL77W", "Else", "OL9A")], "2027-02-28")
+            await ws.run_books(cfg, db, net, net)
+            assert await stored() == after, "nor does one with next to nothing in it"
+            cfg.books.only, cfg.books.openlibrary_folder = [], os.path.join(d, "none")
 
             # Stopped halfway, it goes on with who wasn't read yet.
             await db.driver.execute("DELETE FROM source_record WHERE locator LIKE '%/n2'")
