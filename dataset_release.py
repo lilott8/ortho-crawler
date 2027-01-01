@@ -86,10 +86,10 @@ def _public(built: Built) -> List[dict]:
              and not (r["record"] == "commemoration" and r["id"] in gone)
              and not (r["record"] == "icon" and dataset_sources.standing(r, sources[r["source"]]) in ("no", "held"))]
     icons = {r["id"] for r in plain if r["record"] == "icon"}
-    works = _works(built, plain + facts, ids)
+    works = _works(built, plain + facts, ids) | {""}        # most records are about none
     out = [r for r in plain + why + facts if all(r[f] in ids for f in about if f in r)
            and (r["record"] != "depicts" or r["icon"] in icons)
-           and (r["record"] != "work" or (r.get("merged_into") or r["id"]) in works) and r.get("work", "") in {"", *works}]
+           and (r["record"] != "work" or (r.get("merged_into") or r["id"]) in works) and r.get("work", "") in works]
     places = {r["place"] for r in out if r["record"] == "life_event" and r.get("place")}
     cited = {e["source"] for r in out for e in r.get("evidence", ())} | {
         r["source"] for r in out if r["record"] == "icon"} | {

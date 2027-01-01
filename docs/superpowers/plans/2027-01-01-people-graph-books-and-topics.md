@@ -349,6 +349,52 @@ Facts, with their ids:
 - [ ] On a fresh copy, run everything in order. For the pull request: the tables above as they came out, the score, works per author, and what wasn't tested (Postgres).
 - [ ] `git diff --stat origin/main -- decisions.jsonl dataset/saint_ids.jsonl dataset/released.txt` prints nothing, and `dataset/work_ids.jsonl` is still empty: the first release fills it. ALL and REFERENCE, then commit "Document books and topics".
 
+## What came out (2027-01-01, a copy of the real data)
+
+| | Planned | Came out |
+|---|---|---|
+| Wikidata items read | 2,378 | 2,403 of 2,442 |
+| Works among them | 1,237 | 1,253 |
+| Works in the data set | | 1,306 by 227 people |
+| Works a release would have | about 750 from Wikidata | 1,049 by 152 people; 693 by 130 before the library came |
+| Wikidata works the library has too | about 19% | 136 of 897, 15% |
+| Writers with books only from the library | 20 or more | 28 |
+| OrthodoxWiki pages in Texts | 88 | 88: 8 joined to a work, the others wait |
+| Questions answered by imported facts | 12 | 12 |
+| With every right suggestion accepted | 20 | 19; 21 when three waiting pages are let in too |
+| Works with a topic | | 300 from a heading, 202 more only from their title |
+| A save on the site | under 5 s | 5.2 s, of which books are about 1.3 s |
+
+- The library gives at most 250 records for a name, so 12 busy names are incomplete (Aristides of Athens, Augustine, Boethius,
+  C. S. Lewis, Jerome, John Chrysostom and others). That is the likely reason for 15% instead of 19%.
+- Accepting every suggestion, right or wrong, answers only 14: wrong ones push the right books down.
+- Most works: Matta El-Meskeen 98, C. S. Lewis 61, Augustine 53, Solzhenitsyn and Pelikan 44, Ambrose 43. Women among
+  the 227 authors: 2.
+- Questions that fail even with right suggestions: 1, 2, 6, 10, 14, 23. 2 and 23 wait for a decision on a page. In 1, 6 and 10
+  no heading or title says what the expected books are about; 14 asks for "rules" but finds only Monastic life.
+- Not tested: Postgres, and a full second run of the library part.
+
+## Rulings made while building
+
+1. `work` has `merged_into`, like `person`.
+2. An anonymous work known only from a held source isn't released; `_public` decides, as `dataset.check` can't know.
+3. Works the library alone has stay when Wikidata later gets its first work of that writer.
+4. `nobook` wins over a join. An `is` decision ignores what the source says is the same.
+5. A title suggests by a topic's name and title words, never by its wordings. Novels (kind `other`) get no suggestions.
+6. A decision about a topic nobody approved waits, and isn't reported as unused.
+7. Who wrote what is part of a person's sign-off: writers already checked come back once.
+8. The library is also asked about everybody a source calls a writer: 232 people, not 185. Costs 5 minutes a run.
+9. Only pages directly in Texts count; its subcategories are about the Bible and saints.
+10. A work whose author we lack goes to the same list as the Texts pages.
+11. The score ranks the books of the first three topics found together. Held-out questions count apart.
+12. `enrich` ignores pages in Scripture, Gospels, the Testaments and Texts unless they are in a saint category or decided.
+    Without this, crawling Texts gave Jesus and seven books another life. If wrong: a few lives stay as they were.
+13. Wikidata's volumes with no name but the Polish "całość" are no books (15, all Augustine's).
+14. Some title words are there because such a title plausibly suggests the topic (De mysteriis: Eucharist, Baptism;
+    resurrection: Death; rich man: Almsgiving). Some of them help a question. They only suggest, and no wording was changed to pass one.
+15. What a book is about needs a source or a remark only for topics and levels; other facts by hand keep their rule.
+16. "Changed" topics and pairs with one title are found by the program; two works that only sound alike are joined on a book's page.
+
 ## What is left for the owner
 
 Before building: the seven decisions. After Task 5: approve or change the 25 questions, and write the 10 held-out ones.

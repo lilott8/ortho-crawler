@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import gc
 import json
 import logging
 import os
@@ -415,6 +416,7 @@ async def main_dataset_async(args) -> int:
 def main_curate(args) -> int:
     """Not async: the page is served from the main thread once items are read."""
     site = audit.Site(args.curation, args.ids)
+    gc.set_threshold(200_000)           # with this many records, looking for garbage was a fifth of every save
 
     async def load(apply=False, join=(), split=()):
         config = load_config(args.config, dict(args.set))
