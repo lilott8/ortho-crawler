@@ -44,6 +44,10 @@ default identifies this scraper.
 
 ## Architecture
 
+`docs/DESIGN.md` is the one design document, `docs/adr/` has one record per decision. Update the
+first when the design changes; add a record (and mark the old one replaced) when a decision does.
+Plans and specs for work in progress are merged into these and deleted when the work lands.
+
 Flat module layout; the crawl pipeline lives in `scraper.py`.
 
 - `main.py` — CLI + run/loop orchestration; builds the client, limiter, storage.
@@ -100,8 +104,8 @@ Flat module layout; the crawl pipeline lives in `scraper.py`.
   (`Storage.export_*`), into a small SQLite file plus WebP images in `published/icons`.
   Every entry carries a credit. Self-check: `test_curation.py`.
 - `dataset.py` + `dataset_build.py` + `dataset_sources.py` + `dataset_release.py` + `saint_ids.py`: the `dataset`
-  subcommand, a curated data set built from scratch into `build/dataset` (designs:
-  `docs/superpowers/specs/2026-12-30-saint-dataset-design.md`, `2026-12-31-people-graph-design.md`). `dataset/schema.sql` has the
+  subcommand, a curated data set built from scratch into `build/dataset` (design:
+  `docs/DESIGN.md`). `dataset/schema.sql` has the
   tables, `lists.json` the allowed values, `fields.json` a description of every column (a test
   needs it). Ids in `dataset/saint_ids.jsonl` and fact ids (`dataset.fact_key`) are permanent:
   never change how they are made. A saint is `confirmed`, and so released, only when an
@@ -232,7 +236,7 @@ per-field reducer materializes the winners into `saints.*`. Modules:
   `sync_recurring_events`.
 
 **The calendar is a third saint source, and the odd one out** (`orthocal.py` +
-`saint_intake.run_calendar`, `docs/orthocal-calendar-prd.md`). orthocal.info's per-day
+`saint_intake.run_calendar`, `docs/adr/0004-church-calendars.md`). orthocal.info's per-day
 `saints[]` is the fixed Menaion — cyclical, so one **leap** year (Feb 29 has a
 commemoration) is the whole calendar. The greatest saints (Nicholas, George) are only in
 `feasts[]`, mixed with days that move with Pascha: the ones on the same date in the next

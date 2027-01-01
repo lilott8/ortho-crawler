@@ -428,7 +428,7 @@ Saints are built by merging signals from several sources into one record, keyed
 by **Wikidata QID** where there is one (so "St. John Chrysostom" and "John
 Chrysostom" are the same saint). Each source contributes *claims* to a
 `saint_claims` ledger; a per-field reducer folds them into the servable
-`saints.*` columns. See [`docs/saints-redesign.md`](docs/saints-redesign.md) for
+`saints.*` columns. [`docs/DESIGN.md`](docs/DESIGN.md) has
 the full design.
 
 Two of the three sources — Wikipedia and OrthodoxWiki — are article-shaped and
@@ -515,7 +515,7 @@ Two design points worth knowing, because they're unusual for this codebase:
   saints are stored under their exact string with `qid` left NULL, and
   [`dedupe`](#one-entry-per-saint-dedupe) then joins those that name a saint you
   already have. Details and the full measurements:
-  [`docs/orthocal-calendar-prd.md`](docs/orthocal-calendar-prd.md).
+  [`docs/adr/0004-church-calendars.md`](docs/adr/0004-church-calendars.md).
 - **Facts only, never prose.** It writes exactly two claims — `feast_day` and a
   cleaned-up `alt_names` — both of which are `FACT_FIELDS`, servable with no
   license. The API's `stories` field (HTML lives of saints, unclear provenance)
@@ -795,6 +795,8 @@ and how many of the questions the books answer —
 the quick answer to "what do we actually have, and where are the gaps."
 
 ## Files
+
+The design is in [`docs/DESIGN.md`](docs/DESIGN.md), the reasons for it in [`docs/adr/`](docs/adr).
 
 | File | Purpose |
 | --- | --- |

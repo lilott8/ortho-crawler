@@ -2,7 +2,7 @@
 same feast day, never joins two people. A person decides.
 
 Measured against Wikidata's own links to OrthodoxWiki pages, the likely leads were right 121
-times of 123 (docs/superpowers/plans/2027-01-01-people-graph-people-and-links.md).
+times of 123 (docs/adr/0013-one-table-for-new-crawlers.md).
 """
 
 from __future__ import annotations

@@ -399,7 +399,7 @@ class OrthocalConfig:
 
     Supplies Orthodox feast dates (and, for most commemorations, the saint rows
     themselves) independently of the Wikipedia spine. See
-    ``docs/orthocal-calendar-prd.md``.
+    ``docs/adr/0004-church-calendars.md``.
     """
     enabled: bool = False
     # Must be a leap year: Feb 29 carries a real commemoration (Ven. John

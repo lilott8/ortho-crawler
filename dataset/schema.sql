@@ -1,6 +1,6 @@
 -- The published data set: a file built from scratch by the `dataset` command, never the
 -- crawl database, so there are no migrations and no Postgres version.
--- Design: docs/superpowers/specs/2026-12-30-saint-dataset-design.md
+-- Design: docs/DESIGN.md
 PRAGMA foreign_keys = ON;
 
 CREATE TABLE list (           -- every fixed list, as data

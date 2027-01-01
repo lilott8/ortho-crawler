@@ -96,13 +96,13 @@ class IconStoreResult:
     newly_approved: bool             # became servable; a mere re-check doesn't count
 
 
-# Android export thresholds (docs/cli-export-prd.md).
+# Android export thresholds (docs/adr/0018-app-catalog-is-a-separate-export.md).
 # Table-qualified: the m2m export queries join saints against icons, which also
 # has a `description` column, so a bare column name would be ambiguous there.
 # The identity clause is `qid OR feast_day`, not `qid` alone: we ship a saint if
 # we know *who* they are or *when* they are commemorated. Orthocal supplies ~1600
 # commemorations that Wikidata has no item for (automated QID resolution was
-# measured and rejected — docs/orthocal-calendar-prd.md); gating on `qid` alone
+# measured and rejected — docs/adr/0004-church-calendars.md); gating on `qid` alone
 # would leave them complete server-side and missing on-device, which is the wrong
 # half to be complete. The bare-name guard survives: no identity *and* no date
 # still means no export.
