@@ -10,6 +10,7 @@ import os
 import tempfile
 
 import dataset
+import dataset_sources
 import saint_ids
 from config import DatabaseConfig
 from dataset_build import build, names_one_person, occasion_of
@@ -366,6 +367,46 @@ def test_name_and_place():
     doc = dataset.flat(load(b.records), pionius)
     assert doc["name"] == "Pionius of Smyrna" and doc["life"][0]["place"] == "Smyrna"
     assert not b.report["unused"]
+
+
+def test_every_source_is_judged():
+    def built(**decisions):
+        saints, claims, bios, given = example()
+        return build(saints, claims, bios, {**given, **decisions}, [])
+    records = built().records
+    sources = {r["id"]: r for r in records if r["record"] == "source"}
+    cited = [(e, sources[e["source"]]) for r in records for e in r.get("evidence", ())]
+    assert cited and all(e["license"] and e["attribution"] for e, _ in cited)
+    for e, s in cited:
+        want = "undecided" if s["id"] == "orthocal.info" else "yes"
+        assert dataset_sources.standing(e, s) == want, e
+    text = next(r for r in records if r["record"] == "text")
+    assert (text["evidence"][0]["license"], text["evidence"][0]["attribution"]) == ("CC-BY-SA-4.0", WIKI)
+
+    # A book nobody registered is taken in and flagged; what was decided isn't written to.
+    mine = {"record": "name", "saint": "s000001", "text": "Nicolas", "kind": "variant",
+            "evidence": [{"source": "Some Book", "locator": "p. 3", "retrieved": "2026-12-31"}]}
+    b = built(**{"fact:name:s000001:Nicolas": {"record": mine}})
+    book = next(r for r in b.records if r["record"] == "source" and r["id"] == "Some Book")
+    assert (book["license"], book["may_release"]) == ("unknown", "unknown")
+    assert "license" not in mine["evidence"][0], "the decision itself stays as written"
+
+    yes = {"may_release": "yes", "license": "CC-BY-4.0", "terms": "By mail.", "by": "The author", "on": "2027-01-05"}
+    b = built(**{"source:orthocal.info": yes, "source:patristic.io": {"may_release": "no", "terms": "x", "on": "2027-01-05"},
+                 "source:typo": yes})
+    s = next(r for r in b.records if r["record"] == "source" and r["id"] == "orthocal.info")
+    assert (s["may_release"], s["license"], s["checked"]) == ("yes", "CC-BY-4.0", "2027-01-05") and "by" not in s
+    assert b.report["unused"] == ["source:typo"], "an answer may come before the crawler"
+
+
+def test_standing():
+    def of(license="X", **source):
+        return dataset_sources.standing({"license": license}, source)
+    assert of(may_release="yes") == "yes" and of(may_release="no", show=True) == "no"
+    assert of(may_release="unknown") == "undecided"
+    assert (of(may_release="unknown", show=True), of(may_release="unknown", show=False)) == ("shown", "held")
+    assert of("unknown", may_release="yes") == "undecided", "this page says nothing, whatever the site says"
+    assert dataset_sources.standing({}, {"may_release": "yes"}) == "undecided"
 
 
 def test_claims_query():

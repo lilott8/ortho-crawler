@@ -72,6 +72,7 @@ def test_file_without_final_newline():
         assert set(curation.load(path)) == {"feast:Q1", "feast:Q2"}, "comments decide nothing"
 
 
+YES = {"license": "CC0", "terms": "By mail.", "by": "Author", "on": "2027-01-05"}
 NAME = ('{"record": "name", "saint": "s000001", "text": "Amos", "kind": "baptismal", "evidence": '
         '[{"source": "oca.org", "locator": "https://x", "retrieved": "2026-12-30"}]}')
 
@@ -103,6 +104,14 @@ def test_damaged_line_is_named():
                     '{"key": "fact:saint:s000001", "record": {"record": "saint", "id": "s000001"}}',
                     '{"key": "name:Q1", "name": "x"}', '{"key": "name:s000001", "name": " "}',
                     '{"key": "place:Myra", "name": "Myra"}', '{"key": "nonsense:x", "undo": true}',
+                    '{"key": "source:x", "may_release": "maybe", "on": "2027-01-05"}',
+                    *('{"key": "source:x", "may_release": "yes", ' + ", ".join(
+                        f'"{k}": "{v}"' for k, v in YES.items() if k != left_out) + "}" for left_out in YES),
+                    '{"key": "source:x", "may_release": "yes", "license": "unknown", "terms": "t", "by": "b", "on": "2027-01-05"}',
+                    '{"key": "source:x", "may_release": "no", "on": "2027-01-05"}',
+                    '{"key": "source:x", "may_release": "unknown", "on": "2027-01-05"}',
+                    '{"key": "source:x", "may_release": "unknown", "show": "yes", "on": "2027-01-05"}',
+                    '{"key": "source:x", "may_release": "unknown", "show": true, "on": "January"}',
                     '{"key": "checked:s000001", "facts": {}}', '{"key": "checked:icon:x", "facts": {"title": "0123456789ab"}}',
                     '{"key": "checked:s000001", "facts": {"saint:s000001": "yes"}}'):
             with open(path, "w", encoding="utf-8") as fh:
@@ -128,10 +137,13 @@ def test_damaged_line_is_named():
         good_ones = ('{"key": "fact:name:s000001:Amos", "record": ' + NAME + "}",
                      '{"key": "fact:name:s000001:Amos", "status": "rejected", "note": "x"}',
                      '{"key": "scope:s000001", "scope": "out_of_scope", "note": "x"}',
-                     '{"key": "entry:Repose of St X", "saints": ["s000001"], "occasion": "repose"}')
+                     '{"key": "entry:Repose of St X", "saints": ["s000001"], "occasion": "repose"}',
+                     json.dumps({"key": "source:orthocal.info", "may_release": "yes", **YES}),
+                     '{"key": "source:oca.org", "may_release": "no", "terms": "Refused.", "on": "2027-01-05"}',
+                     '{"key": "source:Some Book", "may_release": "unknown", "show": false, "on": "2027-01-05"}')
         with open(path, "w", encoding="utf-8") as fh:
             fh.write("\n".join(good_ones))
-        assert len(curation.load(path)) == 3
+        assert len(curation.load(path)) == 6
         # A bad new decision must not reach the file either.
         os.remove(path)
         try:

@@ -97,6 +97,21 @@ def test_mistakes_are_refused():
     assert "Dioscorus" in refuse(lambda: dataset.check(load(wrong)), "kept by no Orthodox church")
 
 
+def test_evidence_has_terms():
+    records = saints()
+    who = id_of(records, "Alexander of Svir")
+
+    def name(**evidence):
+        return {"record": "name", "saint": who, "text": "Sasha", "kind": "variant", "status": "suggested",
+                "evidence": [{**SEEN[0], **evidence}]}
+    conn = load(records + [name(grade="tradition", voice="author")])
+    assert conn.execute("SELECT license, attribution, grade, voice FROM evidence WHERE fact = ?",
+                        (f"name:{who}:Sasha",)).fetchall() == [("unknown", "oca.org", "tradition", "author")]
+    refuse(lambda: load(records + [name(voice="nobody")]), "an unknown voice")
+    refuse(lambda: load(records + [name(grade="sure")]), "an unknown grade")
+    refuse(lambda: load(records + [name(source="nowhere.org")]), "a source nobody described")
+
+
 def test_merged_saint_points_on():
     records = saints()
     old = {"record": "saint", "id": "s9999", "kind": "person", "name": "Alexander Svirsky",

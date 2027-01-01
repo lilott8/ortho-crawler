@@ -15,6 +15,7 @@ from datetime import date
 from typing import Dict, Iterable, List, NamedTuple, Optional, Set, Tuple
 
 import curation
+import dataset_sources
 import oca
 import saint_ids
 from dataset import LISTS, combinable, contains, digest, fact_key, moved
@@ -437,5 +438,12 @@ def build(saints: List[dict], claims: List[dict], bios: List[dict],
     report["unused"] = [k for k in decisions
                         if k.partition(":")[0] in ("entry", "scope", "fact", "name", "checked")
                         and not k.startswith("checked:icon:") and k not in used]
-    return Built(people + plain + [facts[k] for k in sorted(facts)], new_ids,
+
+    # On what terms each piece of evidence was had. Copies: some of it is a decision's own.
+    sources = {s["id"]: s for s in dataset_sources.records(
+        decisions, {e["source"] for f in facts.values() for e in f["evidence"]})}
+    for f in facts.values():
+        f["evidence"] = [dataset_sources.filled(e, sources[e["source"]], f) for e in f["evidence"]]
+    report["unused"] += [k for k in decisions if k.startswith("source:") and k[len("source:"):] not in sources]
+    return Built([*sources.values()] + people + plain + [facts[k] for k in sorted(facts)], new_ids,
                  {k: sorted(set(v)) for k, v in report.items()})

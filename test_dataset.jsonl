@@ -1,3 +1,12 @@
+{"record": "source", "id": "greekreporter.com", "name": "greekreporter.com", "url": null, "license": "unknown", "credit": "greekreporter.com", "may_release": "unknown"}
+{"record": "source", "id": "oca.org", "name": "Orthodox Church in America", "url": "https://www.oca.org", "license": "unknown", "credit": "oca.org", "terms": "Its texts are all rights reserved; we take names and dates.", "checked": "2026-12-31", "may_release": "unknown"}
+{"record": "source", "id": "orthocal_greek", "name": "orthocal_greek", "url": null, "license": "unknown", "credit": "orthocal_greek", "may_release": "unknown"}
+{"record": "source", "id": "orthocal_slavic", "name": "orthocal_slavic", "url": null, "license": "unknown", "credit": "orthocal_slavic", "may_release": "unknown"}
+{"record": "source", "id": "orthodoxwiki", "name": "OrthodoxWiki", "url": "https://orthodoxwiki.org", "license": "CC-BY-SA-2.5 and GFDL", "credit": "OrthodoxWiki contributors", "terms": "Texts under both licenses, with credit to the page's authors.", "checked": "2026-12-31", "may_release": "yes"}
+{"record": "source", "id": "st-takla.org", "name": "st-takla.org", "url": null, "license": "unknown", "credit": "st-takla.org", "may_release": "unknown"}
+{"record": "source", "id": "wikidata", "name": "Wikidata", "url": "https://www.wikidata.org", "license": "CC0-1.0", "credit": "Wikidata", "terms": "Everything in it is CC0.", "checked": "2026-12-31", "may_release": "yes"}
+{"record": "source", "id": "wikipedia_en", "name": "Wikipedia (English)", "url": "https://en.wikipedia.org", "license": "CC-BY-SA-4.0", "credit": "Wikipedia contributors", "terms": "Texts under this license, with credit per article.", "checked": "2026-12-31", "may_release": "yes"}
+{"record": "source", "id": "www.newadvent.org", "name": "www.newadvent.org", "url": null, "license": "unknown", "credit": "www.newadvent.org", "may_release": "unknown"}
 {"record": "place", "id": "p1", "name": "Myra", "modern_country": "Turkey"}
 {"record": "place", "id": "p2", "name": "Patara", "modern_country": "Turkey"}
 {"record": "place", "id": "p3", "name": "Hippo Regius", "modern_country": "Algeria"}

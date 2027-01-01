@@ -1,0 +1,12 @@
+{
+ "decisions": {"name": "This project's own decisions", "url": null, "license": "CC-BY-4.0", "credit": "Orthodox saints data set", "terms": "Our own work.", "checked": "2026-12-31", "may_release": "yes"},
+ "wikidata": {"name": "Wikidata", "url": "https://www.wikidata.org", "license": "CC0-1.0", "credit": "Wikidata", "terms": "Everything in it is CC0.", "checked": "2026-12-31", "may_release": "yes"},
+ "orthodoxwiki": {"name": "OrthodoxWiki", "url": "https://orthodoxwiki.org", "license": "CC-BY-SA-2.5 and GFDL", "credit": "OrthodoxWiki contributors", "terms": "Texts under both licenses, with credit to the page's authors.", "checked": "2026-12-31", "may_release": "yes"},
+ "wikipedia_en": {"name": "Wikipedia (English)", "url": "https://en.wikipedia.org", "license": "CC-BY-SA-4.0", "credit": "Wikipedia contributors", "terms": "Texts under this license, with credit per article.", "checked": "2026-12-31", "may_release": "yes"},
+ "orthocal.info": {"name": "orthocal.info", "url": "https://orthocal.info", "license": "unknown", "credit": "orthocal.info", "terms": "Its code is MIT; its author hasn't answered about the data.", "checked": "2026-12-31", "may_release": "unknown"},
+ "oca.org": {"name": "Orthodox Church in America", "url": "https://www.oca.org", "license": "unknown", "credit": "oca.org", "terms": "Its texts are all rights reserved; we take names and dates.", "checked": "2026-12-31", "may_release": "unknown"},
+ "patristic.io": {"name": "patristic.io", "url": "https://patristic.io", "license": "unknown", "credit": "patristic.io", "terms": "No terms found.", "checked": "2026-12-31", "may_release": "unknown"},
+ "loc.gov": {"name": "Library of Congress", "url": "https://www.loc.gov", "license": "unknown", "credit": "loc.gov", "terms": "Not settled.", "checked": null, "may_release": "unknown"},
+ "openlibrary.org": {"name": "Open Library", "url": "https://openlibrary.org", "license": "unknown", "credit": "openlibrary.org", "terms": "Not settled.", "checked": null, "may_release": "unknown"},
+ "ccel.org": {"name": "Christian Classics Ethereal Library", "url": "https://www.ccel.org", "license": "unknown", "credit": "ccel.org", "terms": "Not settled.", "checked": null, "may_release": "unknown"}
+}

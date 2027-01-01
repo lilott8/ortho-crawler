@@ -25,7 +25,7 @@ FACTS = {"name": ("saint", "text"), "life_event": ("saint", "kind", "date"),
              "veneration": ("saint", "church"), "commemoration_saint": ("commemoration", "saint"),
              "observance": ("commemoration", "church", "day"), "classification": ("saint", "type"),
              "relationship": ("saint", "kind", "other_saint"), "text": ("saint", "kind", "language")}
-_PLAIN = ("place", "saint", "group_member", "external_id", "commemoration")
+_PLAIN = ("source", "place", "saint", "group_member", "external_id", "commemoration")
 
 # The parts of EDTF used here: year, year-month, day, 03XX, 0304~, [..0787], [0283,0284], [0330..0333].
 YEAR = r"-?\d{4}(-\d\d(-\d\d)?)?"
@@ -129,8 +129,10 @@ def add(conn: sqlite3.Connection, record: dict) -> None:
             r["fact"] = fact_key(record)
             conn.execute("INSERT INTO fact VALUES (?,?,?)", (r["fact"], status, note))
             for e in evidence:
-                conn.execute("INSERT INTO evidence VALUES (?,?,?,?,?)", (
-                    r["fact"], e["source"], e["locator"], e["retrieved"], e.get("supports", True)))
+                conn.execute("INSERT INTO evidence VALUES (?,?,?,?,?,?,?,?,?)", (
+                    r["fact"], e["source"], e["locator"], e["retrieved"], e.get("supports", True),
+                    e.get("license") or "unknown", e.get("attribution") or e["source"],
+                    e.get("grade"), e.get("voice")))
         if table == "veneration":
             r["status"] = r.pop("veneration")       # "status" is the fact's
         if table == "group_member":

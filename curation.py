@@ -158,6 +158,23 @@ def _check_place(ident: str, d: dict) -> None:
         raise ValueError(f"not a Wikidata id: {d['wikidata']!r}")
 
 
+def _check_source(ident: str, d: dict) -> None:
+    """What we may do with a source's facts, and who said so."""
+    may = d.get("may_release")
+    needed = {"yes": ("license", "terms", "by"), "no": ("terms",), "unknown": ()}.get(may)
+    if needed is None:
+        raise ValueError("may_release must be yes, no or unknown")
+    if not all(isinstance(d.get(f), str) and d[f].strip() for f in needed) or (
+            may == "yes" and d["license"] == "unknown"):
+        raise ValueError(f"may_release {may} needs {', '.join(needed)}")
+    if may == "unknown" and not isinstance(d.get("show"), bool):
+        raise ValueError("while the license is unknown, show must be true or false")
+    try:
+        date.fromisoformat(d.get("on"))
+    except (TypeError, ValueError):
+        raise ValueError("on must be the day this was settled, like 2027-01-05") from None
+
+
 def _check_checked(ident: str, d: dict) -> None:
     if not (_is_saint_id(ident) or re.fullmatch(r"icon:[0-9a-f]{12}", ident)):
         raise ValueError("checked needs a saint id or an icon")
@@ -176,7 +193,7 @@ _QID = re.compile(r"Q[1-9]\d*")
 _KINDS = {"saint": _check_item, "icon": _check_icon, "pair": _check_pair, "feast": _check_feast,
           "qid": _check_qid(), "owiki": _check_qid("none"), "orthocal": _check_qid(),
           "entry": _check_entry, "scope": _check_scope, "fact": _check_fact,
-          "name": _check_name, "place": _check_place, "checked": _check_checked}
+          "name": _check_name, "place": _check_place, "source": _check_source, "checked": _check_checked}
 
 
 def check(key, decision) -> None:

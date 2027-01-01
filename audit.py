@@ -24,6 +24,7 @@ from dataset_build import Built, _follow_merges, build, passed
 log = logging.getLogger("ortho_scraper.audit")
 
 LIVE = ("imported", "accepted")
+SAID = (*LIVE, "disputed")              # what a release would say; not what is only suggested
 # Where a calendar is only known as a tradition, no church is named.
 _NO_CHURCH = {"eastern_orthodox", "slavic_tradition", "greek_tradition"}
 # What this page may write. App approvals and pairs go through the approval page.
@@ -122,12 +123,12 @@ class Model:
     def check_of(self, sid: str) -> Dict[str, str]:
         """What signing this saint off says was seen: {fact id: digest}."""
         return {f"saint:{sid}": digest(self.people[sid]),
-                **{fact_key(f): digest(f) for f in self.facts_of(sid) if f["status"] != "rejected"}}
+                **{fact_key(f): digest(f) for f in self.facts_of(sid) if f["status"] in SAID}}
 
     def _row(self, p: dict) -> dict:
         sid, facts = p["id"], self.facts_of(p["id"])
         live = [f for f in facts if f["status"] in LIVE]
-        said = [f for f in facts if f["status"] != "rejected"]      # disputed ones are released too
+        said = [f for f in facts if f["status"] in SAID]
         kinds = {(f["record"], f.get("kind")) for f in said}
         feasts = [f for f in live if f["record"] == "observance"]
         churches = {f["church"] for f in feasts} | {

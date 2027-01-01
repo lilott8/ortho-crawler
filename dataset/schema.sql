@@ -10,6 +10,17 @@ CREATE TABLE list (           -- every fixed list, as data
     PRIMARY KEY (list, id),
     FOREIGN KEY (list, parent) REFERENCES list(list, id)
 );
+CREATE TABLE source (
+    id          TEXT PRIMARY KEY,
+    name        TEXT NOT NULL,
+    url         TEXT,
+    license     TEXT NOT NULL CHECK (license != ''),     -- 'unknown' is an answer
+    credit      TEXT NOT NULL CHECK (credit != ''),
+    terms       TEXT,
+    checked     TEXT,
+    may_release TEXT NOT NULL CHECK (may_release IN ('yes', 'no', 'unknown')),
+    show        INTEGER       -- 1: released although its license is unknown
+);
 CREATE TABLE saint (
     id         TEXT PRIMARY KEY,
     kind       TEXT NOT NULL CHECK (kind IN ('person', 'group', 'angel')),
@@ -36,16 +47,20 @@ CREATE TABLE commemoration (
 
 CREATE TABLE fact (
     id     TEXT PRIMARY KEY,         -- says what it is about: 'name:s000001:Amos'
-    status TEXT NOT NULL CHECK (status IN ('imported', 'accepted', 'disputed', 'rejected')),
+    status TEXT NOT NULL CHECK (status IN ('suggested', 'imported', 'accepted', 'disputed', 'rejected')),
     note   TEXT,
     CHECK (status != 'rejected' OR note IS NOT NULL)
 );
 CREATE TABLE evidence (
     fact      TEXT NOT NULL REFERENCES fact(id),
-    source    TEXT NOT NULL,
+    source    TEXT NOT NULL REFERENCES source(id),
     locator   TEXT NOT NULL,
     retrieved TEXT NOT NULL,
     supports  INTEGER NOT NULL DEFAULT 1,
+    license     TEXT NOT NULL CHECK (license != ''),      -- 'unknown' is an answer
+    attribution TEXT NOT NULL CHECK (attribution != ''),
+    grade     TEXT CHECK (grade IN ('documented', 'tradition', 'disputed')),
+    voice     TEXT CHECK (voice IN ('source', 'author', 'editor')),
     PRIMARY KEY (fact, locator)
 );
 
