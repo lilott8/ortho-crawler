@@ -78,6 +78,7 @@ _FIELDS = {
         Field("scraper.rate_limit.requests_per_second", *_SPEED)],
     "saints": [
         Field("saints.wikipedia_articles", "Wikipedia lists to read", "list", 1),
+        Field("saints.extra_articles", "Articles about saints no list names", "list", 0),
         Field("saints.max_records", "At most this many saints", "int", 1, 100000),
         Field("saints.rate_limit.requests_per_second", *_SPEED)],
     "enrich": [Field("saints.rate_limit.requests_per_second", *_SPEED)],

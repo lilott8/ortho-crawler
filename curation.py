@@ -67,6 +67,16 @@ def _check_icon(ident: str, d: dict) -> None:
     _check_item(ident, d)
     if d["status"] == APPROVED and not isinstance(d.get("saints"), list):
         raise ValueError("an approved icon needs its list of saints")
+    feasts = d.get("feasts", [])
+    if not (isinstance(feasts, list) and all(re.fullmatch(r"c-[0-9a-f]{12}", str(f)) for f in feasts)):
+        raise ValueError("feasts must be ids of calendar entries, like c-0123456789ab")
+    if d.get("nobody", True) is not True or "nobody" in d and (feasts or d.get("saints")):
+        raise ValueError("nobody is true, and then there are no saints and no feasts")
+
+
+def has_page(icon: dict) -> bool:
+    """Openverse icons carry their source page where a description would be."""
+    return (icon["description"] or "").startswith(("http://", "https://"))
 
 
 def _check_pair(ident: str, d: dict) -> None:
@@ -133,13 +143,24 @@ def _check_fact(ident: str, d: dict) -> None:
             raise ValueError("same_as needs the id of another fact of the same kind")
     if "record" in d:
         r = d["record"]
-        if not (isinstance(r, dict) and r.get("record") in FACTS and r.get("evidence")):
+        if not (isinstance(r, dict) and r.get("record") in FACTS and r["record"] != "depicts" and r.get("evidence")):
             raise ValueError("a new fact needs its kind of record and its evidence")
         if fact_key(r) != ident:
             raise ValueError(f"the key of this fact is fact:{fact_key(r)}")
     elif ("status" in d or not {"same_as", "moved_to"} & d.keys()) and (
             d.get("status") not in ("accepted", "disputed", "rejected") or not d.get("note")):
         raise ValueError("status must be accepted, disputed or rejected, with a note")
+
+
+# Why an approved saint has no feast day, when that's how it is.
+NO_FEAST = ("movable", "group", "no_day_known")
+
+
+def _check_nofeast(ident: str, d: dict) -> None:
+    if not _QID.fullmatch(ident):
+        raise ValueError("nofeast needs the saint's Wikidata id")
+    if d.get("reason") not in NO_FEAST:
+        raise ValueError(f"reason must be one of: {', '.join(NO_FEAST)}")
 
 
 def _check_name(ident: str, d: dict) -> None:
@@ -196,7 +217,7 @@ def _is_saint_id(value) -> bool:
 
 _QID = re.compile(r"Q[1-9]\d*")
 # What each kind of decision must say. The key is "<kind>:<what it is about>".
-_KINDS = {"saint": _check_item, "icon": _check_icon, "pair": _check_pair, "feast": _check_feast,
+_KINDS = {"saint": _check_item, "icon": _check_icon, "pair": _check_pair, "feast": _check_feast, "nofeast": _check_nofeast,
           "qid": _check_qid(), "owiki": _check_qid("none"), "orthocal": _check_qid(),
           "entry": _check_entry, "sainthood": _check_sainthood, "fact": _check_fact,
           "name": _check_name, "place": _check_place, "source": _check_source, "checked": _check_checked}

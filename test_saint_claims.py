@@ -20,7 +20,7 @@ import saint_intake
 from http_client import HttpError
 from icon_pipeline import IconPipeline, IconRunStats
 from icon_sources import RawRecord
-from saint_sources import (_parse_month_day, build_name_index,
+from saint_sources import (_parse_month_day, build_name_index, fetch_saint_names,
                            match_biblical_title, normalize_name)
 from saint_ledger import (Claim, SaintLedger, materialized_saint_columns,
                           reduce_claims)
@@ -597,6 +597,7 @@ class FakeWiki:
     def __init__(self, qids=None):
         self.qids, self.failure, self.broken = qids or {}, None, None
         self.days = {"Q10": "28 April", "Q11": "12 July"}
+        self.article = "Jason was a bishop."
 
     async def get_json(self, url, params=None, **_):
         what = params.get("ids") or params["action"]
@@ -609,7 +610,7 @@ class FakeWiki:
         if what == "parse":
             return {"parse": {"wikitext": "* [[Jason]]"}}
         if what == "query":
-            return {"query": {"pages": [{"title": "Jason", "extract": "Jason was a bishop.",
+            return {"query": {"pages": [{"title": "Jason", "extract": self.article,
                                          "pageprops": {"wikibase_item": "Q1"}}]}}
         if what in self.days:
             return {"entities": {what: {"labels": {"en": {"value": self.days[what]}}}}}
@@ -638,6 +639,20 @@ async def test_failed_lookups_take_nothing_away():
             for http.failure in (HttpError("down", status=503), {"error": {"code": "readonly"}}):
                 for http.broken in ({"Q11"}, {"Q10", "Q11"}, {"Q1"}, {"query"}, {"parse"}):
                     assert await run() == whole, (http.failure, http.broken)
+            # A feast day the article states is kept for a person to look at, and never served.
+            async def stated():
+                return [json.loads(c["value"]) for c in await db.dataset_claims() if c["field"] == "stated_feast"]
+            assert await stated() == []
+            http.failure, http.article = None, "Jason was a bishop. His feast day is May 5."
+            assert await run() == whole
+            said = [{"day": "05-05", "page": "https://en.wikipedia.org/wiki/Jason", "says": "His feast day is May 5."}]
+            assert await stated() == said
+            http.failure, http.broken = HttpError("down", status=503), {"query"}
+            assert await run() == whole and await stated() == said, "a failed request takes nothing away"
+            http.failure, http.article = None, ""
+            assert await run() == whole and await stated() == said, "nor does an empty answer"
+            http.failure, http.article = None, "Jason was a bishop."
+            assert await run() == whole and await stated() == [], "the article no longer says so"
             # A feast item that was deleted is no outage, so what else is gone does go.
             http.days["Q12"], http.broken = "", {"Q12"}
             http.failure = {"error": {"code": "no-such-entity"}}
@@ -645,6 +660,17 @@ async def test_failed_lookups_take_nothing_away():
             assert await run() == (["04-28"], ["Iason"])
         finally:
             await db.close()
+
+
+async def test_extra_articles():
+    """Saints no list names are read by title, first, so the cap can't leave them out."""
+    async def names(**kw):
+        cfg = SaintsConfig(enabled=True, wikipedia_articles=["List"], **kw)
+        return [n async for n, _ in fetch_saint_names(cfg, FakeWiki())]
+    assert await names() == ["Jason"]
+    assert await names(extra_articles=["Nectarios of Aegina", "Jason", "Nectarios of Aegina"]) == [
+        "Nectarios of Aegina", "Jason"]
+    assert await names(extra_articles=["Nectarios of Aegina"], max_records=1) == ["Nectarios of Aegina"]
 
 
 async def _saint(db, sid):
@@ -662,6 +688,7 @@ if __name__ == "__main__":
     asyncio.run(test_calendar_feasts())
     asyncio.run(test_failed_month_keeps_its_days())
     asyncio.run(test_failed_lookups_take_nothing_away())
+    asyncio.run(test_extra_articles())
     asyncio.run(test_storage())
     asyncio.run(test_coverage())
     asyncio.run(test_multi_valued_storage())

@@ -26,8 +26,9 @@ UNDIRECTED = ("met", "companion", "spouse", "sibling")
 FACTS = {"name": ("person", "text"), "life_event": ("person", "kind", "date"),
              "veneration": ("person", "church"), "commemoration_saint": ("commemoration", "person"),
              "observance": ("commemoration", "church", "day"), "classification": ("person", "type"),
-             "link": ("person", "kind", "other_person"), "text": ("person", "kind", "language")}
-_PLAIN = ("source", "place", "person", "included_for", "group_member", "external_id", "commemoration")
+             "link": ("person", "kind", "other_person"), "text": ("person", "kind", "language"),
+             "depicts": ("icon", "person", "commemoration")}
+_PLAIN = ("source", "place", "person", "included_for", "group_member", "external_id", "commemoration", "icon")
 
 # The parts of EDTF used here: year, year-month, day, 03XX, 0304~, [..0787], [0283,0284], [0330..0333].
 YEAR = r"-?\d{4}(-\d\d(-\d\d)?)?"
@@ -72,6 +73,8 @@ def fact_key(record: dict) -> str:
         parts[-1] = record.get("place") or record.get("as_written") or "unknown"
     if kind == "text":
         parts.append(record["evidence"][0]["source"])
+    if kind == "depicts":
+        parts = [p for p in parts if p]             # a person or a feast
     return ":".join([kind, *map(str, parts)])
 
 

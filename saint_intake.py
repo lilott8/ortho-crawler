@@ -25,7 +25,7 @@ from saint_ledger import Claim, SaintLedger
 from saint_rule import classify
 from saint_sources import (ORTHODOXWIKI_LICENSE, WIKIPEDIA_LICENSE, build_name_index,
                            fetch_saint_records, match_biblical_title, normalize_name,
-                           resolve_qid)
+                           resolve_qid, stated_feasts)
 from saint_story import is_story, plain_article, tell
 
 log = logging.getLogger("ortho_scraper.saint_intake")
@@ -117,6 +117,7 @@ async def run_saints(config, db, http: Http) -> None:
                         verdicts[key] = {"status": verdict, "name": rec.display_name}
                     else:
                         unclear.add(key)
+            claims["stated_feast"] = Claim(rec.stated_feasts, complete=bool(rec.intro or rec.bio_text))
             if rec.facts:
                 # Skipped when the lookup failed, so an outage can't erase facts.
                 # Replace this source's sets (empty list clears stale values).
@@ -235,7 +236,8 @@ async def _enrich_from_orthodoxwiki(config, db, http: Http, stats=None) -> None:
     counts = dict.fromkeys(_MATCHES, 0)
     matched = stories = 0
     for saint_id, (rank, p) in best.items():
-        text = tell(plain_article(p["content"]))
+        article = plain_article(p["content"])
+        text = tell(article)
         if not text:
             continue
         # A real story outranks Wikipedia; a stub only fills a gap.
@@ -246,7 +248,9 @@ async def _enrich_from_orthodoxwiki(config, db, http: Http, stats=None) -> None:
             weight = min(weight, sc.wikipedia_weight - 1)
         attribution = p.get("attribution") or f"OrthodoxWiki, {ORTHODOXWIKI_LICENSE}"
         await ledger.contribute(saint_id, owiki.source_id, weight,
-                                bio=Claim([text], ORTHODOXWIKI_LICENSE, attribution))
+                                bio=Claim([text], ORTHODOXWIKI_LICENSE, attribution),
+                                stated_feast=Claim(stated_feasts(
+                                    article, "https://orthodoxwiki.org/" + p["title"].replace(" ", "_"))))
         matched += 1
         counts[_MATCHES[rank]] += 1
         log.debug("[owiki] %r -> saint %d (%s)", p["title"], saint_id, _MATCHES[rank])
@@ -255,7 +259,7 @@ async def _enrich_from_orthodoxwiki(config, db, http: Http, stats=None) -> None:
     if pages and not lookup_failed:
         for saint_id in await db.saints_with_claim("bio", owiki.source_id):
             if saint_id not in best:
-                await ledger.contribute(saint_id, owiki.source_id, 0, bio=Claim([]))
+                await ledger.contribute(saint_id, owiki.source_id, 0, bio=Claim([]), stated_feast=Claim([]))
     if stats is not None:
         stats.owiki_bio = matched
     log.info("[saints] OrthodoxWiki: %d matched (%s) of %d; %d tell a full story.", matched,

@@ -108,6 +108,8 @@ Flat module layout; the crawl pipeline lives in `scraper.py`.
   Eastern Orthodox church keeps them; decisions can't set that, only add the fact behind it.
   `dataset/released.txt` (committed) lists the last
   release: a saint missing without a join or a decision stops the next one.
+  `icon` and `depicts` (a person or a calendar entry) come from approved icons only; the evidence is
+  the decision, and an icon is signed off on its own page, never with the saint.
   Everybody is a `person`; `sainthood` is a status and `included_for` the reason they are here
   (`commemoration_saint` keeps its name: fact ids contain it). `s`/`p` in an id says how
   somebody came in, never what they are; places have `g`. `link` runs from who gave to who received.
@@ -167,6 +169,10 @@ per-field reducer materializes the winners into `saints.*`. Modules:
 - `saint_life.py` — `life`: birth and repose from Wikidata as `life_event` claims (JSON), which
   the ledger records but doesn't serve; only `dataset_build` reads them. Two that can't both be
   right become `disputed`. Self-check: `test_saint_life.py`.
+- `feast_text.py` — reads the feast days an article states, for `saints` and `enrich`. They are
+  `stated_feast` claims, recorded but never served: a day reaches the app only when a person
+  accepts it in `curate` (queue "Approved saints without a feast day"), as a `feast:` decision.
+  Missing a day is fine, a wrong one costs trust. Self-check: `test_feast_text.py`.
 - `oca.py` — `oca`: oca.org's calendar, titles and dates only (its texts are "all rights
   reserved"), one request per 10 seconds as its robots.txt asks: never make that a setting.
   A run reads `oca.pages_per_run` pages and imports the days it has; days not read yet withdraw

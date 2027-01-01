@@ -166,7 +166,7 @@ def confirmed(facts: Iterable[dict]) -> Set[str]:
 
 
 def build(saints: List[dict], claims: List[dict], bios: List[dict],
-          decisions: Dict[str, dict], known_ids: List[dict]) -> Built:
+          decisions: Dict[str, dict], known_ids: List[dict], icons: Iterable[dict] = ()) -> Built:
     corrections = curation.corrections(decisions)
     row = {s["id"]: s for s in saints}
     names, by_saint = defaultdict(list), defaultdict(list)
@@ -178,7 +178,7 @@ def build(saints: List[dict], claims: List[dict], bios: List[dict],
     first_names = {read_name(s["canonical_name"]).first for s in saints} - {""}
     # A decision has no date of its own; the newest claim's keeps the build repeatable.
     newest = max(claims, key=lambda c: str(c["observed_at"]), default=None)
-    report = {"unlinked": [], "no_church": [], "unused": []}
+    report = {"unlinked": [], "no_church": [], "unused": [], "lost_links": []}
     used = set()
 
     written = {}                                # filled once the ids are settled
@@ -449,9 +449,29 @@ def build(saints: List[dict], claims: List[dict], bios: List[dict],
                         if k.partition(":")[0] in ("entry", "sainthood", "fact", "name", "checked")
                         and not k.startswith("checked:icon:") and k not in used]
 
+    # Approved icons, and what they show. Only the license gate lets one through.
+    sid_of = {row[i]["qid"]: sid for sid, i in zip(ids, chosen) if row[i]["qid"]}
+    for i in icons:
+        key = curation.icon_key(i["uri"])
+        d = decisions.get(key, {})
+        if d.get("status") != curation.APPROVED or i["crawl_status"] != "approved" \
+                or not (i["license"] and i["attribution"]):
+            continue
+        plain.append({"record": "icon", "id": key, "name": d["name"], "title": i["title"], "license": i["license"],
+                      "attribution": i["attribution"], "url": i["description"] if curation.has_page(i) else i["uri"],
+                      "image": i["uri"], "source": i["source"]})
+        shown = [{"person": sid_of.get(s[len("saint:"):])} for s in d["saints"]] + [
+            {"commemoration": e if e in listed else None} for e in d.get("feasts", ())]
+        for what in shown:
+            if None in what.values():
+                report["lost_links"].append(key)    # gone since; the icon stays
+            else:
+                fact("depicts", _seen("decisions", key, newest), "accepted", icon=key, **what)
+
     # On what terms each piece of evidence was had. Copies: some of it is a decision's own.
     sources = {s["id"]: s for s in dataset_sources.records(
-        decisions, {e["source"] for f in facts.values() for e in f["evidence"]})}
+        decisions, {e["source"] for f in facts.values() for e in f["evidence"]}
+        | {r["source"] for r in plain if r["record"] == "icon"})}
     for f in facts.values():
         f["evidence"] = [dataset_sources.filled(e, sources[e["source"]], f) for e in f["evidence"]]
     report["unused"] += [k for k in decisions if k.startswith("source:") and k[len("source:"):] not in sources]

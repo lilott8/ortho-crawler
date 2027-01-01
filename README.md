@@ -474,7 +474,8 @@ saint also has the one 13 days earlier, unless orthocal or a correction gives it
 itself stays in the ledger.
 
 Configure it in the `saints { … }` block of [`scraper.conf`](scraper.conf):
-`enabled`, `wikipedia_articles` (article **titles**, not URLs), `max_records`,
+`enabled`, `wikipedia_articles` (article **titles**, not URLs), `extra_articles` (articles
+about saints that none of those lists names, read first), `max_records`,
 the source weights `wikipedia_weight` / `orthodoxwiki_weight`, and `rate_limit`
 (politeness for the Wikipedia/Wikidata HTTP calls). Coarse, per-type licensing
 overrides live in the top-level `license_policies` list.
@@ -625,9 +626,10 @@ decision per line, is read at the start of every run, and Git keeps its history:
 
 | Key | Fields | What it does |
 |---|---|---|
-| `saint:<QID>`, `icon:<hash>` | `status`: `approved` or `rejected`, `name` (icons: `saints`) | What the app gets. Made in `curate`, or by `saints` (`"auto": true`). |
+| `saint:<QID>`, `icon:<hash>` | `status`: `approved` or `rejected`, `name`; icons also say what they show: `saints`, `feasts` (ids of calendar entries, like `c-0123456789ab`), or `nobody`: true | What the app gets. Made in `curate`, or by `saints` (`"auto": true`). |
 | `pair:<hash>` | `status`: `same` or `different`, `pair`: two names or QIDs | Joins two saints, or keeps them apart for good. Made in `curate`. |
 | `feast:<QID>` | `days`, `remove` | `days` are listed first, added to any others. `remove` drops wrong dates that came from *other* sources; nothing else can. |
+| `nofeast:<QID>` | `reason`: `movable`, `group` or `no_day_known` | This approved saint has no feast day, and needn't be looked at again. A day that turns up later still counts. |
 | `qid:<display name>` | `qid` | Gives a needs-review saint a QID; its Wikidata facts load on the same run. |
 | `owiki:<page title>` | `qid`, or `"none"` | Maps an OrthodoxWiki page to a saint, or to nobody. |
 | `orthocal:<commemoration>` | `qid` | Says a calendar entry *is* a saint you already have. It becomes another name of that saint. |
@@ -663,7 +665,9 @@ catalog. Run `calendar`, `oca` and `life` first, then:
 
 It writes a release to `build/dataset`, replacing the one there:
 
-- `saints.sqlite`, and the same tables as one JSONL file each in `records/`;
+- `saints.sqlite`, and the same tables as one JSONL file each in `records/`. Icons are in
+  `icon`, with the image's address, license and credit but not the file, and `depicts` says
+  which person or feast each shows;
 - `saints.jsonl`: one document per saint, with names, dates and feasts joined;
 - `texts.jsonl`: the lives, kept apart because their licenses are stricter than the facts';
 - `datapackage.json`, which describes every file and field, and `CHANGES.md`.
