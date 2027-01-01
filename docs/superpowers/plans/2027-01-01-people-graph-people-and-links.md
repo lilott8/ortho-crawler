@@ -1,6 +1,6 @@
 # People graph, phase 3: people and links. Implementation plan
 
-> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [x]`) syntax for tracking.
 
 Status: **approved 2027-01-01**, with the four defaults below.
 
@@ -134,7 +134,7 @@ $PY -m py_compile *.py && ls test_*.py orthocal.py | xargs -P 6 -I{} sh -c "$PY 
   - `shaped`: an **accepted** role `teacher`, `founder`, `bishop`, `abbot`, `abbess`, `deaconess` or `ruler`, so a person has seen the source
   - `linked`: a live link to somebody with one of the three above, never to somebody who is only `linked`
 
-- [ ] **Step 1: Failing tests.**
+- [x] **Step 1: Failing tests.**
 
 ```python
 # Basil confirmed; Libanius taught him; Libanius' pupil Z has no other tie; Macrina the Elder is an accepted teacher
@@ -142,9 +142,9 @@ assert reasons(people, facts) == {basil: {"venerated"}, libanius: {"linked"}, ma
 ```
 
   `test_dataset_release.py`: Libanius is in `records/person.jsonl` but not in `saints.jsonl`. With the tie's source held, he is gone and Basil stays. A `suggested` tie releases nobody. A candidate without a reason isn't released, as today. `released.txt` still lists saints only.
-- [ ] **Step 2: Run them.** Expected: FAIL, `unknown kind of record: 'role'`.
-- [ ] **Step 3: Implement.** `_public` works the reasons out again from the facts that are left after holding sources. `dataset.check` also fails for a released person without a reason.
-- [ ] **Step 4: ALL and REFERENCE, then commit** "People who aren't saints, and why they are here".
+- [x] **Step 2: Run them.** Expected: FAIL, `unknown kind of record: 'role'`.
+- [x] **Step 3: Implement.** `_public` works the reasons out again from the facts that are left after holding sources. `dataset.check` also fails for a released person without a reason.
+- [x] **Step 4: ALL and REFERENCE, then commit** "People who aren't saints, and why they are here".
 
 ### Task 2: From source records to people
 
@@ -166,7 +166,7 @@ assert reasons(people, facts) == {basil: {"venerated"}, libanius: {"linked"}, ma
 - decision `person:<reference>`: `{"is": "s000123"}`, `{"new": true}` or `{"nobody": true}`, exactly one of them
 - `people.WAITING = {"influenced", "quoted_by", "commented_on_by"}`, plus `taught` if decision 1 says so
 
-- [ ] **Step 1: Failing tests**, one for each line of Review Focus 1 to 4, and:
+- [x] **Step 1: Failing tests**, one for each line of Review Focus 1 to 4, and:
   - Two of a source's people with the same id, or a `p` person later joined to a saint: one record, with the older id, and both sets of ties.
   - Same name, no shared id: two people, and the newcomer is in `undecided`, not in the data set.
   - A newcomer with a Wikidata id and a lead to a saint without one is `undecided` too, with the lead.
@@ -175,10 +175,10 @@ assert reasons(people, facts) == {basil: {"venerated"}, libanius: {"linked"}, ma
   - A decision beats an id.
   - `grade` and `cites` end up in the evidence: one piece per citation, the locator being the page and the citation.
   - patristic.io gives `suggested`, the others `imported`. A tie both Wikidata and patristic.io give is `imported`.
-- [ ] **Step 2: Run them.** Expected: FAIL, `No module named 'people'`.
-- [ ] **Step 3: Implement.** Join references by union-find over `same`, then over our people's `external_id`. Leads come from `dedupe._evidence`, as in Task 3. Two different Wikidata ids in one family is a `bad_id` and joins nothing. New people get ids from a second `saint_ids.assign` call, with their references as keys (a Wikidata id as plain `Q…`, as today), sorted, so that ids don't depend on row order. `UNDIRECTED` ties are stored with the lower id first.
-- [ ] **Step 4: Time it** with 20,000 source records on the reference copy. Expected: the build stays under 5 seconds, the design's limit.
-- [ ] **Step 5: ALL and REFERENCE, then commit** "Build people and ties from source records".
+- [x] **Step 2: Run them.** Expected: FAIL, `No module named 'people'`.
+- [x] **Step 3: Implement.** Join references by union-find over `same`, then over our people's `external_id`. Leads come from `dedupe._evidence`, as in Task 3. Two different Wikidata ids in one family is a `bad_id` and joins nothing. New people get ids from a second `saint_ids.assign` call, with their references as keys (a Wikidata id as plain `Q…`, as today), sorted, so that ids don't depend on row order. `UNDIRECTED` ties are stored with the lower id first.
+- [x] **Step 4: Time it** with 20,000 source records on the reference copy. Expected: the build stays under 5 seconds, the design's limit.
+- [x] **Step 5: ALL and REFERENCE, then commit** "Build people and ties from source records".
 
 ### Task 3: Sort the OrthodoxWiki saint pages
 
@@ -189,7 +189,7 @@ assert reasons(people, facts) == {basil: {"venerated"}, libanius: {"linked"}, ma
 - `source_record` rows of kind `page`, one for each page that isn't `known`, written by `enrich`
 - decision `owiki:<title>` may say, instead of `qid`: `{"name": "<a name of the saint>"}` for saints without a Wikidata id, `{"new": true}`, or `{"nobody": true}`. The old form keeps working.
 
-- [ ] **Step 1: Failing tests** with real pages:
+- [x] **Step 1: Failing tests** with real pages:
 
 ```python
 CASES = {"Athanasius of Athos": "known",          # page number → Q361947
@@ -201,10 +201,10 @@ CASES = {"Athanasius of Athos": "known",          # page number → Q361947
 ```
 
   `test_saint_claims.py`: a `likely` page attaches no life until decided. A decision by `name` attaches it, also after that name is joined to another. A page whose page number names a different Wikidata item than the saint has never attaches. A failed lookup of page numbers keeps every attached life.
-- [ ] **Step 2: Run them.** Expected: FAIL, `No module named 'page_match'`.
-- [ ] **Step 3: Implement.** Read P7819 for all pages with one SPARQL query per run. Leads come from `dedupe._evidence`, comparing only saints that share a first name. The topic and group check comes first. In `_enrich_from_orthodoxwiki`, page number comes right after a person's decision, and replaces the search of Wikidata by title, which trusted the first hit for a name. A page in no saint category attaches only by decision or page number.
-- [ ] **Step 4: Run on a copy, with network.** Compare with the table above; the classes may differ by 10%. List every life attached or detached. Expected: 30 newly attached by page number. Detached: the 22 pages in no saint category, and the 16 that only the search by title had attached. Write `owiki:` lines for those that are right, the five named above among them, into `build/people/proposed.jsonl`, for the owner to add **before** the first real run. Gabriel, Michael, Raphael and Theophilus are approved in the app, so their lives must not disappear.
-- [ ] **Step 5: ALL and REFERENCE, then commit** "Sort OrthodoxWiki's saint pages".
+- [x] **Step 2: Run them.** Expected: FAIL, `No module named 'page_match'`.
+- [x] **Step 3: Implement.** Read P7819 for all pages with one SPARQL query per run. Leads come from `dedupe._evidence`, comparing only saints that share a first name. The topic and group check comes first. In `_enrich_from_orthodoxwiki`, page number comes right after a person's decision, and replaces the search of Wikidata by title, which trusted the first hit for a name. A page in no saint category attaches only by decision or page number.
+- [x] **Step 4: Run on a copy, with network.** Compare with the table above; the classes may differ by 10%. List every life attached or detached. Expected: 30 newly attached by page number. Detached: the 22 pages in no saint category, and the 16 that only the search by title had attached. Write `owiki:` lines for those that are right, the five named above among them, into `build/people/proposed.jsonl`, for the owner to add **before** the first real run. Gabriel, Michael, Raphael and Theophilus are approved in the app, so their lives must not disappear.
+- [x] **Step 5: ALL and REFERENCE, then commit** "Sort OrthodoxWiki's saint pages".
 
 ### Task 4: patristic.io
 
@@ -226,11 +226,11 @@ Its words become ours like this. The arrow runs from who gave to who received:
 | `met`, `knew_of` | the same |
 | bishop; theologian, apologist; monk; presbyter; deacon; emperor; apostle | `bishop`; `writer`; `monastic`; `priest`; `deacon`; `ruler`; `apostle` |
 
-- [ ] **Step 1: Failing tests** from six real entries saved in the test: every row of the table once. Isaac of Nineveh's id is refused. The 21 ties of Jesus are left out. `strength` becomes `grade`. An unknown kind of tie raises, so a change on their side is noticed. A file that fails to load changes nothing.
-- [ ] **Step 2: Run them.** Expected: FAIL, `No module named 'people_sources'`.
-- [ ] **Step 3: Implement.** Two requests: `https://patristic.io/api/people.json` and `/api/relationships.json`. A Wikidata id counts only if the item is a human (`P31` = `Q5`, or one of the saint types `saint_rule` knows) and shares a word of its name or aliases with the person. We store ids, names, roles, ties and citations; **not** their biographies, notes or pictures. Fewer than half of last time's people means a broken file: keep the old rows and warn.
-- [ ] **Step 4: Run on a copy.** Expected: 206 people, about 22 undecided, 296 ties. Put the numbers in the commit message.
-- [ ] **Step 5: ALL and REFERENCE, then commit** "People and ties from patristic.io".
+- [x] **Step 1: Failing tests** from six real entries saved in the test: every row of the table once. Isaac of Nineveh's id is refused. The 21 ties of Jesus are left out. `strength` becomes `grade`. An unknown kind of tie raises, so a change on their side is noticed. A file that fails to load changes nothing.
+- [x] **Step 2: Run them.** Expected: FAIL, `No module named 'people_sources'`.
+- [x] **Step 3: Implement.** Two requests: `https://patristic.io/api/people.json` and `/api/relationships.json`. A Wikidata id counts only if the item is a human (`P31` = `Q5`, or one of the saint types `saint_rule` knows) and shares a word of its name or aliases with the person. We store ids, names, roles, ties and citations; **not** their biographies, notes or pictures. Fewer than half of last time's people means a broken file: keep the old rows and warn.
+- [x] **Step 4: Run on a copy.** Expected: 206 people, about 22 undecided, 296 ties. Put the numbers in the commit message.
+- [x] **Step 5: ALL and REFERENCE, then commit** "People and ties from patristic.io".
 
 ### Task 5: Wikidata
 
@@ -249,11 +249,11 @@ Its words become ours like this. The arrow runs from who gave to who received:
 | P26, P3373 | `spouse`, `sibling` |
 | P1365, P1366 | `succeeded_by` |
 
-- [ ] **Step 1: Failing tests:** each row of the table; student and teacher naming each other give one tie; a deprecated statement and one whose value is unknown are ignored; an item we asked for and didn't get keeps its rows; a saint's son we don't have brings nobody in; his teacher does, if he is a human with an English label.
-- [ ] **Step 2: Run them.** Expected: FAIL, `cannot import name 'wikidata_records'`.
-- [ ] **Step 3: Implement**, reading items with `saint_life._entities` for everybody in the data set with a Wikidata id, then the outsiders' names once. Outsiders' own ties aren't followed. **Only `taught`, `influenced` and `ordained` bring somebody new in, and only when tied to a confirmed saint**; family and succession tie people who are here anyway.
-- [ ] **Step 4: Run on a copy.** Expected, near: 180 family ties, 19 ordinations, 87 teachers inside; 84 outsiders by ordination and 105 by teaching. Explain any number more than 10% off.
-- [ ] **Step 5: ALL and REFERENCE, then commit** "Gender, offices and ties from Wikidata".
+- [x] **Step 1: Failing tests:** each row of the table; student and teacher naming each other give one tie; a deprecated statement and one whose value is unknown are ignored; an item we asked for and didn't get keeps its rows; a saint's son we don't have brings nobody in; his teacher does, if he is a human with an English label.
+- [x] **Step 2: Run them.** Expected: FAIL, `cannot import name 'wikidata_records'`.
+- [x] **Step 3: Implement**, reading items with `saint_life._entities` for everybody in the data set with a Wikidata id, then the outsiders' names once. Outsiders' own ties aren't followed. **Only `taught`, `influenced` and `ordained` bring somebody new in, and only when tied to a confirmed saint**; family and succession tie people who are here anyway.
+- [x] **Step 4: Run on a copy.** Expected, near: 180 family ties, 19 ordinations, 87 teachers inside; 84 outsiders by ordination and 105 by teaching. Explain any number more than 10% off.
+- [x] **Step 5: ALL and REFERENCE, then commit** "Gender, offices and ties from Wikidata".
 
 ### Task 6: OrthodoxWiki's writers and successions
 
@@ -261,11 +261,11 @@ Its words become ours like this. The arrow runs from who gave to who received:
 
 **Interfaces — produces:** `orthodoxwiki_records(pages: List[dict], items: Dict[int, str]) -> Dict[str, List[Tuple[str, dict]]]`
 
-- [ ] **Step 1: Failing tests:** a page in Modern Writers or Church Fathers gives the role `writer`, one in Hymnographers `hymnographer`. "Church Fathers", "Ecumenical Councils" and "List of American writers" give nobody. A succession box gives `succeeded_by` from `before` to the page and from the page to `after`, with the see in the evidence. An unlinked name, "?" and "unknown" give nothing. Ignatius and Photius, who followed each other in turn, keep both ties. A page somebody marked `new` in Task 3 gives a person with `saint: True`.
-- [ ] **Step 2: Run them.** Expected: FAIL, `cannot import name 'orthodoxwiki_records'`.
-- [ ] **Step 3: Implement.** Crawl Modern Writers, Hymnographers and Church Fathers. **Not Texts:** those are works, for phase 4. The locator is the page's address with its revision, the credit its `attribution`. A page without a Wikidata id is a person under its page number. If a saint has its name, it is `undecided`.
-- [ ] **Step 4: Run the wider crawl on a copy**, then `enrich` and this. Expected: no saint's life changes because of it, about 175 writers and hymnographers, at most 97 successions.
-- [ ] **Step 5: ALL and REFERENCE, then commit** "Writers and successions from OrthodoxWiki".
+- [x] **Step 1: Failing tests:** a page in Modern Writers or Church Fathers gives the role `writer`, one in Hymnographers `hymnographer`. "Church Fathers", "Ecumenical Councils" and "List of American writers" give nobody. A succession box gives `succeeded_by` from `before` to the page and from the page to `after`, with the see in the evidence. An unlinked name, "?" and "unknown" give nothing. Ignatius and Photius, who followed each other in turn, keep both ties. A page somebody marked `new` in Task 3 gives a person with `saint: True`.
+- [x] **Step 2: Run them.** Expected: FAIL, `cannot import name 'orthodoxwiki_records'`.
+- [x] **Step 3: Implement.** Crawl Modern Writers, Hymnographers and Church Fathers. **Not Texts:** those are works, for phase 4. The locator is the page's address with its revision, the credit its `attribution`. A page without a Wikidata id is a person under its page number. If a saint has its name, it is `undecided`.
+- [x] **Step 4: Run the wider crawl on a copy**, then `enrich` and this. Expected: no saint's life changes because of it, about 175 writers and hymnographers, at most 97 successions.
+- [x] **Step 5: ALL and REFERENCE, then commit** "Writers and successions from OrthodoxWiki".
 
 ### Task 7: Decide and check on the review site
 
@@ -278,10 +278,10 @@ Its words become ours like this. The arrow runs from who gave to who received:
 - a person's page lists roles, gender and ties in both directions, each with its citation
 - the overview counts women, men and unknown, for saints and for others, and ties per source
 
-- [ ] **Step 1: Failing tests** in `test_audit.py`: each button saves the decision named in Tasks 2 and 3; a decided page leaves the queue and the next build shows it; the 50 stay the same after 20 are decided; a wrong one counts as wrong and is rejected; a source with fewer than 50 ties shows them all.
-- [ ] **Step 2: Implement.** Page text goes in through `h()`, as text.
-- [ ] **Step 3: Check in the browser, on copies:** decide one page of each class, one person, two ties, and undo each.
-- [ ] **Step 4: ALL and REFERENCE, then commit** "Decide pages, people and ties".
+- [x] **Step 1: Failing tests** in `test_audit.py`: each button saves the decision named in Tasks 2 and 3; a decided page leaves the queue and the next build shows it; the 50 stay the same after 20 are decided; a wrong one counts as wrong and is rejected; a source with fewer than 50 ties shows them all.
+- [x] **Step 2: Implement.** Page text goes in through `h()`, as text.
+- [x] **Step 3: Check in the browser, on copies:** decide one page of each class, one person, two ties, and undo each.
+- [x] **Step 4: ALL and REFERENCE, then commit** "Decide pages, people and ties".
 
 ### Task 8: Influence. Waits for the Origen pilot
 
@@ -293,9 +293,25 @@ Its words become ours like this. The arrow runs from who gave to who received:
 
 ### Task 9: Documents and the numbers
 
-- [ ] README (the `people` subcommand, settings, decisions table, data set files) and `CLAUDE.md`.
-- [ ] On a fresh copy, run everything in order. For the pull request: the tables above as they came out, women and men, every saint whose life changed and why, and what wasn't tested (Postgres).
-- [ ] `git diff --stat origin/main -- decisions.jsonl dataset/saint_ids.jsonl dataset/released.txt` prints nothing. ALL and REFERENCE, then commit "Document people and links".
+- [x] README (the `people` subcommand, settings, decisions table, data set files) and `CLAUDE.md`.
+- [x] On a fresh copy, run everything in order. For the pull request: the tables above as they came out, women and men, every saint whose life changed and why, and what wasn't tested (Postgres).
+- [x] `git diff --stat origin/main -- decisions.jsonl dataset/saint_ids.jsonl dataset/released.txt` prints nothing. ALL and REFERENCE, then commit "Document people and links".
+
+## How it came out
+
+Measured on a copy on 2027-01-01, without any of the owner's decisions:
+
+| | Expected | Came out |
+|---|---|---|
+| patristic.io | 206 people, 296 ties, 22 undecided | 205 (without Jesus), 296, 28 undecided; 208 ties usable until those are decided |
+| Wikidata | 180 family ties, 103 ordinations, 192 teachers | 181, 99, 177; 17 people undecided |
+| OrthodoxWiki | 175 writers, at most 97 successions | 170, 98; 78 of the successions wait for the page queue |
+| Lives from OrthodoxWiki | 409 before | 434, and 452 with the proposed lines |
+| People | 3,139 | 3,433; nobody who was there changed |
+| Confirmed saints | 404 men, 57 women, 1,864 unknown | of 2,325 |
+
+Wikidata's outsiders needed one more query, for statements on *their* pages ("consecrated by Tikhon").
+Postgres is not tested.
 
 ## What is left for the owner afterwards
 
