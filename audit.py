@@ -32,7 +32,7 @@ _NO_CHURCH = {"eastern_orthodox", "slavic_tradition", "greek_tradition"}
 _MAY_SAVE = {"entry", "sainthood", "fact", "name", "place", "checked", "feast", "nofeast", "source"}
 
 
-# --- Icons: signed off like saints, though they aren't in the data set yet ---
+# --- Icons: signed off like saints, each on its own page ---
 
 def icon_facts(icon: dict) -> Dict[str, str]:
     """{what we say about the icon: digest}. Images are stored under the hash of their bytes."""
