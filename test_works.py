@@ -261,6 +261,33 @@ def test_modern_writers_get_what_the_library_adds():
     assert "The inner kingdom" not in titles(theirs(1934, 2022, **{"work:id.loc.gov:n5 inner kingdom": {"nobook": True}}))
 
 
+def reading(ref, title, at="https://ccel.org/a"):
+    return rec("ccel.org", "reading", {"work": ref, "title": title, "read_at": at, "language": "en", "rights": "public_domain"}, at)
+
+
+def test_where_to_read():
+    one, two = work(7, "De incarnatione", NICHOLAS, names=[["On the Incarnation", "en"]]), work(8, "Against the Heathen", NICHOLAS)
+    there = [reading("wikidata:Q7", "On the Incarnation. (De Incarnatione Verbi.)"), reading("wikidata:Q7", "Another Name", "https://ccel.org/b"),
+             reading("wikidata:Q8", "Contra Gentes. (Against the Heathen.)", "https://ccel.org/c"), reading("wikidata:Q9", "Not here", "https://ccel.org/d")]
+    b = made([one, two, *there])
+    found = facts(b, "edition")
+    assert {k: f["status"] for k, f in found.items()} == {"edition:w000001:https://ccel.org/a": "imported", "edition:w000001:https://ccel.org/b": "suggested",
+                                                         "edition:w000002:https://ccel.org/c": "imported"}
+    e = found["edition:w000001:https://ccel.org/a"]["evidence"][0]
+    assert e["source"] == "ccel.org" and e["locator"] == "https://ccel.org/a"
+    assert "can be read, but isn't here: 1" in b.report["left_out"] and b.new_works == made([one, two]).new_works
+    b = made([one, two, *there], b.new_works, **{"work:wikidata:Q8": {"is": "w000001"}, "fact:edition:w000002:https://ccel.org/c": {"status": "accepted"}})
+    assert facts(b, "edition")["edition:w000001:https://ccel.org/c"]["status"] == "accepted"
+
+
+def test_the_list_of_places_to_read():
+    """The committed file."""
+    rows = works.readings()
+    assert rows and len({r["locator"] for r in rows}) == len(rows)
+    assert refuse(lambda: works.readings_of(['{"work": "wikidata:Q1", "title": "X", "read_at": "http://x", "language": "en", "rights": "public_domain", "checked": "2027-01-01"}']), "no https")
+    assert refuse(lambda: works.readings_of(['{"work": "Q1"}']), "fields missing")
+
+
 def test_order_is_free():
     records = [LIBANIUS, EPHREM, work(70, "A", NICHOLAS), work(8, "B", "wikidata:Q90"), work(9, "B", "wikidata:Q90", names=[["C", "la"]]),
                holding(1, "X", "wikidata:Q100", "n5"), holding(2, "X : y", "wikidata:Q100", "n5"), holding(3, "C", "wikidata:Q90", "n9", "H"),

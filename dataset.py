@@ -31,7 +31,7 @@ FACTS = {"name": ("person", "text"), "life_event": ("person", "kind", "date"),
              "depicts": ("icon", "person", "commemoration"),
              "authorship": ("work", "person"), "work_name": ("work", "text"), "work_date": ("work", "date"),
              "work_language": ("work", "language"), "work_kind": ("work", "kind"), "work_topic": ("work", "topic"),
-             "work_level": ("work", "level")}
+             "work_level": ("work", "level"), "edition": ("work", "read_at")}
 _PLAIN = ("source", "place", "person", "included_for", "group_member", "external_id", "commemoration", "icon",
           "work", "work_external_id", "topic", "topic_name", "topic_heading", "topic_link")
 

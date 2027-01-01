@@ -10,16 +10,19 @@ author has it: Ephrem wrote two De paenitentia. Pure. Self-check: test_works.py
 from __future__ import annotations
 
 import json
+import os
 import re
 import unicodedata
 from collections import Counter, defaultdict
 from functools import lru_cache
-from typing import Collection, Dict, List, NamedTuple, Optional, Tuple
+from typing import Collection, Dict, Iterable, List, NamedTuple, Optional, Tuple
+from urllib.parse import urlsplit
 
 import curation
 import saint_ids
 from people import NAME, PAGE, WIKIDATA, _Groups, as_key, as_ref, evidence
 
+READINGS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "dataset", "readings.jsonl")
 LIBRARY = "id.loc.gov:"
 _SCHEMES = {"id.loc.gov": "loc.gov"}            # of a reference -> the source's name
 _LEADING = {"the", "a", "an", "de", "on"}
@@ -51,6 +54,25 @@ def plain_title(text: str) -> str:
     while len(words) > 1 and words[0] in _LEADING:
         words = words[1:]
     return " ".join(words)
+
+
+def readings_of(lines: Iterable[str]) -> List[dict]:
+    """As source records. ValueError if one can't be right: the file is edited by hand."""
+    out = []
+    for n, v in enumerate(map(json.loads, lines), 1):
+        if not isinstance(v, dict) or v.keys() != {"work", "title", "read_at", "language", "rights", "checked"} \
+                or not all(isinstance(x, str) and x for x in v.values()) or not v["read_at"].startswith("https://"):
+            raise ValueError(f"readings.jsonl, line {n}: needs work, title, read_at (https), language, rights and checked")
+        site = urlsplit(v["read_at"]).netloc.removeprefix("www.")
+        out.append({"source": site, "kind": "reading", "locator": v["read_at"], "value": v, "license": "unknown", "attribution": site,
+                    "observed_at": v["checked"]})
+    return out
+
+
+def readings(path: str = READINGS) -> List[dict]:
+    """Where works can be read: our own list, as the old volumes it names don't change."""
+    with open(path, encoding="utf-8") as fh:
+        return readings_of(x for x in fh if x.strip())
 
 
 _ENGLISH = set("the of and to for with from by an is are how what why who our his her its as at toward towards after before between "
@@ -89,6 +111,7 @@ def _as_ref(key: str) -> str:
 def gather(records: List[dict], place_of: Dict[str, str], known: List[dict], decisions: Dict[str, dict]) -> Works:
     """``place_of``: reference -> the person's id, for everybody in the data set; ``known``: the ids
     of works handed out so far."""
+    places = [r for r in records if r["kind"] == "reading"]
     records = sorted((r for r in records if r["kind"] in ("work", "holding")),
                      key=lambda r: (_order(r["value"]["ref"]), r["source"], r["locator"], json.dumps(r["value"], sort_keys=True)))
     report = {"no_author": [], "two_titles": [], "left_out": []}
@@ -221,6 +244,9 @@ def gather(records: List[dict], place_of: Dict[str, str], known: List[dict], dec
                 theirs[person] |= {plain_title(text) for text, _, _ in names(family)}
         else:
             left_out["only the library has it"] += 1
+    nowhere = sum(not any(r["value"]["work"] in family for family in good.values()) for r in places)
+    if nowhere:
+        left_out["can be read, but isn't here"] = nowhere
     report["left_out"] = [f"{why}: {n}" for why, n in left_out.items()]
 
     # Ids, and what is said of each.
@@ -255,6 +281,12 @@ def gather(records: List[dict], place_of: Dict[str, str], known: List[dict], dec
                 add("work_kind", r, kind=kind)
             headings[id_] += [("wikidata", s.split(":")[1], e) for s in v.get("subjects", ()) for e in _evidence(r)]
         headings[id_] += [("lcsh", h, e) for x in family for r in shelf.get(x, ()) for h in r["value"]["headings"] for e in _evidence(r)]
+    for r in places:
+        v, id_ = r["value"], work_of.get(r["value"]["work"])
+        if id_:         # which work it is was decided by reading; only the same title is beyond doubt
+            there = {plain_title(x) for x in (re.sub(r"\(.*?\)", "", v["title"]), *re.findall(r"\((.*?)\)", v["title"]))}
+            status = "imported" if there & {plain_title(text) for text, _ in called[id_]} else "suggested"
+            facts += [("edition", e, status, {"work": id_, **{k: v[k] for k in ("title", "read_at", "language", "rights")}}) for e in evidence(r)]
     final = saint_ids.current(known + new_ids)
     for id_ in sorted(final):
         into = saint_ids.final(final, id_)

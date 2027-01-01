@@ -85,7 +85,7 @@
 <script>
 "use strict";
 const $ = id => document.getElementById(id);
-let D, L, facts, S = {}, E = {}, I = {}, P = {}, F = {}, T = {}, W = {}, TOPIC = {}, SHELF = {}, WROTE = {}, busy = false, walk = null;
+let D, L, facts, S = {}, E = {}, I = {}, P = {}, F = {}, T = {}, W = {}, TOPIC = {}, SHELF = {}, WROTE = {}, READ = {}, busy = false, walk = null;
 
 // ---- small helpers. All text goes in as text, never as HTML: it comes from outside. ----
 function h(tag, props = {}, ...children) {
@@ -105,7 +105,7 @@ function h(tag, props = {}, ...children) {
 const n = x => Number(x ?? 0).toLocaleString("en-US");
 const pct = (a, b) => b ? (a === b ? "100%" : a && a / b < .01 ? "<1%" : Math.min(99, Math.round(100 * a / b)) + "%") : "–";
 const words = s => String(s ?? "").replaceAll("_", " ");
-const KIND = { name: "Other name", commemoration_saint: "Whom an entry means", authorship: "Who wrote a book", work_name: "Other title", work_date: "When it was written", work_language: "Language of a book", work_kind: "Kind of book", work_topic: "What a book is about", work_level: "Where to begin", observance: "Who keeps an entry, when", classification: "Type of saint" };
+const KIND = { name: "Other name", commemoration_saint: "Whom an entry means", authorship: "Who wrote a book", work_name: "Other title", work_date: "When it was written", work_language: "Language of a book", work_kind: "Kind of book", work_topic: "What a book is about", work_level: "Where to begin", edition: "Where to read it", observance: "Who keeps an entry, when", classification: "Type of saint" };
 const cap = s => (s = words(s)).charAt(0).toUpperCase() + s.slice(1);
 const fold = s => String(s ?? "").normalize("NFD").replace(/\p{M}/gu, "").toLowerCase();
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
@@ -133,7 +133,7 @@ async function load() {
   S = Object.fromEntries(D.saints.map(s => [s.id, s]));
   E = Object.fromEntries(D.entries.map(e => [e.id, e]));
   I = Object.fromEntries(D.icons.map(i => [i.key, i]));
-  [P, F, T, W, TOPIC, SHELF, WROTE] = [D.pages, D.refs, D.ties, D.works, D.topics, D.shelf, D.wrote].map(rows => Object.fromEntries(rows.map(r => [r.id, r])));
+  [P, F, T, W, TOPIC, SHELF, WROTE, READ] = [D.pages, D.refs, D.ties, D.works, D.topics, D.shelf, D.wrote, D.reads].map(rows => Object.fromEntries(rows.map(r => [r.id, r])));
 }
 // Saves, reads everything again and stays on this page. True when saved.
 async function save(body, said = "Saved", path = "/save") {
@@ -241,7 +241,7 @@ function overview() {
         h("table", {}, h("tbody", {}, Object.entries(o.read).sort((a, b) => a[1] < b[1] ? -1 : 1).map(([s, d]) => h("tr", {}, h("td", {}, s), h("td.n", {}, d))))))));
 }
 function bookCard(card, b) {
-  return b.works > 0 && card("Books", `${n(b.works)} books by ${n(b.writers)} people; ${n(b.about)} have a topic.`, h("h3", {}, "Books per author"), bars(b.authors.map(([id, v]) => [S[id]?.name ?? id, v, "#/saint/" + id])),
+  return b.works > 0 && card("Books", `${n(b.works)} books by ${n(b.writers)} people; ${n(b.about)} have a topic, ${n(b.read)} can be read for free.`, h("h3", {}, "Books per author"), bars(b.authors.map(([id, v]) => [S[id]?.name ?? id, v, "#/saint/" + id])),
     h("h3", {}, "Women and men among the authors"), segments([["Women", b.gender.female ?? 0, "var(--s1)"], ["Men", b.gender.male ?? 0, "var(--s2)"], ["Unknown", b.gender.unknown ?? 0, "var(--edge)"]]),
     b.samples.length > 0 && h("table", {}, h("thead", {}, h("tr", {}, ["Source", "Books", "Checked", "Right"].map((t, i) => h(i ? "th.n" : "th", {}, t)))),
       h("tbody", {}, b.samples.map(t => h("tr", {}, h("td", {}, t.checked < t.sample ? h("a", { href: "#/todo/works:" + t.source }, t.source) : t.source), h("td.n", {}, n(t.all)), h("td.n", {}, `${t.checked} of ${t.sample}`), h("td.n", {}, t.checked ? pct(t.right, t.checked) : "–"))))));
@@ -269,10 +269,10 @@ function release() {
 // ---- to do, and walking through a list ----
 const queueLink = q => q.kind === "pairs" ? "/approve#pair" : q.kind === "source" ? "#/sources" : "#/todo/" + q.id;
 const pageOf = { saint: id => "#/saint/" + id, entry: id => "#/entry/" + id, icon: id => "#/icon/" + id, page: id => "#/page/" + id, ref: id => "#/ref/" + encodeURIComponent(id), tie: id => "#/tie/" + encodeURIComponent(id),
-  work: id => "#/work/" + id, topic: id => "#/topic/" + id, about: id => "#/about/" + encodeURIComponent(id), shelf: id => "#/shelf/" + encodeURIComponent(id), wrote: id => "#/wrote/" + encodeURIComponent(id) };
+  work: id => "#/work/" + id, topic: id => "#/topic/" + id, about: id => "#/about/" + encodeURIComponent(id), shelf: id => "#/shelf/" + encodeURIComponent(id), wrote: id => "#/wrote/" + encodeURIComponent(id), read: id => "#/read/" + encodeURIComponent(id) };
 const aboutOfId = id => id.split(":").slice(1);        // work_topic:w000001:t000001
 const nameOf = (kind, id) => kind === "work" ? W[id]?.title ?? id : kind === "topic" ? TOPIC[id]?.name ?? id : kind === "about" ? `${W[aboutOfId(id)[0]]?.title}: ${TOPIC[aboutOfId(id)[1]]?.name}`
-  : kind === "shelf" ? shelfText(SHELF[id]) : kind === "wrote" ? wroteText(WROTE[id]) : kind === "entry" ? E[id]?.title : kind === "icon" ? I[id]?.name : kind === "page" ? `${P[id]?.title} (${P[id]?.class})` : kind === "ref" ? F[id]?.name : kind === "tie" ? tieText(T[id]) : S[id]?.name ?? D.overview.release.gone.find(g => g[0] === id)?.[1] ?? id;
+  : kind === "shelf" ? shelfText(SHELF[id]) : kind === "wrote" ? wroteText(WROTE[id]) : kind === "read" ? `${W[READ[id]?.work]?.title}: ${READ[id]?.title}` : kind === "entry" ? E[id]?.title : kind === "icon" ? I[id]?.name : kind === "page" ? `${P[id]?.title} (${P[id]?.class})` : kind === "ref" ? F[id]?.name : kind === "tie" ? tieText(T[id]) : S[id]?.name ?? D.overview.release.gone.find(g => g[0] === id)?.[1] ?? id;
 function start(id, random) {
   const q = D.queues.find(q => q.id === id);
   if (!q) return toast("Nothing left here.");
@@ -728,6 +728,15 @@ function wrotePage(id) {
     topics.length > 0 && h("section.card", {}, h("h2", {}, "And is it about this?"), topics.map(t => h("div.row", {}, h("a", { href: "#/topic/" + t.topic }, TOPIC[t.topic]?.name), h("button.quiet", { onclick: () => decide(aboutIt(w.id, t.topic, null), "Not about this") }, "No")))),
     h("div.foot", {}, h("div.row", {}, h("button.main", { id: "accept", onclick: () => rule("accepted", "Checked: theirs") }, "Theirs (A)"), h("button", { onclick: () => rule("rejected", "Checked: not theirs") }, "Not theirs"), walker("wrote", id))));
 }
+const readLine = r => [/^https:/.test(r.read_at) ? out(r.read_at, r.title) : r.title, h("span.soft.small", {}, ` · ${r.read_at.split("/")[2]} · ${r.language ?? "language unknown"} · ${{ public_domain: "public domain in the United States, says the site", copyright: "under copyright", unknown: "rights unknown" }[r.rights]}`)];
+function readPage(id) {
+  const x = READ[id], w = W[x?.work]; if (!w) return h("p", {}, "This isn't asked any more.");
+  const rule = (status, note, said) => answer("read", { [x.decided ?? "fact:" + id]: { status, note } }, said);
+  return h("div.stack", {}, h("a", { href: "#/todo/read" }, "← To do"), h("h1", {}, `Is this “${w.title}”?`),
+    h("div.row", {}, chip(x.status), x.decided && h("button.quiet", { onclick: () => undo(x.decided, x.undo) }, "Undo")),
+    h("section.card", {}, h("h2", {}, "Our book"), bookLine(w)), h("section.card", {}, h("h2", {}, "What is there"), h("p", {}, readLine(x))),
+    h("div.foot", {}, h("div.row", {}, h("button.main", { id: "accept", onclick: () => rule("accepted", "Checked: the same work", "The same") }, "The same (A)"), h("button", { onclick: () => rule("rejected", "Checked: another work", "Another work") }, "Another work"), walker("read", id))));
+}
 function addTopic(w) {
   const open = D.topics.filter(t => t.state === "approved" && !w.topics.some(x => x.topic === t.id));
   if (!open.length) return toast("No approved topic is left to add.", true);
@@ -750,7 +759,7 @@ async function workPage(id) {
     h("div.cols", {}, h("div.stack", {},
       section("What it is about", rows(of("work_topic"), f => [h("a", { href: "#/topic/" + f.topic }, TOPIC[f.topic]?.name ?? f.topic), f.depth && ` · ${{ main: "mainly", part: "in part" }[f.depth]}`, f.status === "suggested" && [" ", h("a.small", { href: pageOf.about(f.id) }, "Decide")]], "Nobody has said."), h("button.quiet.push", { onclick: () => addTopic(w) }, "+ Add a topic")),
       section("Where to begin", rows(of("work_level"), f => cap(f.level), "Nobody has said how hard it is."), h("button.quiet.push", { onclick: () => addLevel(w, b.facts) }, "Say for whom"))),
-      h("div.stack", {}, section("Who wrote it", rows(of("authorship"), f => [h("a", { href: "#/saint/" + f.person }, S[f.person]?.name ?? f.person), f.role !== "author" && ` · ${words(f.role)}`], "Nobody named.")),
+      h("div.stack", {}, section("Where to read it", rows(of("edition"), readLine, "We know no place.")), section("Who wrote it", rows(of("authorship"), f => [h("a", { href: "#/saint/" + f.person }, S[f.person]?.name ?? f.person), f.role !== "author" && ` · ${words(f.role)}`], "Nobody named.")),
         section("Other titles", rows(of("work_name"), f => [f.text, f.language && ` · ${f.language}`], "None.")),
         section("Language, date, kind", rows(of("work_language", "work_date", "work_kind"), f => f.says, "Unknown.")),
         section("The same book in the sources", h("div", {}, b.refs.map((r, i) => h("div.fact", {}, h("div", {}, r.ref), r.decided ? h("button.quiet", { onclick: () => undo("work:" + r.ref) }, "Undo") : i > 0 ? h("button.quiet", { onclick: () => decide({ ["work:" + r.ref]: { new: true } }, "A book of its own") }, "Another book")
@@ -931,7 +940,7 @@ async function runLog(id) {
 
 // ---- pages ----
 const NAV = [["", "Overview"], ["todo", "To do"], ["saints", "Saints"], ["entries", "Calendar"], ["works", "Books"], ["topics", "Topics"], ["facts", "Facts"], ["icons", "Icons"], ["sources", "Sources"], ["release", "Release"], ["history", "History"], ["runners", "Runners"]];
-const PARENT = { page: "todo", ref: "todo", tie: "todo", about: "todo", shelf: "todo", wrote: "todo", work: "works", topic: "topics", saint: "saints", entry: "entries", icon: "icons" };
+const PARENT = { page: "todo", ref: "todo", tie: "todo", about: "todo", shelf: "todo", wrote: "todo", read: "todo", work: "works", topic: "topics", saint: "saints", entry: "entries", icon: "icons" };
 let shown = 0;
 async function show() {
   const turn = ++shown, [path, query] = location.hash.replace(/^#\/?/, "").split(/\?(.*)/s), [page, id] = path.split("/"), args = Object.fromEntries(new URLSearchParams(query ?? ""));
@@ -945,7 +954,7 @@ async function show() {
     if (page === "facts" && !facts) facts = await call("/facts");
     view = page === "runners" ? runnersPage() : page === "todo" ? todo(id) : page === "release" ? release() : page === "history" ? await past(args) : page === "saint" ? await saint(id)
       : page === "entry" ? entry(id) : page === "icon" ? icon(id) : page === "page" ? wikiPage(id) : page === "ref" ? ref(decodeURIComponent(id)) : page === "tie" ? tiePage(decodeURIComponent(id))
-      : page === "work" ? await workPage(id) : page === "topic" ? topicPage(id) : page === "about" ? aboutPage(decodeURIComponent(id)) : page === "shelf" ? shelfPage(decodeURIComponent(id)) : page === "wrote" ? wrotePage(decodeURIComponent(id)) : LISTS[page] ? browse(page, args) : overview();
+      : page === "work" ? await workPage(id) : page === "topic" ? topicPage(id) : page === "about" ? aboutPage(decodeURIComponent(id)) : page === "shelf" ? shelfPage(decodeURIComponent(id)) : page === "wrote" ? wrotePage(decodeURIComponent(id)) : page === "read" ? readPage(decodeURIComponent(id)) : LISTS[page] ? browse(page, args) : overview();
   } catch (e) { view = h("p", {}, "This page failed: " + e.message); console.error(e); }
   if (turn !== shown) return;                 // somebody clicked on meanwhile
   const y = show.at === location.hash ? scrollY : 0; show.at = location.hash;

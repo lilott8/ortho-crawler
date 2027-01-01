@@ -237,7 +237,7 @@ async def _run():
             assert len(await stored("patristic.io")) == 5, "Peter is gone from their list"
             # A source taken out of the config is out of the data set, and comes back with it.
             cfg.people.sources = ["orthodoxwiki"]
-            assert {r["source"] for r in await ps.records(cfg, db)} <= {"orthodoxwiki"}
+            assert {r["source"] for r in await ps.records(cfg, db) if r["kind"] != "reading"} <= {"orthodoxwiki"}
             cfg.people.sources = list(PEOPLE_SOURCES)
             assert {r["source"] for r in await ps.records(cfg, db)} >= {"patristic.io", "wikidata"}
             cfg.people.enabled = False

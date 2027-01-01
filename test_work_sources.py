@@ -239,7 +239,7 @@ async def _run():
             assert not await stored("person") and len(await stored("work")) == 9
 
             async def used():
-                return {(r["source"], r["kind"]) for r in await people_sources.records(cfg, db)}
+                return {(r["source"], r["kind"]) for r in await people_sources.records(cfg, db) if r["kind"] != "reading"}
             assert await used() == {("wikidata", "work"), ("orthodoxwiki", "work"), ("loc.gov", "holding")}
             cfg.people.sources, cfg.books.sources = [], ["wikidata", "orthodoxwiki"]
             assert await used() == {("wikidata", "work"), ("orthodoxwiki", "work")}

@@ -470,3 +470,4 @@
 {"record": "work_kind", "work": "w000001", "kind": "treatise", "status": "imported", "evidence": [{"source": "wikidata", "locator": "https://www.wikidata.org/wiki/Q107379798", "retrieved": "2027-01-01"}]}
 {"record": "work_topic", "work": "w000001", "topic": "t000007", "depth": "main", "status": "accepted", "evidence": [{"source": "decisions", "locator": "work:w000001", "retrieved": "2027-01-01"}]}
 {"record": "work_level", "work": "w000001", "level": "first", "status": "accepted", "evidence": [{"source": "decisions", "locator": "work:w000001", "retrieved": "2027-01-01"}]}
+{"record": "edition", "work": "w000001", "title": "On the Incarnation of the Word", "read_at": "https://ccel.org/ccel/schaff/npnf204/npnf204.vii.html", "language": "en", "rights": "public_domain", "status": "imported", "evidence": [{"source": "decisions", "locator": "https://ccel.org/ccel/schaff/npnf204/npnf204.vii.html", "retrieved": "2027-01-01"}]}

@@ -19,6 +19,7 @@ import page_match
 import people
 import saint_ids
 import saint_life
+import works
 from dataset_build import build
 from http_client import Http, HttpError
 from saint_rule import _BEINGS
@@ -237,10 +238,11 @@ _NAMES = {"patristic": "patristic.io", "orthodoxwiki": "orthodoxwiki", "wikidata
 async def records(config, db) -> List[dict]:
     """What the data set is built from: without the people and ties of a source taken out of
     ``people.sources``, and the books of one taken out of ``books.sources``. They stay stored, and
-    count again once it is back."""
+    count again once it is back. Our own list of where to read them comes along."""
     people_from, books_from = ({_NAMES[s] for s in c.sources} for c in (config.people, config.books))
-    return [r for r in await db.source_records()
-            if r["kind"] == "page" or r["source"] in (books_from if r["kind"] in ("work", "holding") else people_from)]
+    return works.readings() + [
+        r for r in await db.source_records()
+        if r["kind"] == "page" or r["source"] in (books_from if r["kind"] in ("work", "holding") else people_from)]
 
 
 async def _store(db, name: str, source_id: int, pages: ByPage, license: Optional[str], credit: Dict[str, str], default: str,

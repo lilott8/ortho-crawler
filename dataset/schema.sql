@@ -168,6 +168,11 @@ CREATE TABLE work_topic (
 );
 CREATE TABLE work_level (fact TEXT PRIMARY KEY REFERENCES fact(id), work TEXT NOT NULL REFERENCES work(id),
                          level TEXT NOT NULL CHECK (level IN ('first', 'further', 'advanced')));
+CREATE TABLE edition (
+    fact TEXT PRIMARY KEY REFERENCES fact(id), work TEXT NOT NULL REFERENCES work(id), title TEXT NOT NULL CHECK (title != ''),
+    read_at TEXT NOT NULL CHECK (read_at LIKE 'https://%'), language TEXT,
+    rights TEXT NOT NULL CHECK (rights IN ('public_domain', 'copyright', 'unknown'))
+);
 
 CREATE INDEX name_person ON name (person);
 CREATE INDEX life_event_person ON life_event (person);

@@ -61,6 +61,7 @@
  "work_kind": {"": "What sort of writing it is.", "fact": "The fact's id.", "work": "The work's id.", "kind": "From the list of kinds. other: something else, novels among them."},
  "work_topic": {"": "What a work is about.", "fact": "The fact's id.", "work": "The work's id.", "topic": "The topic's id.", "depth": "main (it is about this) or part (a part of it is). Blank: unknown."},
  "work_level": {"": "Where to begin.", "fact": "The fact's id.", "work": "The work's id.", "level": "first (needs nothing else), further or advanced."},
+ "edition": {"": "Where a work can be read for free.", "fact": "The fact's id.", "work": "The work's id.", "title": "Its title there.", "read_at": "The address.", "language": "Language code of what is there.", "rights": "public_domain (in the United States, as the site says), copyright or unknown."},
  "topic": {"": "Our own list of subjects, in everyday words.", "id": "Permanent.", "name": "The name to show.", "meaning": "What we mean by it, in one sentence."},
  "topic_name": {"": "Other names, and how people ask about it.", "topic": "The topic's id.", "text": "The words."},
  "topic_heading": {"": "What libraries and Wikidata call it.", "topic": "The topic's id.", "scheme": "lcsh (Library of Congress subject headings) or wikidata.", "value": "The heading, or the Wikidata id."},
