@@ -11,12 +11,13 @@ import json
 import os
 import re
 from collections import Counter
-from typing import Dict, Iterable, List, Optional, Tuple
+from typing import Dict, Iterable, List, NamedTuple, Optional, Tuple
 
 import dataset
 import works as library
 
 PATH = os.path.join(dataset.HERE, "topics.jsonl")
+QUESTIONS = os.path.join(dataset.HERE, "questions.jsonl")
 LINKS = ("broader", "related", "caution")
 _FIELDS = {"id", "name", "meaning", "wordings", "title_words", "headings", *LINKS, "article"}
 # What a library may add to a heading without making it about something else.
@@ -144,3 +145,51 @@ def find(question: str, topics: Iterable[dict]) -> List[str]:
             if f" {words} " in said:
                 found[t["id"]] = max(found.get(t["id"], (0, 0)), (len(words.split()), len(words)))
     return sorted(found, key=lambda id_: ([-n for n in found[id_]], id_))
+
+
+# --- How good are they? ------------------------------------------------------------
+
+_LEVEL, _STATUS, _DEPTH = {"first": 0}, {"accepted": 0, "imported": 1}, {"main": 0, "part": 1}
+TOPICS, BOOKS = 3, 10           # how far down somebody looks
+
+
+def books(topic_ids: Iterable[str], records: Iterable[dict]) -> List[str]:
+    """The works about one of these topics, the best first. What is only suggested doesn't count."""
+    wanted, best, level, title = set(topic_ids), {}, {}, {}
+    for r in records:
+        if r["record"] == "work":
+            title[r["id"]] = r["title"]
+        elif r["record"] == "work_level" and r["status"] in _STATUS:
+            level[r["work"]] = min(level.get(r["work"], 1), _LEVEL.get(r["level"], 1))
+        elif r["record"] == "work_topic" and r["topic"] in wanted and r["status"] in _STATUS:
+            rank = (_STATUS[r["status"]], _DEPTH.get(r.get("depth"), 2))
+            best[r["work"]] = min(best.get(r["work"], rank), rank)
+    return sorted(best, key=lambda w: (level.get(w, 1), best[w], title[w].casefold(), w))
+
+
+class Score(NamedTuple):
+    passed: int                 # without the questions held out, like ``of``
+    of: int
+    rows: List[dict]            # {question, approved, held_out, found, book, passed}
+
+
+def questions(path: str = QUESTIONS) -> List[dict]:
+    with open(path, encoding="utf-8") as fh:
+        return [json.loads(x) for x in fh if x.strip()]
+
+
+def score(asked: Iterable[dict], topics: List[dict], records: List[dict]) -> Score:
+    """``topics``: those that count. A question passes if one of its topics is among the first three
+    found, and one of its books among the first ten those topics lead to."""
+    names, rows = {t["id"]: t["name"] for t in topics}, []
+    scheme = {"id.loc.gov": "loc.gov"}
+    work = {(r["scheme"], r["value"]): r["work"] for r in records if r["record"] == "work_external_id"}
+    for q in asked:
+        found = find(q["question"], topics)[:TOPICS]
+        there = books(found, records)[:BOOKS]
+        refs = [ref.partition(":") for ref in q["books"]]
+        places = [there.index(w) + 1 for w in (work.get((scheme.get(s, s), v)) for s, _, v in refs) if w in there]
+        rows.append({"question": q["question"], "approved": q["approved"], "held_out": q["held_out"], "found": [names[t] for t in found],
+                     "book": min(places, default=None), "passed": bool(places) and bool({names[t] for t in found} & set(q["topics"]))})
+    counted = [r for r in rows if not r["held_out"]]
+    return Score(sum(r["passed"] for r in counted), len(counted), rows)

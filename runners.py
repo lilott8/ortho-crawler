@@ -62,7 +62,8 @@ RUNNERS: Dict[str, Runner] = {
     "icons": Runner("Icons", "Icon images whose license allows it.",
                     "icons.enabled", False, False, True),
     "notify": Runner("Notifications", "Today's feast and new-icon notices for followers."),
-    "stats": Runner("Coverage report", "Counts of saints, icons and claims. Changes nothing."),
+    "stats": Runner("Coverage report", "Counts of saints, icons and claims, and how many of our questions the books answer. "
+                    "Changes nothing.", None, True),
     "review": Runner("Review worklist", "What automation couldn't resolve. Changes nothing.",
                      None, True),
 }

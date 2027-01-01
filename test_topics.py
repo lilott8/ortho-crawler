@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import tempfile
 
 import curation
@@ -103,6 +104,56 @@ def test_only_approved_topics():
     b = made(records, {k: d for k, d in YES.items() if k != "topic:t000002"})
     assert not [r for r in b.records if r["record"] == "topic_link" and r["other_topic"] == "t000002"]
     assert made(records, {"topic:t000099": {"status": "approved", "says": "0" * 12}}).report["unused"] == ["topic:t000099"]
+
+
+def books_about(*rows, levels=(), names=()):
+    """Records of works: (number, title, topic, status, depth)."""
+    out = [{"record": "work", "id": f"w{n:06d}", "title": title} for n, title, *_ in {r[0]: r for r in rows}.values()]
+    out += [{"record": "work_external_id", "work": f"w{n:06d}", "scheme": "wikidata", "value": f"Q{n}"} for n in {r[0] for r in rows}]
+    out += [{"record": "work_topic", "work": f"w{n:06d}", "topic": t, "status": status, **({"depth": depth} if depth else {})}
+            for n, _, t, status, depth in rows]
+    return out + [{"record": "work_level", "work": f"w{n:06d}", "level": level, "status": "accepted"} for n, level in levels]
+
+
+def test_books():
+    one, two = "t000001", "t000003"
+    records = books_about((1, "D", one, "imported", None), (2, "C", one, "imported", "part"), (3, "B", one, "imported", "main"), (4, "A", one, "accepted", None),
+                          (5, "E", one, "imported", None), (6, "No", one, "suggested", "main"), (7, "Other", two, "accepted", "main"),
+                          (1, "D", two, "suggested", None), levels=[(5, "first"), (2, "advanced"), (6, "first")])
+    assert topics.books([one], records) == ["w000005", "w000004", "w000003", "w000002", "w000001"]
+    assert topics.books([one, two], records)[:3] == ["w000005", "w000007", "w000004"]
+    assert topics.books([], records) == []
+
+
+def test_score():
+    """Review focus: a question with "God" in it isn't answered by the topic God."""
+    records = books_about((1, "On the Incarnation", "t000001", "imported", None), (1, "On the Incarnation", "t000007", "imported", None),
+                          *((n, f"Book {n}", "t000003", "imported", None) for n in range(20, 31)), (40, "Tears", "t000006", "suggested", None))
+
+    def asked(question, names, *books, **more):
+        return {"question": question, "topics": names, "books": list(books), "approved": False, "held_out": False, **more}
+    why = asked("Why did God become a man?", ["Incarnation"], "wikidata:Q1")
+    got = topics.score([why], [GOD], records)
+    assert (got.passed, got.of) == (0, 1) and got.rows[0]["found"] == ["God"]
+    got = topics.score([why], ALL, records)
+    assert (got.passed, got.of) == (1, 1) and got.rows[0]["book"] == 1 and not got.rows[0]["approved"]
+    fast = asked("When do we keep a fast?", ["Fasting"], "wikidata:Q30")
+    assert topics.score([fast], ALL, records).passed == 0, "in place 11"
+    assert topics.score([{**fast, "books": ["wikidata:Q29"]}], ALL, records).passed == 1, "in place 10"
+    rich = asked("And the rich?", ["Rich"], "wikidata:Q40")
+    assert topics.score([rich], ALL, records).passed == 0, "only suggested"
+    assert topics.score([rich], ALL, [{**r, "status": "accepted"} if r.get("status") == "suggested" else r for r in records]).passed == 1
+    got = topics.score([why, {**why, "held_out": True}, {**fast, "held_out": True}], ALL, records)
+    assert (got.passed, got.of) == (1, 1) and [r["passed"] for r in got.rows] == [True, True, False]
+    assert topics.score([{**why, "books": ["wikidata:Q999"]}], ALL, records).rows[0]["book"] is None
+
+
+def test_the_questions():
+    lines = topics.questions()
+    assert len([q for q in lines if not q["held_out"]]) == 25
+    for q in lines:
+        assert q.keys() == {"question", "topics", "books", "approved", "held_out"} and q["topics"] and q["books"], q
+        assert all(re.fullmatch(r"(wikidata:Q|orthodoxwiki:|id\.loc\.gov:)\w+", b) for b in q["books"]), q
 
 
 def test_decisions_are_checked():
