@@ -17,6 +17,7 @@ from typing import Dict, Iterable, List, Optional, Tuple
 
 import curation
 import dataset_release
+import dataset_sources
 import saint_ids
 from dataset import FACTS, combinable, digest, fact_key, moved
 from dataset_build import Built, _follow_merges, build, passed
@@ -28,7 +29,7 @@ SAID = (*LIVE, "disputed")              # what a release would say; not what is 
 # Where a calendar is only known as a tradition, no church is named.
 _NO_CHURCH = {"eastern_orthodox", "slavic_tradition", "greek_tradition"}
 # What this page may write. App approvals and pairs go through the approval page.
-_MAY_SAVE = {"entry", "sainthood", "fact", "name", "place", "checked", "feast"}
+_MAY_SAVE = {"entry", "sainthood", "fact", "name", "place", "checked", "feast", "source"}
 
 
 # --- Icons: signed off like saints, though they aren't in the data set yet ---
@@ -78,6 +79,10 @@ class Model:
                  claims: List[dict], icons: List[dict], released: Dict[str, str]):
         self.built, self.decisions, self.known, self.icons = built, decisions, known, icons
         self.released = released
+        # Who and what a release would have: confirmed, and not resting on a source held back.
+        self.next = {r["id"]: r["name"] for r in dataset_release._public(built)
+                     if r["record"] == "person" and not r.get("merged_into")}
+        self.unsettled = dataset_release.unsettled(built)
         self.written = _follow_merges(decisions, known)
         self.passed = passed(decisions, known)
         self.arrived = defaultdict(list)    # fact id -> the ids it had under other saints
@@ -189,11 +194,19 @@ class Model:
                  "sources": sorted({e["source"] for e in f["evidence"]})}
                 for k in FACTS for f in self.by[k]]
 
+    def sources(self) -> List[dict]:
+        """Every source, on what terms we have it, and how much rests on it."""
+        facts = Counter(id_ for k in FACTS for f in self.by[k] if f["status"] != "rejected"
+                        for id_ in {e["source"] for e in f["evidence"]})
+        rows = [{**s, "facts": facts[s["id"]], "decision": self.decisions.get(f"source:{s['id']}"),
+                 "state": dataset_sources.standing({"license": s["license"]}, s)} for s in self.by["source"]]
+        return sorted(rows, key=lambda r: (r["id"] not in self.unsettled, -r["facts"], r["id"]))
+
     def queues(self, entries: List[dict], icons: List[dict], pairs: int) -> List[dict]:
         """What to do, most serious first. ``kind`` says what the items are."""
         saints = self.saints.values()
         confirmed = [s for s in saints if s["sainthood"] == "confirmed"]
-        lost = dataset_release.disappeared(self.released, {s["id"]: s for s in confirmed},
+        lost = dataset_release.disappeared(self.released, self.next,
                                            self.known, self.decisions)
         lost = [re.search(r"\(([sp]\d{6})\)$", x)[1] for x in lost]
 
@@ -204,8 +217,11 @@ class Model:
             return [s["id"] for s in confirmed if field in s["missing"]]
         found = [
             q("lost", "critical", "saint", "Would disappear from the next release",
-              "Released before, but no church is known to keep them now. This stops a release. If many "
+              "Released before, but no church is known to keep them now, or only a source you hold back. This stops a release. If many "
               "are listed, the calendar import is probably out of date.", lost),
+            q("licenses", "critical", "source", "Sources without a known license",
+              "Their facts are used and flagged. A release waits until you choose to show or hold each one.",
+              list(self.unsettled)),
             q("unused", "critical", "decision", "Decisions that match nothing any more",
               "What they were about was renamed or is gone, so they do nothing.", self.built.report["unused"]),
             q("disputed", "serious", "saint", "Disputed facts",
@@ -255,7 +271,7 @@ class Model:
         saints = list(self.saints.values())
         confirmed = [s for s in saints if s["sainthood"] == "confirmed"]
         facts = [f for k in FACTS for f in self.by[k]]
-        now = {s["id"]: s["name"] for s in confirmed}
+        now = self.next
         titles = {"feast": "Feast day", "names": "Other names", "text": "Life", "wikidata": "Wikidata id",
                   "icon": "Approved icon", "church": "A named church", "repose": "Date of repose",
                   "birth": "Date of birth", "place": "Place", "type": "Type of saint"}
@@ -520,6 +536,6 @@ class Site:
         with self.lock:
             m = self.current()
             entries, icons = m.entries(), m.icon_rows()
-            return {"saints": list(m.saints.values()), "entries": entries, "icons": icons,
+            return {"saints": list(m.saints.values()), "entries": entries, "icons": icons, "sources": m.sources(),
                     "places": list(m.place.values()), "queues": m.queues(entries, icons, pairs),
                     "overview": m.overview(icons), "error": self.error}

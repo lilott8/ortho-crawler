@@ -192,8 +192,8 @@ function calendar() {
 
 // ---- overview ----
 function overview() {
-  const o = D.overview, all = o.sainthood.confirmed ?? 0, r = o.release, lost = D.queues.find(q => q.id === "lost");
-  const blocked = D.error || lost, checked = o.state.checked ?? 0;
+  const o = D.overview, all = o.sainthood.confirmed ?? 0, r = o.release, lost = D.queues.find(q => q.id === "lost"), flagged = D.queues.find(q => q.id === "licenses");
+  const blocked = D.error || lost || flagged, checked = o.state.checked ?? 0;
   const confirmed = more => url("saints", { sainthood: "confirmed", ...more });
   const card = (title, sub, ...body) => h("section.card", {}, h("div", {}, h("h2", {}, title), sub && h("p.soft.small", {}, sub)), ...body);
   return h("div.stack", {},
@@ -202,6 +202,7 @@ function overview() {
         h("a.push", { href: "#/release" }, "What would change")),
       D.error && h("p", {}, D.error.split("\n")[0]),
       lost && h("p", {}, `${n(lost.items.length)} saints of the last release would disappear. `, h("a", { href: "#/todo/lost" }, "See who")),
+      flagged && h("p", {}, `Nobody knows the license of ${flagged.items.join(" and ")}. `, h("a", { href: "#/sources" }, "Choose to show or hold them")),
       h("p.soft.small", {}, `Last release ${n(r.last)} saints, next ${n(r.next)}.`)),
     h("div.grid", {},
       h("section.card", {}, h("h2", {}, "Checked by you"), h("div.hero", {}, n(checked)), h("p.soft", {}, `of ${n(all)} confirmed saints, ${pct(checked, all)}`),
@@ -237,14 +238,14 @@ function release() {
     rows.length ? h("div.tight", { style: "max-height:460px;overflow:auto" }, rows) : h("p.soft", {}, empty));
   return h("div.stack", {}, h("h1", {}, "What the next release changes"),
     h("p.soft", {}, `Compared with the ${n(r.last)} saints in dataset/released.txt.`),
-    h("p", {}, "Make it with ", h("code", {}, "main.py dataset --version …"), ". Before passing one on, a license for the facts and orthocal's permission are still open (README)."),
+    h("p", {}, "Make it with ", h("code", {}, "main.py dataset --version …"), ". It waits until every source without a known license is settled under ", h("a", { href: "#/sources" }, "Sources"), "."),
     h("div.grid", {}, list("New", r.added.map(id => h("a", { href: "#/saint/" + id }, S[id].name)), "Nobody."),
       list("Gone", r.gone.map(([id, name]) => h("a", { href: "#/saint/" + id }, name)), "Nobody."),
       list("Renamed", r.renamed.map(([id, a, b]) => h("a", { href: "#/saint/" + id }, `${a} → ${b}`)), "Nobody.")));
 }
 
 // ---- to do, and walking through a list ----
-const queueLink = q => q.kind === "pairs" ? "/approve#pair" : "#/todo/" + q.id;
+const queueLink = q => q.kind === "pairs" ? "/approve#pair" : q.kind === "source" ? "#/sources" : "#/todo/" + q.id;
 const pageOf = { saint: id => "#/saint/" + id, entry: id => "#/entry/" + id, icon: id => "#/icon/" + id };
 const nameOf = (kind, id) => kind === "entry" ? E[id]?.title : kind === "icon" ? I[id]?.name : S[id]?.name ?? D.overview.release.gone.find(g => g[0] === id)?.[1] ?? id;
 function start(id, random) {
@@ -291,6 +292,22 @@ function more(box, rows, draw, numbered) {
 
 // ---- browse ----
 const uniq = xs => [...new Set(xs)].filter(Boolean).sort();
+const SOURCE = { undecided: "waits for you", shown: "shown, labeled", held: "held back", yes: "yes", no: "no, refused" };
+function settle(s) {
+  const d = s.decision ?? {};
+  ask(`May we release what ${s.name} gives?`, [
+    { id: "may_release", label: "Answer", node: choose([["unknown", "Not known yet"], ["yes", "Yes"], ["no", "No"]], s.may_release) },
+    { id: "show", label: "Until we know", node: choose([["true", "Show it, labeled “license unknown”"], ["false", "Hold it back"]], String(s.show ?? true)) },
+    { id: "license", label: "If yes: license", optional: true, value: s.license === "unknown" ? "" : s.license, hint: "CC-BY-4.0" },
+    { id: "credit", label: "If yes: credit to show", optional: true, value: s.credit },
+    { id: "by", label: "If yes: who gave permission", optional: true, value: d.by },
+    { id: "terms", label: "If yes or no: the terms, or the answer", optional: true, node: area(d.terms ?? s.terms ?? "") }], v => {
+    const said = { yes: ["license", "credit", "by", "terms"], no: ["terms"], unknown: [] }[v.may_release];
+    const e = { may_release: v.may_release, on: today(), ...Object.fromEntries(said.filter(k => v[k]).map(k => [k, v[k]])) };
+    if (v.may_release === "unknown") e.show = v.show === "true";
+    return save({ decisions: { ["source:" + s.id]: e } }, `Settled: ${s.name}`);
+  }, "Everything from this source follows at once. Who gave permission stays in your decisions and isn't released. A no also takes its feast days and names out of the app's next export.");
+}
 const LISTS = {
   saints: { title: "Saints", rows: () => D.saints, text: s => [s.name, s.id, s.qid, ...s.names].join(" "), open: s => ["saint", s.id],
     filters: { sainthood: [["confirmed", "candidate", "not_a_saint"], (s, v) => s.sainthood === v], state: [["checked", "changed", "unchecked"], (s, v) => s.state === v],
@@ -312,6 +329,12 @@ const LISTS = {
     filters: { state: [["checked", "changed", "unchecked", "undecided", "rejected", "held"], (i, v) => i.state === v], source: [() => uniq(D.icons.map(i => i.source)), (i, v) => i.source === v],
       license: [() => uniq(D.icons.map(i => i.license || "none")), (i, v) => (i.license || "none") === v] },
     columns: [["Name", i => i.name], ["State", i => i.state], ["License", i => i.license]] },
+  sources: { title: "Sources", rows: () => D.sources, text: s => [s.name, s.id, s.license, s.terms].join(" "),
+    filters: { state: [Object.keys(SOURCE), (s, v) => s.state === v] },
+    columns: [["Source", s => s.name, s => h("div", {}, s.url ? out(s.url, s.name) : s.name, s.terms && h("p.soft.small", {}, s.terms))], ["License", s => s.license],
+      ["In a release", s => s.state, s => chip(s.state === "yes" ? "approved" : s.state === "no" ? "rejected" : "undecided", SOURCE[s.state])],
+      ["Facts", s => s.facts, s => h("a", { href: url("facts", { source: s.id }), style: "white-space:nowrap" }, n(s.facts))], ["Checked", s => s.checked ?? "never", s => h("span", { style: "white-space:nowrap" }, s.checked ?? "never")],
+      ["", () => "", s => h("div.row", {}, s.id !== "decisions" && h("button.quiet", { onclick: () => settle(s) }, "Settle…"), s.decision && h("button.quiet", { onclick: () => undo("source:" + s.id) }, "Undo"))]] },
 };
 function browse(page, args) {
   // Without filters in the address, those last chosen here. The search text isn't kept.
@@ -322,7 +345,7 @@ function browse(page, args) {
   const find = h("input", { type: "search", placeholder: "Search", "aria-label": "Search", value: args.q ?? "", oninput: draw });
   const picks = Object.entries(spec.filters).map(([key, [options]]) => {
     const node = options ? h("select", { "aria-label": cap(key) }, h("option", { value: "" }, `${cap(key)}: any`),
-      (typeof options === "function" ? options() : options).map(o => h("option", { value: o }, cap(LABEL[o] || (page === "facts" && KIND[o]) || D.overview.fields.find(f => key === "missing" && f.id === o)?.title || o))))
+      (typeof options === "function" ? options() : options).map(o => h("option", { value: o }, cap((page === "sources" && SOURCE[o]) || LABEL[o] || (page === "facts" && KIND[o]) || D.overview.fields.find(f => key === "missing" && f.id === o)?.title || o))))
       : h("input", { placeholder: "Day, MM-DD", "aria-label": "Day, MM-DD", size: 12 });
     node.value = args[key] ?? "";
     node.addEventListener("input", () => { localStorage.setItem(kept, JSON.stringify(Object.fromEntries(picks.map(([k, p]) => [k, p.value])))); draw(); });
@@ -483,7 +506,7 @@ async function saint(id) {
   catch (e) { return h("div.stack", {}, h("h1", {}, nameOf("saint", id)), h("p", {}, "Isn't in the data set any more. ", e.message), h("div.row", {}, walker("saint", id))); }
   current = s;
   const of = kind => s.facts.filter(f => f.record === kind), d = s.decided;
-  const evidence = f => h("p.soft.small", {}, f.evidence.map((e, i) => [i ? " · " : "", e.supports === false ? "against: " : "", out(e.locator, e.source), ` ${e.retrieved}`]));
+  const evidence = f => h("p.soft.small", {}, f.evidence.map((e, i) => [i ? " · " : "", e.supports === false ? "against: " : "", out(e.locator, e.source), ` ${e.retrieved}`, e.license === "unknown" && [" ", chip("undecided", "license unknown")]]));
   const about = f => [f.note && h("p.small", {}, "Note: ", linked(f.note)), f.arrived.map(a => h("p.small", {}, "Moved here from ", linked(a.saint)))];
   const whose = f => f.arrived.length ? f.arrived.map(a => h("button.quiet", { onclick: () => undo(a.key, a.undo) }, "Move back"))
     : f.person === s.id && f.status !== "rejected" && !f.evidence.some(e => e.locator.startsWith("feast:")) && h("button.quiet", { onclick: () => moveFact(f, s) }, "Someone else’s…");
@@ -715,7 +738,7 @@ async function runLog(id) {
 }
 
 // ---- pages ----
-const NAV = [["", "Overview"], ["todo", "To do"], ["saints", "Saints"], ["entries", "Calendar"], ["facts", "Facts"], ["icons", "Icons"], ["release", "Release"], ["history", "History"], ["runners", "Runners"]];
+const NAV = [["", "Overview"], ["todo", "To do"], ["saints", "Saints"], ["entries", "Calendar"], ["facts", "Facts"], ["icons", "Icons"], ["sources", "Sources"], ["release", "Release"], ["history", "History"], ["runners", "Runners"]];
 const PARENT = { saint: "saints", entry: "entries", icon: "icons" };
 let shown = 0;
 async function show() {

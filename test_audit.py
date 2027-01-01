@@ -74,6 +74,26 @@ def test_queues():
         assert sum(o["traditions"].values()) == o["sainthood"]["confirmed"] == o["release"]["next"]
 
 
+def test_sources():
+    with tempfile.TemporaryDirectory() as d:
+        s = site(d)
+        assert queue(s, "licenses") == ["orthocal.info"]
+        rows = {r["id"]: r for r in s.summary(0)["sources"]}
+        assert next(iter(rows)) == "orthocal.info" and rows["orthocal.info"]["facts"] > 5
+        assert (rows["orthocal.info"]["state"], rows["wikidata"]["state"]) == ("undecided", "yes")
+        assert rows["patristic.io"]["facts"] == 0, "can be answered before anything is collected"
+        refused(s, {"source:orthocal.info": {"may_release": "yes", "on": "2027-01-05"}}, "license")
+        refused(s, {"source:nowhere": {"may_release": "unknown", "show": True, "on": "2027-01-05"}}, "matches nothing")
+        s.save({"source:orthocal.info": {"may_release": "unknown", "show": False, "on": "2027-01-05"}})
+        assert not queue(s, "licenses")
+        assert next(r for r in s.summary(0)["sources"] if r["id"] == "orthocal.info")["state"] == "held"
+    with tempfile.TemporaryDirectory() as d:
+        s = site(d, released="s000005 Pionius\n", **{
+            "source:orthocal.info": {"may_release": "unknown", "show": False, "on": "2027-01-05"}})
+        assert queue(s, "lost") == ["s000005"], "nobody else keeps him"
+        assert s.summary(0)["overview"]["release"]["next"] == 1, "Nicholas, by hand"
+
+
 def test_sign_off():
     with tempfile.TemporaryDirectory() as d:
         s = site(d)
