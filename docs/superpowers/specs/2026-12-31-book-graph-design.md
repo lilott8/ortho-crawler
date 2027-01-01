@@ -1,7 +1,8 @@
 # Books, authors and influence as a graph
 
-Status: **awaiting approval** of three additions the owner asked for on 2026-12-31: permanent ids,
-topics that can answer a plain question, and licensing and credit on everything. Nothing is built.
+Status: **approved 2026-12-31.** Nothing is built. Two things come before its first plan: the new
+structure for the whole data set (`2026-12-31-dataset-structure-note.md`), and the result of the
+Origen pilot (`2026-12-31-origen-pilot-design.md`, branch `worktree-compare-saints`).
 
 **Why:** to trace how Orthodox thought passed from writer to writer and from book to book, with
 the saints already collected as part of the same graph. (The purpose is our reading of the
@@ -155,6 +156,14 @@ An end is a person or a work. **The arrow always points from the one who gave to
 received**, whatever way round the source puts it, so one walk follows influence through time.
 `contact` has no direction.
 
+Two optional fields, allowed only with a passage as evidence:
+
+- `about`: the topic that was passed on. It joins the fact's id
+  (`link:w000001:quoted_by:w000009:t000003`), because one book can take one idea from another and
+  reject a second.
+- `reception`: `adopted`, `adapted` or `rejected`, by the one who received it. Without it, someone who
+  carried an idea on looks the same as someone who used its language to refute it.
+
 | Type | Example | Influence? |
 |---|---|---|
 | `influenced` | Plato → Origen | yes |
@@ -165,8 +174,9 @@ received**, whatever way round the source puts it, so one walk follows influence
 | `contact` | met, wrote to, knew of, baptized, succeeded in office | no |
 
 **A link whose only evidence is an editor's is kept but never counts as influence.** Links from
-patristic.io and Wikidata start as `imported`, or `disputed` when the source says so. Everything we
-read out of text starts as `suggested`. A person's decision always wins and survives a new import.
+Wikidata start as `imported`, or `disputed` when it says so. Links from patristic.io and everything
+we read out of text start as `suggested`. patristic.io's are leads to check in the text they cite: its
+Basil → Evagrius link rests only on Basil ordaining him a reader. A person's decision always wins and survives a new import.
 
 A quotation between books also connects their authors. That is worked out when asked, not stored.
 
@@ -256,7 +266,7 @@ A failed request may leave something out, but never removes what an earlier run 
    categories. Then read authors, lists of works and influence sentences from saved pages.
    Everything read from prose is `suggested`: lists also name books *about* the person, and some
    sentences deny the link ("that he was a personal disciple of … is improbable").
-2. **patristic.io.** Two files. Its citations become the place of each link.
+2. **patristic.io.** Two files. All links are `suggested`, with its citations as the place to check.
 3. **Wikidata.** For known authors: works, editions, kinds, teachers, influences, other IDs.
 4. **Library of Congress.** Only `id.loc.gov`, one request per 3 seconds as its robots.txt asks.
    Ask by ID where Wikidata gives one. The main loc.gov search returned insurance reports.
@@ -282,8 +292,7 @@ from links a person adds by hand.
 
 Decisions go in `decisions.jsonl` like all others, and the review queues in the existing site:
 suggested links, pairs of people, pairs of books, books with two kinds. A person can also add a
-link, with its source. Decisions
-name records and facts by the permanent ids above, never by row numbers.
+link, with its source. Decisions name records and facts by the permanent ids above, never by row numbers.
 
 ## Licensing and credit
 
@@ -334,7 +343,8 @@ A release gets its own design.
 
 ## Order of work
 
-Each step gets its own plan. **First plan:** ids, sources with licenses, the tables, steps 1
+The first plan waits for the pilot. If the pilot fails, this shrinks to a reading list by topic, which
+needs no influence links. Each step gets its own plan. **First plan:** ids, sources with licenses, the tables, steps 1
 and 2, and the review queue for suggested links. That alone gives a checked graph of people. Then
 step 3; then the topic list and the 25 questions together with step 4; then 5 and 6. The
 visualization follows as a new design.
