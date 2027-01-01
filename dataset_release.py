@@ -19,6 +19,7 @@ import curation
 import dataset
 import dataset_sources
 import saint_ids
+import topics
 from dataset_build import Built, build, confirmed, included
 from orthocal import clean_commemoration
 
@@ -273,7 +274,7 @@ async def run_dataset(db, out_dir: str, decisions_path: str, ids_path: str, vers
     works_path = saint_ids.works_path(ids_path)
     built = build(await db.all_saint_names(include_merged=True), await db.dataset_claims(),
                   await db.export_saints(), decisions, known, await db.audit_icons(),
-                  await db.source_records() if records is None else records, saint_ids.load(works_path, "w"))
+                  await db.source_records() if records is None else records, saint_ids.load(works_path, "w"), topics.load())
     load(built.records, ":memory:").close()            # the hidden ones must be right too
     flagged = unsettled(built)
     if flagged:

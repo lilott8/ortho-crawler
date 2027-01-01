@@ -194,6 +194,13 @@ def _check_work(ident: str, d: dict) -> None:
         raise ValueError("say which book it is (is: an id like w000001), or new: true, or nobook: true")
 
 
+def _check_topic(ident: str, d: dict) -> None:
+    """``says`` is the digest of the topic's line, so that a changed one is looked at again."""
+    _status(APPROVED, REJECTED)(ident, d)
+    if not (re.fullmatch(r"t\d{6}", ident) and re.fullmatch(r"[0-9a-f]{12}", str(d.get("says")))):
+        raise ValueError("a topic needs its id, like t000001, and the digest of what it says")
+
+
 def _check_name(ident: str, d: dict) -> None:
     if not _is_saint_id(ident):
         raise ValueError("a name needs a saint id, like s000001")
@@ -251,7 +258,7 @@ _QID = re.compile(r"Q[1-9]\d*")
 _KINDS = {"saint": _check_item, "icon": _check_icon, "pair": _check_pair, "feast": _check_feast, "nofeast": _check_nofeast,
           "qid": _check_qid(), "owiki": _check_owiki, "orthocal": _check_qid(),
           "entry": _check_entry, "sainthood": _check_sainthood, "fact": _check_fact,
-          "name": _check_name, "person": _check_person, "work": _check_work,
+          "name": _check_name, "person": _check_person, "work": _check_work, "topic": _check_topic,
           "place": _check_place, "source": _check_source, "checked": _check_checked}
 
 

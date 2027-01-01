@@ -32,9 +32,9 @@ def holding(n, title, by, library_id="n1", *headings):
                                       "headings": list(headings)}, f"https://id.loc.gov/authorities/names/{library_id}")
 
 
-def made(records, known=(), people=(), **decisions):
+def made(records, known=(), people=(), lines=(), **decisions):
     saints, claims, bios, given = example()
-    b = build(saints, claims, bios, {**given, **decisions}, list(people), (), records, known_works=list(known))
+    b = build(saints, claims, bios, {**given, **decisions}, list(people), (), records, list(known), lines)
     load(b.records)
     return b
 

@@ -19,6 +19,7 @@ import dataset_sources
 import oca
 import people as crowd
 import saint_ids
+import topics as our_topics
 import works as library
 from dataset import LISTS, combinable, contains, digest, fact_key, in_order, moved
 from dedupe import is_group, maybe_known, read_name
@@ -206,7 +207,8 @@ def included(people: Iterable[dict], facts: Iterable[dict]) -> List[dict]:
 
 def build(saints: List[dict], claims: List[dict], bios: List[dict],
           decisions: Dict[str, dict], known_ids: List[dict], icons: Iterable[dict] = (),
-          source_records: Iterable[dict] = (), known_works: List[dict] = ()) -> Built:
+          source_records: Iterable[dict] = (), known_works: List[dict] = (),
+          topics: List[dict] = ()) -> Built:
     source_records, known_works = list(source_records), list(known_works)
     corrections = curation.corrections(decisions)
     row = {s["id"]: s for s in saints}
@@ -284,7 +286,12 @@ def build(saints: List[dict], claims: List[dict], bios: List[dict],
     shelved = library.gather(source_records, {**{crowd.WIKIDATA + row[i]["qid"]: sid_at[i] for i in chosen if row[i]["qid"]},
                                               **place_of}, known_works, decisions)
     used |= shelved.used
-    books = set(shelved.work_of.values())
+    books, topics = set(shelved.work_of.values()), list(topics)
+    here = our_topics.approved(topics, decisions)
+    there = {t["id"] for t in here}
+    used |= {k for t in topics for k in decisions if k == f"topic:{t['id']}"
+             # What was said of a topic that waits to be approved waits with it.
+             or t["id"] not in there and k.startswith("fact:work_topic:") and k.endswith(f":{t['id']}")}
     known = saint_ids.current(known_ids + known_works + shelved.new_ids)
     written.update(_follow_merges(decisions, known))
 
@@ -352,6 +359,7 @@ def build(saints: List[dict], claims: List[dict], bios: List[dict],
                 continue
             if all(r[f] in ids for f in ("person", "other_person") if f in r) and \
                     r.get("commemoration") in listed | {None} and r.get("work") in books | {None} and \
+                    r.get("topic") in there | {None} and \
                     (r["record"] != "link" or r["person"] != r["other_person"]):      # joined since
                 used.add(key)
                 facts[about] = {"status": "accepted", **r, "evidence": list(r["evidence"])}
@@ -426,9 +434,10 @@ def build(saints: List[dict], claims: List[dict], bios: List[dict],
             for role in v.get("roles", ()):
                 fact("role", e, status, person=sid, **{"office": None, "since": None, "until": None, **role})
 
-    # What they wrote.
-    plain += shelved.plain
-    for kind, e, status, fields in shelved.facts:
+    # What they wrote, and what about.
+    plain += shelved.plain + our_topics.records(here)
+    about, no_topic = our_topics.about(shelved, topics, here)
+    for kind, e, status, fields in shelved.facts + about:
         fact(kind, e, status, **fields)
 
     # Facts found to be another one in other words: that one takes over their evidence.
@@ -547,7 +556,7 @@ def build(saints: List[dict], claims: List[dict], bios: List[dict],
                            "name": clean_commemoration(last) or last,
                            "sainthood": sainthood[into], "merged_into": into})
     report["unused"] = [k for k in decisions
-                        if k.partition(":")[0] in ("entry", "sainthood", "fact", "name", "checked", "person", "work")
+                        if k.partition(":")[0] in ("entry", "sainthood", "fact", "name", "checked", "person", "work", "topic")
                         and not k.startswith("checked:icon:") and k not in used]
 
     # Approved icons, and what they show. Only the license gate lets one through.
@@ -578,5 +587,5 @@ def build(saints: List[dict], claims: List[dict], bios: List[dict],
     report["unused"] += [k for k in decisions if k.startswith("source:") and k[len("source:"):] not in sources]
     report.update({**gathered.report, **shelved.report})
     return Built([*sources.values()] + people + plain + [facts[k] for k in sorted(facts)], new_ids,
-                 {k: sorted(set(v)) for k, v in report.items()},
+                 {**{k: sorted(set(v)) for k, v in report.items()}, "no_topic": no_topic},
                  {p["id"] for p in people if decision("name", p["id"])}, gathered.undecided, shelved.new_ids, shelved)

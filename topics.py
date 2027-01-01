@@ -1,0 +1,146 @@
+"""Our own topics, in everyday words: which books are about them, and which a question means.
+
+``dataset/topics.jsonl`` has one on each line. Somebody has to approve it (``topic:<id>``) before
+it counts, and again when the line changes. A library's or Wikidata's heading that belongs to a topic gives
+a book that topic; a title only suggests it. Pure, but for ``load``. Self-check: test_topics.py
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+from collections import Counter
+from typing import Dict, Iterable, List, Optional, Tuple
+
+import dataset
+import works as library
+
+PATH = os.path.join(dataset.HERE, "topics.jsonl")
+LINKS = ("broader", "related", "caution")
+_FIELDS = {"id", "name", "meaning", "wordings", "title_words", "headings", *LINKS, "article"}
+# What a library may add to a heading without making it about something else.
+_MORE = {"early works to 1800", "history", "history of doctrines", "christianity", "orthodox eastern church", "biblical teaching", "sermons"}
+
+
+def load(path: str = PATH) -> List[dict]:
+    """Every topic. ValueError if one can't be right: the owner edits this file by hand."""
+    with open(path, encoding="utf-8") as fh:
+        lines = [json.loads(x) for x in fh if x.strip()]
+    ids, said = [t["id"] for t in lines], {}
+
+    def need(ok, t: dict, what: str) -> None:
+        if not ok:
+            raise ValueError(f"{path}, {t['id']}: {what}")
+
+    def once(t: dict, text: str) -> None:
+        need(said.setdefault(text, t["id"]) == t["id"], t, f"{text!r} belongs to {said[text]} already")
+    for n, t in enumerate(lines):
+        need(re.fullmatch(r"t\d{6}", t["id"]) and (not n or ids[n - 1] < t["id"]), t, "ids must be unique and in order")
+        need(t.keys() == _FIELDS, t, f"needs these fields: {', '.join(sorted(_FIELDS))}")
+        need(re.fullmatch(r"[^.?!]+\.", t["meaning"]), t, "the meaning must be one sentence")
+        for x in {library.plain(w) for w in (t["name"], *t["wordings"])}:
+            once(t, x)
+        for h in t["headings"]:
+            need(h.startswith(("lcsh:", "wikidata:Q")), t, f"{h!r} must start with lcsh: or wikidata:")
+            once(t, _plain_heading(h))
+        for other in (x for kind in LINKS for x in t[kind]):
+            need(other in ids, t, f"there is no topic {other}")
+            need(other != t["id"], t, "a topic can't lead to itself")
+    above = {t["id"]: set(t["broader"]) for t in lines}
+    for t in lines:
+        seen, todo = set(), list(above[t["id"]])
+        while todo:
+            x = todo.pop()
+            if x not in seen:
+                seen.add(x)
+                todo += above[x]
+        need(t["id"] not in seen, t, "its broader topics lead back to it: a circle")
+    return lines
+
+
+def approved(lines: Iterable[dict], decisions: Dict[str, dict]) -> List[dict]:
+    """Those somebody approved as they stand now."""
+    return [t for t in lines if decisions.get(f"topic:{t['id']}", {}) .get("status") == "approved"
+            and decisions[f"topic:{t['id']}"]["says"] == dataset.digest(t)]
+
+
+def records(lines: List[dict]) -> List[dict]:
+    """For the data set. A link to a topic that isn't here is left out."""
+    here = {t["id"] for t in lines}
+    out = [{"record": "topic", "id": t["id"], "name": t["name"], "meaning": t["meaning"]} for t in lines]
+    for t in lines:
+        out += [{"record": "topic_name", "topic": t["id"], "text": w} for w in dict.fromkeys(t["wordings"])]
+        out += [{"record": "topic_heading", "topic": t["id"], "scheme": scheme, "value": value}
+                for scheme, _, value in (h.partition(":") for h in t["headings"])]
+        out += [{"record": "topic_link", "topic": t["id"], "kind": kind, "other_topic": x}
+                for kind in LINKS for x in t[kind] if x in here]
+    return out
+
+
+# --- What a book is about ------------------------------------------------------
+
+def _plain_heading(text: str) -> str:
+    return re.sub(r"\s+", " ", text.removeprefix("lcsh:")).strip(" .").casefold()
+
+
+def _by_heading(topics: Iterable[dict]) -> Dict[str, str]:
+    return {_plain_heading(h): t["id"] for t in topics for h in t["headings"]}
+
+
+def _find_heading(heading: str, index: Dict[str, str]) -> Optional[str]:
+    parts = [p.strip(" .") for p in _plain_heading(heading).split("--")]
+    for n in range(len(parts), 0, -1):          # the closest first
+        found = index.get("--".join(parts[:n]))
+        if found:
+            return found if n == len(parts) or parts[n] in _MORE else None
+    return None
+
+
+def of_heading(heading: str, topics: Iterable[dict]) -> Optional[str]:
+    """The topic a heading of the Library of Congress, or ``wikidata:Q…``, belongs to."""
+    return _find_heading(heading, _by_heading(topics))
+
+
+def _by_title(topics: Iterable[dict]) -> List[Tuple[str, str]]:
+    return [(f" {library.plain(w)} ", t["id"]) for t in topics for w in (t["name"], *t["title_words"])]
+
+
+def of_title(titles: Iterable[str], topics: Iterable[dict]) -> List[str]:
+    """Topics whose name or title words stand in one of the titles, as whole words."""
+    said, words = [f" {library.plain(x)} " for x in titles], _by_title(topics)
+    return sorted({id_ for word, id_ in words if any(word in x for x in said)})
+
+
+def about(books: library.Works, lines: List[dict], here: List[dict]) -> Tuple[List[tuple], List[str]]:
+    """(facts, as ``Works.facts``; headings of no topic, most frequent first). ``lines``: every topic,
+    ``here``: those that count."""
+    index, ids, facts, left = _by_heading(lines), {t["id"] for t in here}, [], Counter()
+    for work, said in sorted(books.headings.items()):
+        for scheme, value, e in said:
+            topic = _find_heading(value if scheme == "lcsh" else f"{scheme}:{value}", index)
+            if topic in ids:
+                facts.append(("work_topic", e, "imported", {"work": work, "topic": topic}))
+            elif not topic and scheme == "lcsh":
+                left[value.strip(" .")] += 1
+    kinds = {}
+    for kind, _, _, fields in books.facts:
+        if kind == "work_kind":
+            kinds.setdefault(fields["work"], set()).add(fields["kind"])
+    for work, names in sorted(books.titles.items()):
+        if kinds.get(work) != {"other"}:        # the title of a novel says little
+            facts += [("work_topic", e, "suggested", {"work": work, "topic": topic})
+                      for title, e in names for topic in of_title([title], here)]
+    return facts, [f"{heading}: {n}" for heading, n in sorted(left.items(), key=lambda x: (-x[1], x[0]))]
+
+
+# --- What a question is about ----------------------------------------------------
+
+def find(question: str, topics: Iterable[dict]) -> List[str]:
+    """Topics one of whose names or wordings stands in the question, the longest wording first."""
+    said, found = f" {library.plain(question)} ", {}
+    for t in topics:
+        for words in {library.plain(w) for w in (t["name"], *t["wordings"])}:
+            if f" {words} " in said:
+                found[t["id"]] = max(found.get(t["id"], (0, 0)), (len(words.split()), len(words)))
+    return sorted(found, key=lambda id_: ([-n for n in found[id_]], id_))

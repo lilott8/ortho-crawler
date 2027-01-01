@@ -20,6 +20,7 @@ import curation
 import dataset_release
 import dataset_sources
 import saint_ids
+import topics
 from dataset import FACTS, combinable, digest, fact_key, moved
 from dataset_build import Built, _follow_merges, build, passed
 
@@ -477,6 +478,7 @@ class Site:
 
     def __init__(self, decisions_path: str, ids_path: str):
         self.decisions_path, self.ids_path, self.works_path = decisions_path, ids_path, saint_ids.works_path(ids_path)
+        self.topics_path = topics.PATH
         self.released_path = os.path.join(os.path.dirname(os.path.abspath(ids_path)), "released.txt")
         self.lock = threading.RLock()       # also held for every write to the decisions file
         self.data, self.model, self.error, self._built_from = None, None, None, None
@@ -490,14 +492,14 @@ class Site:
     def _files(self) -> tuple:
         def stamp(path):
             return (os.stat(path).st_mtime_ns, os.stat(path).st_size) if os.path.exists(path) else None
-        return tuple(map(stamp, (self.decisions_path, self.ids_path, self.works_path, self.released_path)))
+        return tuple(map(stamp, (self.decisions_path, self.ids_path, self.works_path, self.released_path, self.topics_path)))
 
     def _try(self, decisions: Dict[str, dict], more_ids: Iterable[dict] = (), more_works: Iterable[dict] = ()) -> tuple:
         """(model, why it can't be released or None)"""
         saints, claims, bios, icons, records = self.data
         known = saint_ids.load(self.ids_path) + list(more_ids)
         works = saint_ids.load(self.works_path, "w") + list(more_works)
-        built = build(saints, claims, bios, decisions, known, icons, records, works)
+        built = build(saints, claims, bios, decisions, known, icons, records, works, topics.load(self.topics_path))
         error = None
         try:
             dataset_release.load(built.records, ":memory:").close()

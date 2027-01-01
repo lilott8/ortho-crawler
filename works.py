@@ -30,16 +30,22 @@ class Works(NamedTuple):
     new_ids: List[dict]                         # lines for saint_ids.append
     work_of: Dict[str, str]                     # reference -> work
     headings: Dict[str, List[Tuple[str, str, dict]]]       # work -> (scheme, value, evidence)
+    titles: Dict[str, List[Tuple[str, dict]]]   # work -> (title, evidence)
     undecided: List[dict]                       # pages nobody said are a book
     used: Collection[str]                       # decisions
     report: Dict[str, List[str]]
 
 
+def plain(text: str) -> str:
+    """Words without case, accents or punctuation. Latin's j and v are i and u."""
+    text = "".join(c for c in unicodedata.normalize("NFKD", text.casefold()) if not unicodedata.combining(c))
+    text = re.sub(r"(?<=\w)['’](?=\w)", "", text)           # who's
+    return " ".join(re.sub(r"[\W_]+", " ", text).replace("j", "i").replace("v", "u").split())
+
+
 def plain_title(text: str) -> str:
     """What two spellings of a title have in common."""
-    text = unicodedata.normalize("NFKD", text.split(" : ")[0].casefold())
-    text = "".join(c for c in text if not unicodedata.combining(c)).replace("j", "i").replace("v", "u")
-    words = re.sub(r"[^\w\s]|_", "", text).split()
+    words = plain(text.split(" : ")[0]).split()
     while len(words) > 1 and words[0] in _LEADING:
         words = words[1:]
     return " ".join(words)
@@ -179,12 +185,13 @@ def gather(records: List[dict], place_of: Dict[str, str], known: List[dict], dec
     # Ids, and what is said of each.
     order = sorted(good.values(), key=lambda f: _order(min(f, key=_order)))
     ids, new_ids = saint_ids.assign(known, [[as_key(x) for x in sorted(f, key=_order)] for f in order], "w")
-    plain, facts, work_of, headings, titles = [], [], {}, defaultdict(list), {}
+    plain, facts, work_of, headings, titles, called = [], [], {}, defaultdict(list), {}, {}
     for id_, family in zip(ids, order):
         family = sorted(family, key=_order)
         work_of.update(dict.fromkeys(family, id_))
         (title, _, _), *others = names(family)
         titles[id_] = title
+        called[id_] = [(text, e) for text, _, r in names(family) for e in _evidence(r)[:1]]
         plain.append({"record": "work", "id": id_, "title": title})
         refs = [x for x in family if x in said] + [r["value"]["ref"] for x in family for r in shelf.get(x, ())]
         for scheme, _, value in (x.partition(":") for x in dict.fromkeys(refs)):
@@ -212,7 +219,7 @@ def gather(records: List[dict], place_of: Dict[str, str], known: List[dict], dec
         into = saint_ids.final(final, id_)
         if into != id_ and into in titles:
             plain.append({"record": "work", "id": id_, "title": titles[into], "merged_into": into})
-    return Works(plain, facts, new_ids, work_of, {k: v for k, v in headings.items() if v},
+    return Works(plain, facts, new_ids, work_of, {k: v for k, v in headings.items() if v}, called,
                  sorted(undecided, key=lambda u: (u["title"], u["ref"])), used, report)
 
 
