@@ -17,6 +17,7 @@ from typing import Dict, List, Optional, Tuple
 from PIL import Image, ImageOps
 
 import curation
+import dataset_sources
 from storage import Storage
 
 log = logging.getLogger("ortho_scraper.export")
@@ -161,11 +162,23 @@ def write(entries: List[dict], links: List[Tuple[str, str]], path: str) -> None:
     os.replace(tmp, path)
 
 
+def without_refused(saints: List[dict], claims: List[dict], decisions: Dict[str, dict]) -> List[dict]:
+    """The saints without the feast days and names that only a source gives which told us no."""
+    refused = {s["id"] for s in dataset_sources.records(decisions, ()) if s["may_release"] == "no"}
+    given = {False: set(), True: set()}         # refused or not -> (saint, field, value)
+    for c in claims:
+        given[dataset_sources.of_claim(c["source"]) in refused].add((c["saint_id"], c["field"], c["value"]))
+    out = given[True] - given[False]
+    return [{**s, **{f: [v for v in s[f] if (s["id"], f, v) not in out] for f in ("feast_day", "alt_names")}}
+            for s in saints]
+
+
 async def run_export(db: Storage, output_path: str, decisions_path: str,
                      images_dir: str) -> None:
     decisions = curation.load(decisions_path)
+    saints = without_refused(await db.export_saints(), await db.dataset_claims(), decisions)
     entries, links = await asyncio.to_thread(
-        build, await db.export_saints(), await db.export_icons(), decisions, images_dir)
+        build, saints, await db.export_icons(), decisions, images_dir)
     write(entries, links, output_path)
     log.info("[export] wrote %s: %d saint(s), %d icon(s), %d link(s); images in %s",
              output_path, sum(e["category"] == "saint" for e in entries),

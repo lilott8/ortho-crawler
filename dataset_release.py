@@ -12,20 +12,18 @@ import os
 import re
 import shutil
 import sqlite3
-from typing import Dict, List
+from collections import Counter
+from typing import Callable, Dict, List, Set
 
 import curation
 import dataset
+import dataset_sources
 import saint_ids
-from dataset_build import Built, build
+from dataset_build import Built, build, confirmed
+from orthocal import clean_commemoration
 
 log = logging.getLogger("ortho_scraper.dataset")
 
-_SOURCES = [
-    {"title": "orthocal.info (MIT)", "path": "https://github.com/brianglass/orthocal-python"},
-    {"title": "Wikidata (CC0)", "path": "https://www.wikidata.org"},
-    {"title": "Wikipedia (texts, CC BY-SA 4.0)", "path": "https://en.wikipedia.org"},
-    {"title": "OrthodoxWiki (texts, CC BY-SA 2.5 and GFDL)", "path": "https://orthodoxwiki.org"}]
 _TYPES = {"INTEGER": "integer", "REAL": "number"}
 
 
@@ -37,21 +35,71 @@ def load(records: List[dict], path: str) -> sqlite3.Connection:
     return conn
 
 
-def _public(built: Built) -> List[dict]:
-    """The records of confirmed saints, without rejected facts."""
-    people = {r["id"]: r for r in built.records if r["record"] == "person"}
+def _title(text: str) -> str:
+    return clean_commemoration(text) or text
 
-    def shown(id_: str) -> bool:
+
+def _public(built: Built) -> List[dict]:
+    """The records of confirmed saints, without rejected facts, and without anything that
+    rests on a source which is held back or said no. Sources nobody settled yet still
+    count here: ``unsettled`` names them, and then there is no release."""
+    sources = {r["id"]: r for r in built.records if r["record"] == "source"}
+    facts, gone = [], set()
+    for r in built.records:
+        if "evidence" in r and r["status"] not in ("rejected", "suggested"):
+            left = [e for e in r["evidence"]
+                    if dataset_sources.standing(e, sources[e["source"]]) not in ("no", "held")]
+            if len(left) == len(r["evidence"]) or any(e.get("supports", True) for e in left):
+                facts.append({**r, "evidence": left})
+            elif r["record"] == "observance":
+                gone.add(r["commemoration"])
+    # An entry that no calendar is left to give goes too: its title is the calendar's words.
+    gone -= {f["commemoration"] for f in facts if f["record"] == "observance"}
+    facts = [f for f in facts if f.get("commemoration") not in gone]
+
+    people = {r["id"]: r for r in built.records if r["record"] == "person"}
+    kept = confirmed(facts)
+
+    def main(id_: str) -> str:
         while people[id_].get("merged_into"):
             id_ = people[id_]["merged_into"]
-        return people[id_]["sainthood"] == "confirmed"
-    ids = {id_ for id_ in people if shown(id_)}
+        return id_
+    ids = {id_ for id_ in people if people[main(id_)]["sainthood"] == "confirmed" and main(id_) in kept}
     about = ("person", "other_person", "group", "member")
-    out = [r for r in built.records
-           if r.get("status") not in ("rejected", "suggested") and (r["record"] != "person" or r["id"] in ids)
-           and all(r[f] in ids for f in about if f in r)]
+    plain = [r for r in built.records if "evidence" not in r and (r["record"] != "person" or r["id"] in ids)
+             and not (r["record"] == "commemoration" and r["id"] in gone)]
+    out = [r for r in plain + facts if all(r[f] in ids for f in about if f in r)]
     places = {r["place"] for r in out if r["record"] == "life_event" and r.get("place")}
-    return [r for r in out if r["record"] != "place" or r["id"] in places]
+    cited = {e["source"] for r in out for e in r.get("evidence", ())}
+    out = [r for r in out if (r["record"] != "place" or r["id"] in places)
+           and (r["record"] != "source" or r["id"] in cited)]
+    return _renamed(out, {_title(r["title"]) for r in built.records
+                          if r["record"] == "commemoration" and r["id"] in gone}, main)
+
+
+def _renamed(records: List[dict], lost: Set[str], main: Callable[[str], str]) -> List[dict]:
+    """Another name for those who only have one in the words of a calendar that is left out."""
+    title = {r["id"]: _title(r["title"]) for r in records if r["record"] == "commemoration"}
+    lost = lost - set(title.values())
+    known = {r["person"] for r in records if r["record"] == "external_id" and r["scheme"] == "wikidata"}
+    other = {}
+    for r in sorted((r for r in records if r["record"] == "commemoration_saint"
+                     and r["status"] in ("imported", "accepted")), key=lambda r: r["commemoration"]):
+        other.setdefault(r["person"], title[r["commemoration"]])
+    name = {r["id"]: other.get(r["id"], r["name"]) if r["name"] in lost and r["id"] not in known
+            else r["name"] for r in records if r["record"] == "person" and not r.get("merged_into")}
+    return [{**r, "name": name.get(r["id"]) or (name[main(r["id"])] if r["name"] in lost else r["name"])}
+            if r["record"] == "person" else r for r in records]
+
+
+def unsettled(built: Built) -> Dict[str, int]:
+    """Sources a release would use although nobody knows their license or chose to show or
+    hold them, with the number of facts, most first."""
+    public = _public(built)
+    sources = {r["id"]: r for r in public if r["record"] == "source"}
+    return dict(Counter(id_ for r in public for id_ in {
+        e["source"] for e in r.get("evidence", ())
+        if dataset_sources.standing(e, sources[e["source"]]) == "undecided"}).most_common())
 
 
 def _write_lines(path: str, rows: List[dict]) -> None:
@@ -89,6 +137,12 @@ def disappeared(released: Dict[str, str], flat: Dict[str, dict], known: List[dic
                        or decisions.get(curation.saint_key(key), {}).get("status") == curation.REJECTED
                        for key in now.get(id_, {"keys": ()})["keys"]))
     return [f"{name} ({id_})" for id_, name in released.items() if not explained(id_)]
+
+
+def _source(r: dict) -> dict:
+    unknown = r["may_release"] != "yes"
+    return {"title": f"{r['name']} ({'license unknown: not covered by our license' if unknown else r['license']})",
+            **({"path": r["url"]} if r["url"] else {})}
 
 
 def _write(records: List[dict], folder: str, version: str) -> Dict[str, dict]:
@@ -131,9 +185,13 @@ def _write(records: List[dict], folder: str, version: str) -> Dict[str, dict]:
     with open(os.path.join(folder, "datapackage.json"), "w", encoding="utf-8") as fh:
         json.dump({"name": "orthodox-saints", "title": "Saints of the Eastern Orthodox Church",
                    "version": version, "description":
-                   "Blank always means unknown, never no. No license has been chosen for the "
-                   "facts yet: don't pass them on. Each text has its own license.",
-                   "sources": _SOURCES, "resources": resources}, fh, ensure_ascii=False, indent=1)
+                   "Blank always means unknown, never no. Our own work is under CC BY 4.0. That "
+                   "doesn't cover evidence whose license is unknown, nor the texts, which each "
+                   "have their own.",
+                   "licenses": [{"name": "CC-BY-4.0", "title": "Our own work in this data set",
+                                 "path": "https://creativecommons.org/licenses/by/4.0/"}],
+                   "sources": [_source(r) for r in records if r["record"] == "source"],
+                   "resources": resources}, fh, ensure_ascii=False, indent=1)
     return flat
 
 
@@ -179,6 +237,12 @@ async def run_dataset(db, out_dir: str, decisions_path: str, ids_path: str, vers
     built = build(await db.all_saint_names(include_merged=True), await db.dataset_claims(),
                   await db.export_saints(), decisions, known)
     load(built.records, ":memory:").close()            # the hidden ones must be right too
+    flagged = unsettled(built)
+    if flagged:
+        raise ValueError(
+            "nobody knows yet whether we may pass these sources on; nothing was released. Settle each on "
+            "the review site, or with a source:<id> decision: "
+            + ", ".join(f"{id_} ({n} facts)" for id_, n in flagged.items()))
 
     tmp = out_dir + ".tmp"
     shutil.rmtree(tmp, ignore_errors=True)

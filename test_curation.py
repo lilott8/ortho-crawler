@@ -355,6 +355,22 @@ def test_export():
         assert os.listdir(images) == []
 
 
+def test_a_refused_source_leaves_the_app():
+    def claim(field, value, source):
+        return {"saint_id": 1, "claimed_as": "Name", "field": field, "value": value, "source": source}
+    saints = [{**saint(1, "Q1"), "feast_day": ["12-06", "05-09", "08-10"], "alt_names": ["Wonderworker", "Nikolaos"]},
+              saint(2, "Q2")]
+    claims = [claim("feast_day", "12-06", "orthocal_slavic"), claim("feast_day", "12-06", "wikipedia"),
+              claim("feast_day", "05-09", "orthocal_greek"), claim("feast_day", "08-10", "oca"),
+              claim("alt_names", "Wonderworker", "orthocal_slavic"), claim("alt_names", "Nikolaos", "wikipedia")]
+    no = {"source:orthocal.info": {"may_release": "no", "terms": "Refused.", "on": "2027-01-05"}}
+    left = export.without_refused(saints, claims, no)
+    assert left[0]["feast_day"] == ["12-06", "08-10"], "given by Wikidata too, and by oca.org"
+    assert left[0]["alt_names"] == ["Nikolaos"] and left[1] == saints[1]
+    held = {"source:orthocal.info": {"may_release": "unknown", "show": False, "on": "2027-01-05"}}
+    assert export.without_refused(saints, claims, held) == saints, "only a refusal changes the app"
+
+
 if __name__ == "__main__":
     test_decisions_file()
     test_undo()
@@ -365,4 +381,6 @@ if __name__ == "__main__":
     test_page()
     test_pairs()
     test_export()
+    test_checked_person()
+    test_a_refused_source_leaves_the_app()
     print("curation self-check OK")

@@ -33,13 +33,18 @@ class Db:
 
 class Place:
     """A folder with decisions, ids and releases."""
-    def __init__(self, folder):
+    def __init__(self, folder, settled=True):
         self.out = os.path.join(folder, "dataset")
         self.decisions, self.ids = (os.path.join(folder, n) for n in ("d.jsonl", "ids.jsonl"))
         self.review = os.path.join(folder, "review.txt")
         saints, claims, bios, decisions = example()
         self.db = Db(saints, claims, bios)
         curation.append(self.decisions, decisions)
+        if settled:
+            self.settle("orthocal.info", may_release="unknown", show=True, on="2027-01-05")
+
+    def settle(self, source, **decision):
+        curation.append(self.decisions, {f"source:{source}": decision})
 
     def release(self, version="0.1.0", **kw):
         asyncio.run(run_dataset(self.db, self.out, self.decisions, self.ids, version, **kw))
@@ -92,14 +97,81 @@ def test_what_is_released():
 
 
 def test_places_of_released_saints_only():
+    seen = [{"source": "wikidata", "locator": "x", "retrieved": "2026-12-30", "license": "CC0-1.0"}]
+
     def event(saint, place, status="imported"):
-        return {"record": "life_event", "person": saint, "kind": "birth", "place": place, "status": status}
-    records = [{"record": "person", "id": "s000001", "sainthood": "confirmed"},
-               {"record": "person", "id": "s000002", "sainthood": "candidate"},
+        return {"record": "life_event", "person": saint, "kind": "birth", "place": place, "status": status,
+                "evidence": seen}
+    records = [{"record": "source", "id": "wikidata", "may_release": "yes"},
+               {"record": "veneration", "person": "s000001", "church": "oca", "veneration": "venerated",
+                "status": "imported", "evidence": seen},
+               {"record": "person", "id": "s000001", "name": "A", "sainthood": "confirmed"},
+               {"record": "person", "id": "s000002", "name": "B", "sainthood": "candidate"},
                *({"record": "place", "id": p, "name": p} for p in ("Q1", "Q2", "Q3")),
                event("s000001", "Q1"), event("s000002", "Q2"), event("s000001", "Q3", "rejected")]
     public = _public(Built(records, [], {}))
     assert [r["id"] for r in public if r["record"] == "place"] == ["Q1"], public
+
+
+def test_a_flagged_source_stops_the_release():
+    with tempfile.TemporaryDirectory() as d:
+        place = Place(d, settled=False)
+        said = refuse(place.release)
+        assert "orthocal.info" in said and "wikidata" not in said
+        assert not os.path.exists(place.out) and not os.path.exists(place.ids), "nothing was written"
+        place.settle("orthocal.info", may_release="unknown", show=True, on="2027-01-05")
+        files = place.release()
+        sources = {s["id"]: s for s in map(json.loads, files["records/source.jsonl"].splitlines())}
+        assert sources["orthocal.info"]["may_release"] == "unknown", "shown, and labeled"
+        assert "patristic.io" not in sources, "only those cited"
+        assert "orthocal.info (license unknown" in files["datapackage.json"].decode()
+
+
+def test_held_and_refused_sources_stay_out():
+    for answer in ({"may_release": "unknown", "show": False}, {"may_release": "no", "terms": "Refused."}):
+        with tempfile.TemporaryDirectory() as d:
+            place = Place(d)
+            place.release()
+            place.settle("orthocal.info", on="2027-01-05", **answer)
+            assert "Pionius" in refuse(place.release), "saints nobody else keeps would be lost"
+            files = place.release(allow_losses=True)
+            for name in ("source", "evidence"):
+                assert b"orthocal.info" not in files[f"records/{name}.jsonl"], name
+            del files["CHANGES.md"]                 # names those who left
+            for word in (b"Wonderworker", b"Nativity of Christ", b"Pionius"):
+                assert word not in b"\n".join(files.values()), word
+            flat, = map(json.loads, files["saints.jsonl"].splitlines())
+            assert flat["id"] == "s000001" and [f["day"] for f in flat["feasts"]] == ["05-09"]
+
+
+def test_a_withheld_name_is_replaced():
+    with tempfile.TemporaryDirectory() as d:
+        place = Place(d)
+        place.db.saints.append({"id": 20, "canonical_name": "Pionius of Smyrna", "qid": None, "merged_into": 3})
+        place.db.claims.append({"saint_id": 3, "claimed_as": "Pionius of Smyrna", "field": "feast_day", "value": "03-11",
+                                "source": "oca", "observed_at": "2026-12-20 10:00:00"})
+        # Ids joined earlier, which orthocal named too: one to him, one to somebody with a name of his own.
+        saint_ids.append(place.ids, [{"id": "s000001", "keys": ["Holy Martyr Pionius (250)"]},
+                                     {"id": "s000002", "keys": ["Holy Martyr Pionius (250)"], "merged_into": "s000001"},
+                                     {"id": "s000003", "keys": ["Q1"]},
+                                     {"id": "s000004", "keys": ["St Nicholas the Wonderworker, Abp. of Myra in Lycia"],
+                                      "merged_into": "s000003"}])
+        place.settle("oca.org", may_release="unknown", show=True, on="2027-01-05")
+
+        def names(files):
+            return {p["id"]: p["name"] for p in map(json.loads, files["records/person.jsonl"].splitlines())
+                    if p["id"] <= "s000004"}
+        assert names(place.release()) == {
+            "s000001": "Pionius", "s000002": "Pionius", "s000003": "Nicholas of Myra",
+            "s000004": "Nicholas the Wonderworker, Abp. of Myra in Lycia"}
+        place.settle("orthocal.info", may_release="unknown", show=False, on="2027-01-05")
+        files = place.release(allow_losses=True)
+        assert names(files) == {
+            "s000001": "Pionius of Smyrna", "s000002": "Pionius of Smyrna",
+            "s000003": "Nicholas of Myra", "s000004": "Nicholas of Myra"}
+        del files["CHANGES.md"]
+        everything = b"\n".join(files.values())
+        assert b"Holy Martyr" not in everything and b"Wonderworker" not in everything
 
 
 def test_everything_is_described():

@@ -18,6 +18,14 @@ with open(os.path.join(dataset.HERE, "sources.json"), encoding="utf-8") as _fh:
     REGISTRY: Dict[str, dict] = json.load(_fh)
 
 
+def of_claim(source: str) -> str:
+    """The source behind a name in the claims ledger, which files Wikidata's facts under
+    Wikipedia and has one name per calendar tradition."""
+    if source.startswith("orthocal_"):
+        return "orthocal.info"
+    return {"oca": "oca.org", "wikipedia": "wikidata", "curated": "decisions"}.get(source, source)
+
+
 def records(decisions: Dict[str, dict], cited: Iterable[str]) -> List[dict]:
     """Every source we know or cite, as decided. Who gave permission stays in the decision."""
     out = []
