@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 from typing import Dict, Iterable, List, Optional, Tuple
 
 from dataset import contains
@@ -26,7 +27,7 @@ _DAY, _MONTH, _YEAR, _DECADE, _CENTURY = 11, 10, 9, 8, 7            # Wikidata's
 _CALENDARS = {"Q1985786": "julian", "Q1985727": "gregorian"}
 
 
-def _best(entity: dict, prop: str) -> List[dict]:
+def best(entity: dict, prop: str) -> List[dict]:
     """The statements Wikidata's editors stand by: the preferred ones, or else all but the
     deprecated."""
     them = (entity.get("claims") or {}).get(prop) or []
@@ -36,6 +37,26 @@ def _best(entity: dict, prop: str) -> List[dict]:
 
 def _value(snak: dict) -> dict:
     return (snak.get("datavalue") or {}).get("value") or {}
+
+
+def value_in(statement: dict):
+    """What a statement says; None for "unknown"."""
+    return ((statement.get("mainsnak") or {}).get("datavalue") or {}).get("value")
+
+
+def id_in(statement: dict) -> Optional[str]:
+    """The item a statement names; None for "unknown", which has a random name instead."""
+    value = value_in(statement)
+    id_ = value.get("id") if isinstance(value, dict) else None
+    return id_ if id_ and is_id(id_) else None
+
+
+def is_id(text: str) -> bool:
+    return bool(re.fullmatch(r"Q\d+", text))
+
+
+def ids_of(entity: dict, prop: str) -> List[str]:
+    return [q for q in map(id_in, best(entity, prop)) if q]
 
 
 def _year(time: str) -> int:
@@ -85,7 +106,7 @@ def edtf(statement: dict) -> Tuple[Optional[str], Optional[str]]:
 
 
 def places_of(entity: dict, prop: str) -> List[str]:
-    ids = (_value(c.get("mainsnak") or {}).get("id") for c in _best(entity, prop))
+    ids = (_value(c.get("mainsnak") or {}).get("id") for c in best(entity, prop))
     return list(dict.fromkeys(i for i in ids if i))
 
 
@@ -95,7 +116,7 @@ def life_events(entity: dict, places: Dict[str, Optional[dict]]) -> List[dict]:
     out = []
     for kind, (date_prop, place_prop) in _EVENTS.items():
         dates = {}
-        for statement in _best(entity, date_prop):
+        for statement in best(entity, date_prop):
             date, calendar = edtf(statement)
             if date:
                 dates[date] = dates.get(date) or calendar
@@ -118,7 +139,7 @@ def _label(entity: dict) -> Optional[str]:
     return ((entity.get("labels") or {}).get("en") or {}).get("value")
 
 
-async def _entities(http: Http, qids: Iterable[str], props: str) -> Dict[str, dict]:
+async def fetch_entities(http: Http, qids: Iterable[str], props: str, who: str = "life") -> Dict[str, dict]:
     """What Wikidata has on each id. One missing here wasn't answered, which isn't the same
     as having no facts."""
     wanted, out = sorted(set(qids)), {}
@@ -129,25 +150,25 @@ async def _entities(http: Http, qids: Iterable[str], props: str) -> Dict[str, di
                 "action": "wbgetentities", "ids": "|".join(batch), "props": props,
                 "languages": "en"})
         except HttpError as exc:
-            log.warning("[life] %d item(s) couldn't be read: %s", len(batch), exc)
+            log.warning("[%s] %d item(s) couldn't be read: %s", who, len(batch), exc)
             continue
         out.update({q: e for q, e in (data.get("entities") or {}).items() if "missing" not in e})
-        log.info("[life] read %d/%d items.", min(i + BATCH_SIZE, len(wanted)), len(wanted))
+        log.info("[%s] read %d/%d items.", who, min(i + BATCH_SIZE, len(wanted)), len(wanted))
     return out
 
 
 async def fetch_places(http: Http, qids: Iterable[str]) -> Dict[str, Optional[dict]]:
     """{id: {wikidata, name, modern_country?, latitude?, longitude?}}, None for a place
     without an English name. One that wasn't answered is missing."""
-    found = await _entities(http, qids, "labels|claims")
+    found = await fetch_entities(http, qids, "labels|claims")
     country = {}
     for qid, e in found.items():
         # Cappadocia was in the Roman Empire; only what is still so is a modern country.
-        now = [c for c in _best(e, _COUNTRY) if _ENDED not in (c.get("qualifiers") or {})]
+        now = [c for c in best(e, _COUNTRY) if _ENDED not in (c.get("qualifiers") or {})]
         ids = {_value(c.get("mainsnak") or {}).get("id") for c in now} - {None}
         if len(ids) == 1:
             country[qid] = ids.pop()
-    countries = await _entities(http, country.values(), "labels|claims")
+    countries = await fetch_entities(http, country.values(), "labels|claims")
     out = {}
     for qid, e in found.items():
         name = _label(e)
@@ -156,9 +177,9 @@ async def fetch_places(http: Http, qids: Iterable[str]) -> Dict[str, Optional[di
             continue
         place = {"wikidata": qid, "name": name}
         land = countries.get(country.get(qid))
-        if land and _label(land) and not _best(land, "P576"):       # P576: when it ended
+        if land and _label(land) and not best(land, "P576"):       # P576: when it ended
             place["modern_country"] = _label(land)
-        spot = next((_value(c.get("mainsnak") or {}) for c in _best(e, _COORDINATES)), {})
+        spot = next((_value(c.get("mainsnak") or {}) for c in best(e, _COORDINATES)), {})
         if spot.get("latitude") is not None:
             place.update(latitude=round(spot["latitude"], 4), longitude=round(spot["longitude"], 4))
         out[qid] = place
@@ -175,7 +196,7 @@ async def run_life(config, db, http: Http) -> None:
         name="wikidata", base_license=LICENSE, attribution_template=None,
         requires_per_item_check=False, notes="Wikidata: when and where saints were born and died.")
     ids = {s["qid"]: s["id"] for s in await db.all_saint_names() if s["qid"]}
-    entities = await _entities(http, ids, "claims")
+    entities = await fetch_entities(http, ids, "claims")
     wanted = {p for e in entities.values() for _, prop in _EVENTS.values()
               for p in places_of(e, prop)}
     places = await fetch_places(http, wanted)

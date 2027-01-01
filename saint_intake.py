@@ -22,7 +22,7 @@ from feast_days import feast_divergences
 from http_client import Http, HttpError
 from orthocal import (ORTHOCAL_ATTRIBUTION, ORTHOCAL_LICENSE, clean_commemoration,
                       fetch_tradition_year, source_name)
-from page_match import Finder, in_saint_category, sort_page
+from page_match import PAGES_LOCATOR, Finder, in_saint_category, sort_page
 from saint_ledger import Claim, SaintLedger
 from saint_rule import classify
 from saint_sources import (ORTHODOXWIKI_LICENSE, WIKIPEDIA_LICENSE, build_name_index,
@@ -181,7 +181,6 @@ async def _log_saint_summary(db, stats: SaintRunStats) -> None:
 
 
 # How a page can be tied to a saint, surest first.
-PAGES_LOCATOR = "https://orthodoxwiki.org/Category:Saints"      # of our list of sorted pages
 _MATCHES = ("override", "number", "name", "biblical")
 
 

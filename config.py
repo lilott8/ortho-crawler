@@ -356,6 +356,17 @@ class SaintsConfig:
         requests_per_second=1.0, burst=2, max_concurrency=1))
 
 
+PEOPLE_SOURCES = ("patristic", "orthodoxwiki", "wikidata")
+
+
+@dataclass
+class PeopleConfig:
+    """People who aren't saints, and ties between people (see people_sources.py)."""
+    enabled: bool = False
+    sources: List[str] = field(default_factory=lambda: list(PEOPLE_SOURCES))
+    ids_path: str = "dataset/saint_ids.jsonl"       # set by --ids
+
+
 @dataclass
 class OcaConfig:
     """The Orthodox Church in America's calendar, from oca.org (see oca.py)."""
@@ -429,6 +440,7 @@ class Config:
     saints: SaintsConfig = field(default_factory=SaintsConfig)
     orthocal: OrthocalConfig = field(default_factory=OrthocalConfig)
     oca: OcaConfig = field(default_factory=OcaConfig)
+    people: PeopleConfig = field(default_factory=PeopleConfig)
     license_policies: List[LicensePolicy] = field(default_factory=list)
     corrections: Corrections = field(default_factory=Corrections)
 
@@ -632,6 +644,14 @@ def _load_oca(conf) -> OcaConfig:
                      weight=int(node.get("weight", d.weight)))
 
 
+def _load_people(conf) -> PeopleConfig:
+    node, d = conf.get("people", {}), PeopleConfig()
+    sources = list(node.get("sources", d.sources))
+    if set(sources) - set(PEOPLE_SOURCES):
+        raise ValueError(f"people.sources: choose from {', '.join(PEOPLE_SOURCES)}")
+    return PeopleConfig(enabled=bool(node.get("enabled", False)), sources=sources)
+
+
 def load_config(path: str, overrides: Optional[dict] = None) -> Config:
     """``overrides``: dotted key -> value, used instead of what the file says."""
     conf = ConfigFactory.parse_file(path)
@@ -680,4 +700,5 @@ def load_config(path: str, overrides: Optional[dict] = None) -> Config:
 
     return Config(scraper=scraper, database=database, icons=_load_icons(conf),
                   saints=_load_saints(conf), orthocal=_load_orthocal(conf), oca=_load_oca(conf),
+                  people=_load_people(conf),
                   license_policies=_load_license_policies(conf))

@@ -69,9 +69,9 @@ Set `database.backend` to `"postgres"` or `"sqlite"`.
 ## Usage
 
 Each thing the scraper can do is its own subcommand — `wiki`, `icons`,
-`saints`, `enrich`, `life`, `calendar`, `oca`, `dedupe`, `notify`, `stats`, `review`, `all`, `curate`, `export`, `dataset`. All of them
+`saints`, `enrich`, `life`, `calendar`, `oca`, `dedupe`, `people`, `notify`, `stats`, `review`, `all`, `curate`, `export`, `dataset`. All of them
 share `-c/--config`, `--set` and `-v/--verbose`; the ingest subcommands (`wiki`,
-`icons`, `saints`, `enrich`, `life`, `calendar`, `oca`, `dedupe`, `notify`, `all`) also share `--loop` for a
+`icons`, `saints`, `enrich`, `life`, `calendar`, `oca`, `dedupe`, `people`, `notify`, `all`) also share `--loop` for a
 continuously-running process, and `icons`/`all` additionally take
 `--force-recrawl`.
 
@@ -111,6 +111,9 @@ continuously-running process, and `icons`/`all` additionally take
 # --dry-run only lists what it would join:
 ./.venv/bin/python main.py dedupe --config scraper.conf --dry-run
 
+# Writers, teachers, offices and who taught or ordained whom (for the data set):
+./.venv/bin/python main.py people --config scraper.conf
+
 # Daily follower-notification job (feast/nameday/veneration/new-icon):
 ./.venv/bin/python main.py notify --config scraper.conf
 
@@ -120,7 +123,7 @@ continuously-running process, and `icons`/`all` additionally take
 # Read-only worklist: lines for `decisions.jsonl` for the needs-review pile:
 ./.venv/bin/python main.py review --config scraper.conf
 
-# Everything in one supervised process (wiki, saints, life, calendar, oca, dedupe, icons,
+# Everything in one supervised process (wiki, saints, life, calendar, oca, dedupe, people, icons,
 # then notify — 'enrich' is skipped, 'saints' already covers it):
 ./.venv/bin/python main.py all --config scraper.conf --loop 6h
 ```
@@ -199,7 +202,8 @@ All configuration lives in a HOCON `.conf` file. See
 | `scraper.media.*` | Per-category media downloading — see [Media](#media-downloads). |
 | `scraper.attribution.*` | Licensing/credit metadata — see [Licensing & attribution](#licensing--attribution). |
 | `scraper.rate_limit.*` | Sustained req/s, burst allowance, and max concurrent requests. |
-| `scraper.http.*` | Per-request timeout, retry count, and backoff base. Also used by `saints`, `enrich`, `life`, `calendar` and `oca`. |
+| `scraper.http.*` | Per-request timeout, retry count, and backoff base. Also used by `saints`, `enrich`, `life`, `calendar`, `oca` and `people`. |
+| `people.enabled` / `people.sources` | Whether `people` runs, and what it reads: `patristic`, `orthodoxwiki`, `wikidata`. Its speed is `saints.rate_limit`. |
 | `database.backend` | `"postgres"` or `"sqlite"`. |
 | `database.path` | **DB storage path** — SQLite database file (SQLite backend). |
 | `database.host`/`port`/`name`/`user`/`password`/`pool_*` | PostgreSQL connection and pool sizing. |
@@ -547,6 +551,25 @@ at a time. Only the data set uses it. Dates are in [EDTF](https://www.loc.gov/st
 `0304~` is about 304, `03XX` the 4th century. When Wikidata gives two dates or places that
 can't both be right, both are `disputed`: accept one on the saint's page.
 
+### People and ties (`people`)
+
+`people` reads who taught, ordained, succeeded, wrote to or opposed whom, what offices they
+held, and whether they were women or men. Only the data set uses it. Switch it on with
+`people.enabled`; `people.sources` chooses from:
+
+- **`patristic`**: patristic.io, some 200 people of the early church, each tie with the ancient
+  text that says so. It states no license, so its facts are flagged, and every one of them is
+  only `suggested` until you check it. Its lives, notes and pictures are never read.
+- **`orthodoxwiki`**: authors and hymnographers, and the boxes that say who held a see before
+  and after. From pages already crawled, so `scraper.categories` needs `Modern Writers`,
+  `Hymnographers` and `Church Fathers`. Run `wiki` and `enrich` first.
+- **`wikidata`** (CC0): gender, offices and ties of everybody with a Wikidata id.
+
+Somebody who isn't a saint comes in as an author, or because they taught, learned from,
+ordained or were ordained by a confirmed saint; being family isn't enough. **A name never joins two people**: an
+id both sources know does, or you do. When a source can't be read, what it said before stays.
+Influence and quotations are read and wait, unused.
+
 ### One entry per saint (`dedupe`)
 
 Sources name the same person differently: "Saint Jason", "Jason of the Seventy", "Jason
@@ -579,6 +602,12 @@ list behind it. Everything can be searched, filtered and sorted.
   one, with everything about them; only one of them may have a Wikidata id. "Separate" on the
   saint's page undoes it. "Same fact: combine" keeps one of several facts of one saint that
   say the same; it takes over the sources of the others, which are rejected.
+- **Pages of OrthodoxWiki to match** (To do): `enrich` attaches a page only when an id, or
+  the saint's own name on a page of a saint category, says whose it is. Say of the others whom they are about: "This one",
+  "Another one…", "New" or "Not a saint". It counts from the next Enrich and People runs on.
+- **People in other sources who may be here already** works the same way, and at once.
+- **Ties to check**: 50 of each source, always the same ones and chosen by nobody. Open the
+  source, then "Right" or "Wrong". Under 95% right, take it out of `people.sources`.
 - **Filters** of each list are remembered in the browser. "Facts" leaves out rejected ones
   until you choose another status; "Not checked" also leaves out those you accepted.
 - **A fact filed under the wrong saint**: "Someone else's" beside it, then pick whose it is.
@@ -631,7 +660,8 @@ decision per line, is read at the start of every run, and Git keeps its history:
 | `feast:<QID>` | `days`, `remove` | `days` are listed first, added to any others. `remove` drops wrong dates that came from *other* sources; nothing else can. |
 | `nofeast:<QID>` | `reason`: `movable`, `group` or `no_day_known` | This approved saint has no feast day, and needn't be looked at again. A day that turns up later still counts. |
 | `qid:<display name>` | `qid` | Gives a needs-review saint a QID; its Wikidata facts load on the same run. |
-| `owiki:<page title>` | `qid`, or `"none"` | Maps an OrthodoxWiki page to a saint, or to nobody. |
+| `owiki:<page title>` | one of `qid`, `name` (a saint without a QID), `new`: true, `nobody`: true | Whom an OrthodoxWiki page is about: a saint we have, one we lack, or no saint. |
+| `person:<source>:<their id>` | one of `is`: a person id, `new`: true, `nobody`: true | Data set only: who somebody in a source is, such as `person:patristic.io:origen`. |
 | `orthocal:<commemoration>` | `qid` | Says a calendar entry *is* a saint you already have. It becomes another name of that saint. |
 | `entry:<commemoration>` | `saints`: ids like `s000001` or `p000001`, may be empty; `occasion` | Data set only: whom a calendar entry is about, when it names several people or an event. |
 | `sainthood:<person id>` | `sainthood`: `candidate` or `not_a_saint`, `note` | Data set only: this person isn't a saint, whatever the calendars say. |
@@ -657,7 +687,7 @@ observance (13 days late) — capped to keep you focused on the few that matter.
 ### The data set (`dataset`)
 
 A curated data set of the saints of the Eastern Orthodox Church, apart from the app's
-catalog. Run `calendar`, `oca` and `life` first, then:
+catalog. Run `calendar`, `oca`, `life` and `people` first, then:
 
 ```sh
 ./.venv/bin/python main.py dataset --config lilott8.conf --version 0.1.0
@@ -722,10 +752,13 @@ the quick answer to "what do we actually have, and where are the gaps."
 
 | File | Purpose |
 | --- | --- |
-| [`main.py`](main.py) | CLI entry point: one subcommand per operation (`wiki`, `icons`, `saints`, `enrich`, `life`, `calendar`, `oca`, `dedupe`, `notify`, `stats`, `review`, `all`, `curate`, `export`, `dataset`). |
+| [`main.py`](main.py) | CLI entry point: one subcommand per operation (`wiki`, `icons`, `saints`, `enrich`, `life`, `calendar`, `oca`, `dedupe`, `people`, `notify`, `stats`, `review`, `all`, `curate`, `export`, `dataset`). |
 | [`orthocal.py`](orthocal.py) | orthocal.info calendar source: month fetch, rubric denylist, commemoration-string cleaning. |
 | [`oca.py`](oca.py) | The Orthodox Church in America's calendar, from oca.org. |
 | [`saint_life.py`](saint_life.py) | Birth and repose from Wikidata. |
+| [`people_sources.py`](people_sources.py) | People, offices and ties from patristic.io, OrthodoxWiki and Wikidata. |
+| [`people.py`](people.py) | Decides who in those sources is one person, and who is new. |
+| [`page_match.py`](page_match.py) | Who a page or a person of a source may be, for you to decide. |
 | [`dedupe.py`](dedupe.py) | Finds different names of one saint. |
 | [`curate.py`](curate.py), [`curate.html`](curate.html) | The local site's server, and its approval page. |
 | [`runners.py`](runners.py) | The site's Runners page: queue, settings, progress and logs of the jobs. |

@@ -89,6 +89,7 @@ def _why(a: Saint, b: Saint, same: Iterable[str]) -> str:
 
 # --- OrthodoxWiki pages --------------------------------------------------------
 
+PAGES_LOCATOR = "https://orthodoxwiki.org/Category:Saints"      # of our list of sorted pages
 _SAINTS = re.compile(r"saints$|martyrs|^saints|seventy apostles", re.I)
 _NO_PERSON = re.compile(r"disambiguation|calendar|\blists? of\b|^(?:relics|saints?|martyrs?|synaxis)\b.{0,12}$", re.I)
 _MONTHS = {m: n for n, m in enumerate(
@@ -100,15 +101,24 @@ def in_saint_category(categories: Iterable[str]) -> bool:
     return any(_SAINTS.search(c.split(":", 1)[-1]) for c in categories)
 
 
+def no_person(title: str) -> bool:
+    return bool(_NO_PERSON.search(title))
+
+
+def days_of(content: str) -> List[str]:
+    """Days a page links or states."""
+    return sorted({f"{_MONTHS[m]:02d}-{int(d):02d}" for m, d in _LINKED_DAY.findall(content)}
+                  | {day for day, _ in stated(plain_article(content))})
+
+
 def sort_page(page: dict, finder: Finder, item: Optional[str] = None) -> dict:
     """What we can say of a page of OrthodoxWiki that is about none of our saints for certain.
     ``item`` is its Wikidata id, where that is nobody we have."""
     article = plain_article(page["content"])
-    days = sorted({f"{_MONTHS[m]:02d}-{int(d):02d}" for m, d in _LINKED_DAY.findall(page["content"])}
-                  | {day for day, _ in stated(article)})
+    days = days_of(page["content"])
     me = row(page["title"], about=article[:800], days=days)
     leads = []
-    if _NO_PERSON.search(page["title"]) or build_saints([me], {})[0].group:
+    if no_person(page["title"]) or build_saints([me], {})[0].group:
         kind = "neither"
     else:
         leads = finder.leads(me, (lambda s: not s.qid) if item else (lambda s: True), loose=True)

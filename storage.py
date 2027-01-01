@@ -610,9 +610,9 @@ class Storage:
 
     async def fetch_saint_candidate_pages(self) -> List[dict]:
         """Active main-namespace crawled pages with content, as
-        {pageid, title, content, attribution, categories}, the last a list."""
+        {pageid, title, url, revid, content, attribution, categories}, the last a list."""
         rows = await self.driver.fetch(
-            """SELECT pageid, title, content, attribution, categories FROM pages
+            """SELECT pageid, title, url, revid, content, attribution, categories FROM pages
                WHERE namespace = 0 AND removed_at IS NULL AND content IS NOT NULL ORDER BY pageid""")
         return [{**r, "categories": json.loads(r["categories"]) if isinstance(r["categories"], str)
                  else list(r["categories"])} for r in rows]
