@@ -165,7 +165,11 @@ def test_decisions_are_checked():
 
 def test_the_file():
     lines = topics.load(os.path.join(HERE, "topics.jsonl"))
-    assert len(lines) >= 20
+    assert 100 <= len(lines) <= 150
+    ids = {t["name"]: t["id"] for t in lines}
+    assert {name for q in topics.questions() for name in q["topics"]} <= ids.keys(), "every question has its topic"
+    for name in ("Theoria", "Theosis"):
+        assert ids["Prelest"] in lines[int(ids[name][1:]) - 1]["caution"], name
 
     def load(*lines):
         with tempfile.NamedTemporaryFile("w", suffix=".jsonl") as fh:
