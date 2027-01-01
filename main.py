@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import gc
 import json
 import logging
 import os
@@ -23,7 +24,7 @@ from functools import partial
 
 import curation
 import dedupe
-from config import load_config, parse_duration
+from config import BOOK_SOURCES, RateLimitConfig, load_config, parse_duration
 from storage import create_storage
 from feast_days import copies_by_saint, feast_divergences, gives_gregorian, is_calendar, to_julian
 from saint_ledger import SaintLedger
@@ -35,11 +36,15 @@ from notifications import run_daily_notifications
 from http_client import Http, open_http, open_session
 import audit
 from curate import build_pairs, load_items, serve
+from dataset_build import build
 from dataset_release import run_dataset
 from export import run_export
 import runners
+import saint_ids
 import saint_intake
+import topics
 import people_sources
+import work_sources
 import saint_life
 from saint_sources import build_name_index, normalize_name
 from saint_story import is_story
@@ -104,6 +109,12 @@ async def run_life(config, db) -> None:
 async def run_people(config, db) -> None:
     async with _open_http(config, config.saints.rate_limit) as http:
         await people_sources.run_people(config, db, http)
+
+
+async def run_books(config, db) -> None:
+    async with _open_http(config, config.saints.rate_limit) as http, \
+            _open_http(config, RateLimitConfig(1 / work_sources.LIBRARY_PAUSE, 1, 1)) as library:
+        await work_sources.run_books(config, db, http, library)
 
 
 async def run_calendar(config, db) -> None:
@@ -188,7 +199,36 @@ async def run_stats(config, db) -> None:
     log.info("  Calendar: %d saint(s) in a church's calendar | %d feast "
              "divergence(s) between calendars and other sources",
              len(in_calendars), len(feast_divergences(claims)))
+    await _report_questions(config, db)
     log.info("=" * 64)
+
+
+async def _report_questions(config, db) -> None:
+    """How many of the questions in dataset/questions.jsonl our topics and books answer."""
+    try:
+        lines = topics.load()
+        asked = topics.questions(lines)
+    except ValueError as exc:
+        log.error("  Questions: not counted. %s", exc)
+        return
+    path = config.saints.curation_path
+    decisions = curation.load(path) if path else {}
+    built = build(await db.all_saint_names(include_merged=True), await db.dataset_claims(), await db.export_saints(), decisions,
+                  saint_ids.load(config.people.ids_path), (), await people_sources.records(config, db),
+                  saint_ids.load(saint_ids.works_path(config.people.ids_path), "w"), lines)
+    here = topics.approved(lines, decisions)
+    got = topics.score(asked, here, built.records)
+    held = [r for r in got.rows if r["held_out"]]
+    log.info("  Questions: %d of %d answered, with %d of %d topics approved.", got.passed, got.of, len(here), len(lines))
+    log.info("    Held out: %s", f"{sum(r['passed'] for r in held)} of {len(held)} answered." if held
+             else "none; the owner has to write them, without showing them to whoever drafts topics.")
+    rows = [r for r in got.rows if not r["held_out"]]         # the others stay unseen: whoever drafts topics may read this
+    waiting = sum(not r["approved"] for r in rows)
+    if waiting:
+        log.info("    %d of the %d questions aren't approved by the owner yet, so the score is provisional.", waiting, len(rows))
+    for r in rows:
+        log.info("    %s %s [%s; %s]", "yes" if r["passed"] else "no ", r["question"], ", ".join(r["found"]) or "no topic",
+                 f"book {r['book']}" if r["book"] else "no book")
 
 
 async def run_review(config, db) -> None:
@@ -279,12 +319,12 @@ def _print_worklist(saint_names, owiki_titles, possible_duplicates=(), divergenc
 # 'saints' already covers internally when orthodoxwiki_weight > 0.
 _INGEST_FUNCS = {"wiki": run_wiki, "icons": run_icons, "saints": run_saints,
                  "enrich": run_enrich, "life": run_life, "calendar": run_calendar, "oca": run_oca, "dedupe": run_dedupe,
-                 "people": run_people,
+                 "people": run_people, "books": run_books,
                  "notify": run_notify}
 # 'dedupe' needs everything 'saints' and 'calendar' bring; both sit before 'notify' so the new feast days reach sync_recurring_events
 # in the same pass.
 # Icons link only to saints that already exist, so saints come first.
-_ALL_SEQUENCE = ["wiki", "saints", "life", "calendar", "oca", "dedupe", "people", "icons", "notify"]
+_ALL_SEQUENCE = ["wiki", "saints", "life", "calendar", "oca", "dedupe", "people", "books", "icons", "notify"]
 # New names arrive with these, so their duplicates are joined right away.
 _THEN_DEDUPE = ("saints", "calendar", "oca")
 
@@ -341,6 +381,7 @@ async def main_ingest_async(args, modes: list) -> int:
     config.icons.force_recrawl = bool(getattr(args, "force_recrawl", False))
     config.saints.curation_path = getattr(args, "curation", None)
     config.people.ids_path = getattr(args, "ids", config.people.ids_path)
+    config.books.only = getattr(args, "sources", [])
     label = "+".join(modes)
 
     if args.loop:
@@ -382,6 +423,7 @@ async def main_dataset_async(args) -> int:
 def main_curate(args) -> int:
     """Not async: the page is served from the main thread once items are read."""
     site = audit.Site(args.curation, args.ids)
+    gc.set_threshold(200_000)           # with this many records, looking for garbage was a fifth of every save
 
     async def load(apply=False, join=(), split=()):
         config = load_config(args.config, dict(args.set))
@@ -428,6 +470,12 @@ def _stop_with_portal() -> None:
         os.read(0, 1)                   # returns when the site's end of the pipe closes
         os.kill(os.getpid(), signal.SIGINT)
     threading.Thread(target=wait, daemon=True).start()
+
+
+def _book_source(text: str) -> str:
+    if text not in BOOK_SOURCES:            # argparse's own choices refuse an empty list
+        raise argparse.ArgumentTypeError(f"choose from {', '.join(BOOK_SOURCES)}")
+    return text
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -501,20 +549,29 @@ def _build_parser() -> argparse.ArgumentParser:
     people_p.add_argument("--ids", default="dataset/saint_ids.jsonl", metavar="PATH",
                           help="Everybody's permanent id (default: dataset/saint_ids.jsonl).")
 
+    books_p = sub.add_parser("books", parents=[loopable, decisions],
+                             help="What the people in the data set wrote, from Wikidata, OrthodoxWiki and the "
+                                  "Library of Congress.")
+    books_p.add_argument("sources", nargs="*", metavar="source", type=_book_source, default=[],
+                         help=f"Read only these: {', '.join(BOOK_SOURCES)} (default: all in books.sources).")
+    books_p.add_argument("--ids", default="dataset/saint_ids.jsonl", metavar="PATH",
+                         help="Everybody's permanent id (default: dataset/saint_ids.jsonl).")
+
     sub.add_parser("notify", parents=[loopable],
                    help="Daily follower-notification job (feast/nameday/veneration/"
                         "new-icon).")
 
-    sub.add_parser("stats", parents=[common],
+    sub.add_parser("stats", parents=[common, decisions],
                    help="Read-only coverage report (saints with bios/feast days, "
-                        "needs-review, icons linked/orphan, claims).")
+                        "needs-review, icons linked/orphan, claims), and how many of our "
+                        "questions the topics and books answer.")
 
     sub.add_parser("review", parents=[common, decisions],
                    help="Read-only worklist: lines for decisions.jsonl for the "
                         "needs-review pile, and approved saints with little text.")
 
     all_p = sub.add_parser("all", parents=[loopable, decisions],
-                           help="Run wiki, saints, life, calendar, oca, dedupe, people, icons, then notify in "
+                           help="Run wiki, saints, life, calendar, oca, dedupe, people, books, icons, then notify in "
                                 "sequence (enrich is already covered by saints).")
     all_p.add_argument("--force-recrawl", action="store_true",
                        help="Icons: ignore icons.recrawl_after and re-fetch every "
@@ -583,7 +640,7 @@ def main() -> int:
         coro = main_ingest_async(args, _ALL_SEQUENCE)
     elif args.command == "dedupe" and args.dry_run:
         coro = main_readonly_async(args, partial(run_dedupe, dry_run=True))
-    else:  # wiki, icons, saints, enrich, life, calendar, oca, dedupe, people, notify
+    else:  # wiki, icons, saints, enrich, life, calendar, oca, dedupe, people, books, notify
         coro = main_ingest_async(
             args, [args.command] + ["dedupe"] * (args.command in _THEN_DEDUPE))
 

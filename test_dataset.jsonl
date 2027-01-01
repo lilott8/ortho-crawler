@@ -449,3 +449,24 @@
 {"record": "observance", "commemoration": "c0039", "church": "oca", "day": "07-11", "occasion": "repose", "status": "imported", "evidence": [{"source": "oca.org", "locator": "https://www.oca.org/saints/lives/2026/07/11/102003-equal-to-the-apostles-blessed-great-princess-olga-in-holy-baptis", "retrieved": "2026-12-30"}]}
 {"record": "observance", "commemoration": "c0039", "church": "slavic_tradition", "day": "07-11", "occasion": "repose", "status": "imported", "evidence": [{"source": "orthocal_slavic", "locator": "https://orthocal.info/api/slavic/gregorian/2028/7/11/", "retrieved": "2026-12-30"}]}
 {"record": "observance", "commemoration": "c0039", "church": "greek_tradition", "day": "07-11", "occasion": "repose", "status": "imported", "evidence": [{"source": "orthocal_greek", "locator": "https://orthocal.info/api/greek/gregorian/2028/7/11/", "retrieved": "2026-12-30"}]}
+{"record": "source", "id": "decisions", "name": "This project's own decisions", "url": null, "license": "CC-BY-4.0", "credit": "Orthodox saints data set", "terms": "Our own work.", "checked": "2026-12-31", "may_release": "yes"}
+{"record": "person", "id": "s000044", "kind": "person", "name": "Athanasius the Great", "sainthood": "confirmed"}
+{"record": "included_for", "person": "s000044", "reason": "venerated"}
+{"record": "included_for", "person": "s000044", "reason": "wrote"}
+{"record": "commemoration", "id": "c0040", "title": "St Athanasius the Great"}
+{"record": "commemoration_saint", "commemoration": "c0040", "person": "s000044", "status": "imported", "evidence": [{"source": "orthocal_slavic", "locator": "https://orthocal.info/api/slavic/gregorian/2028/1/18/", "retrieved": "2026-12-30"}]}
+{"record": "observance", "commemoration": "c0040", "church": "slavic_tradition", "day": "01-18", "occasion": "unspecified", "status": "imported", "evidence": [{"source": "orthocal_slavic", "locator": "https://orthocal.info/api/slavic/gregorian/2028/1/18/", "retrieved": "2026-12-30"}]}
+{"record": "topic", "id": "t000007", "name": "Incarnation", "meaning": "God the Son became a man without ceasing to be God."}
+{"record": "topic", "id": "t000008", "name": "Theosis", "meaning": "Becoming like God by sharing in his life."}
+{"record": "topic_name", "topic": "t000007", "text": "God become a man"}
+{"record": "topic_heading", "topic": "t000007", "scheme": "lcsh", "value": "Incarnation"}
+{"record": "topic_link", "topic": "t000007", "kind": "related", "other_topic": "t000008"}
+{"record": "work", "id": "w000001", "title": "On the Incarnation"}
+{"record": "work_external_id", "work": "w000001", "scheme": "wikidata", "value": "Q107379798"}
+{"record": "authorship", "work": "w000001", "person": "s000044", "role": "author", "status": "imported", "evidence": [{"source": "wikidata", "locator": "https://www.wikidata.org/wiki/Q107379798", "retrieved": "2027-01-01"}]}
+{"record": "work_name", "work": "w000001", "text": "De incarnatione", "language": "la", "status": "imported", "evidence": [{"source": "wikidata", "locator": "https://www.wikidata.org/wiki/Q107379798", "retrieved": "2027-01-01"}]}
+{"record": "work_date", "work": "w000001", "date": "0330~", "status": "imported", "evidence": [{"source": "wikidata", "locator": "https://www.wikidata.org/wiki/Q107379798", "retrieved": "2027-01-01"}]}
+{"record": "work_language", "work": "w000001", "language": "grc", "status": "imported", "evidence": [{"source": "wikidata", "locator": "https://www.wikidata.org/wiki/Q107379798", "retrieved": "2027-01-01"}]}
+{"record": "work_kind", "work": "w000001", "kind": "treatise", "status": "imported", "evidence": [{"source": "wikidata", "locator": "https://www.wikidata.org/wiki/Q107379798", "retrieved": "2027-01-01"}]}
+{"record": "work_topic", "work": "w000001", "topic": "t000007", "depth": "main", "status": "accepted", "evidence": [{"source": "decisions", "locator": "work:w000001", "retrieved": "2027-01-01"}]}
+{"record": "work_level", "work": "w000001", "level": "first", "status": "accepted", "evidence": [{"source": "decisions", "locator": "work:w000001", "retrieved": "2027-01-01"}]}

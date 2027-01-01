@@ -160,6 +160,9 @@ def _check_fact(ident: str, d: dict) -> None:
             raise ValueError("a new fact needs its kind of record and its evidence")
         if fact_key(r) != ident:
             raise ValueError(f"the key of this fact is fact:{fact_key(r)}")
+        if r["record"] in ("work_topic", "work_level") and not r.get("note") and \
+                {e.get("source") for e in r["evidence"]} == {"decisions"}:
+            raise ValueError("what a book is about needs a source, or a remark that says why")
     elif ("status" in d or not {"same_as", "moved_to"} & d.keys()) and (
             d.get("status") not in ("accepted", "disputed", "rejected") or not d.get("note")):
         raise ValueError("status must be accepted, disputed or rejected, with a note")
@@ -183,6 +186,24 @@ def _check_person(ident: str, d: dict) -> None:
     if len({"is", "new", "nobody"} & d.keys()) != 1 or d.get("new", True) is not True or \
             d.get("nobody", True) is not True or "is" in d and not _is_saint_id(d["is"]):
         raise ValueError("say who they are (is: an id like s000001), or new: true, or nobody: true")
+    if "wikidata" in d and not ("new" in d and _QID.fullmatch(str(d["wikidata"]))):
+        raise ValueError("only somebody new gets a Wikidata id, like Q1")
+
+
+def _check_work(ident: str, d: dict) -> None:
+    """Which book something in a source is."""
+    if not re.fullmatch(r"[a-z.]+:\S.*", ident):
+        raise ValueError("a work needs a source and its id, like wikidata:Q1")
+    if len({"is", "new", "nobook"} & d.keys()) != 1 or d.get("new", True) is not True or \
+            d.get("nobook", True) is not True or "is" in d and not re.fullmatch(r"w\d{6}", str(d["is"])):
+        raise ValueError("say which book it is (is: an id like w000001), or new: true, or nobook: true")
+
+
+def _check_topic(ident: str, d: dict) -> None:
+    """``says`` is the digest of the topic's line, so that a changed one is looked at again."""
+    _status(APPROVED, REJECTED)(ident, d)
+    if not (re.fullmatch(r"t\d{6}", ident) and re.fullmatch(r"[0-9a-f]{12}", str(d.get("says")))):
+        raise ValueError("a topic needs its id, like t000001, and the digest of what it says")
 
 
 def _check_name(ident: str, d: dict) -> None:
@@ -242,7 +263,8 @@ _QID = re.compile(r"Q[1-9]\d*")
 _KINDS = {"saint": _check_item, "icon": _check_icon, "pair": _check_pair, "feast": _check_feast, "nofeast": _check_nofeast,
           "qid": _check_qid(), "owiki": _check_owiki, "orthocal": _check_qid(),
           "entry": _check_entry, "sainthood": _check_sainthood, "fact": _check_fact,
-          "name": _check_name, "person": _check_person, "place": _check_place, "source": _check_source, "checked": _check_checked}
+          "name": _check_name, "person": _check_person, "work": _check_work, "topic": _check_topic,
+          "place": _check_place, "source": _check_source, "checked": _check_checked}
 
 
 def check(key, decision) -> None:

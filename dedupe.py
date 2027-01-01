@@ -139,6 +139,7 @@ def is_group(name: str, people: Iterable[str] = ()) -> bool:
                for part in text.split(",") for m in re.finditer(r" and |&", part))
 
 
+@lru_cache(maxsize=None)
 def read_name(name: str) -> Name:
     # Keep the parenthetical's words out: they are dates and second spellings.
     text = _strip_honorifics(_SEVENTY.sub("", _PAREN.sub(" ", name)).strip())

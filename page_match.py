@@ -91,6 +91,7 @@ def _why(a: Saint, b: Saint, same: Iterable[str]) -> str:
 
 PAGES_LOCATOR = "https://orthodoxwiki.org/Category:Saints"      # of our list of sorted pages
 _SAINTS = re.compile(r"saints$|martyrs|^saints|seventy apostles", re.I)
+_BOOKS = {"Texts", "Scripture", "Old Testament", "New Testament", "Gospels"}
 _NO_PERSON = re.compile(r"disambiguation|calendar|\blists? of\b|^(?:relics|saints?|martyrs?|synaxis)\b.{0,12}$", re.I)
 _MONTHS = {m: n for n, m in enumerate(
     "January February March April May June July August September October November December".split(), 1)}
@@ -99,6 +100,10 @@ _LINKED_DAY = re.compile(rf"\[\[({'|'.join(_MONTHS)}) (\d{{1,2}})\]\]")
 
 def in_saint_category(categories: Iterable[str]) -> bool:
     return any(_SAINTS.search(c.split(":", 1)[-1]) for c in categories)
+
+
+def in_book_category(categories: Iterable[str]) -> bool:
+    return not _BOOKS.isdisjoint(c.split(":", 1)[-1] for c in categories)
 
 
 def no_person(title: str) -> bool:

@@ -98,6 +98,13 @@ def test_names_never_join():
     assert who(b)["Saint Nicholas"] == "p000001" and not b.undecided
     b = made([person("patristic.io:n", "Saint Nicholas")], **{"person:patristic.io:n": {"nobody": True}})
     assert "Saint Nicholas" not in who(b) and not b.undecided and not b.report["unused"]
+    lossky = person("orthodoxwiki:9", "Vladimir Lossky", roles=[{"role": "writer"}])
+    b = made([lossky], **{"person:orthodoxwiki:9": {"new": True, "wikidata": "Q9999"}})
+    me = who(b)["Vladimir Lossky"]
+    assert ("wikidata", "Q9999") in {(r["scheme"], r["value"]) for r in b.records if r["record"] == "external_id" and r["person"] == me}
+    b = made([lossky, person("wikidata:Q9999", "Vladimir Nikolaevich Lossky")], b.new_ids,
+             **{"person:orthodoxwiki:9": {"new": True, "wikidata": "Q9999"}})
+    assert set(who(b).values()) >= {me} and len([n for n in who(b) if "Lossky" in n]) == 1, "one person once Wikidata is asked about him"
     assert made([], **{"person:patristic.io:n": {"new": True}}).report["unused"] == ["person:patristic.io:n"]
 
 
@@ -213,9 +220,9 @@ def test_a_page_of_a_saint():
 
 
 def test_decisions_are_checked():
-    for good in ({"is": "s000001"}, {"is": "p000001"}, {"new": True}, {"nobody": True}):
+    for good in ({"is": "s000001"}, {"is": "p000001"}, {"new": True}, {"nobody": True}, {"new": True, "wikidata": "Q1"}):
         curation.check("person:patristic.io:basil", good)
-    for bad in ({}, {"is": "Q1"}, {"new": False}, {"is": "s000001", "new": True}):
+    for bad in ({}, {"is": "Q1"}, {"new": False}, {"is": "s000001", "new": True}, {"new": True, "wikidata": "1"}, {"is": "s000001", "wikidata": "Q1"}):
         refuse(lambda: curation.check("person:patristic.io:basil", bad), str(bad))
     refuse(lambda: curation.check("person:basil", {"new": True}), "no source")
 

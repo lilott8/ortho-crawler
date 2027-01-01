@@ -15,7 +15,7 @@ import random
 import time
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
-from typing import Any, AsyncIterator, Awaitable, Callable, Dict, Optional
+from typing import Any, AsyncIterator, Awaitable, Callable, Dict, Mapping, Optional
 from urllib.parse import urlsplit
 
 import aiohttp
@@ -102,7 +102,13 @@ class Http:
             self.stats.download_bytes += len(got.data)
         return got
 
-    async def _get(self, url: str, params, headers, read):
+    async def get_headers(self, url: str) -> Mapping[str, str]:
+        """Only the headers of the answer; a redirect isn't followed."""
+        async def read(resp):
+            return resp.headers
+        return await self._get(url, None, {}, read, "HEAD")
+
+    async def _get(self, url: str, params, headers, read, method: str = "GET"):
         host = urlsplit(url).netloc
         attempt = 0
         while True:
@@ -113,7 +119,8 @@ class Http:
                     # Checked last, so requests that were already queued wait too.
                     while (left := self._paused_until.get(host, 0.0) - self._clock()) > 0:
                         await self._sleep(left)
-                    async with self._session.get(url, params=params, headers=headers) as resp:
+                    async with self._session.request(method, url, params=params, headers=headers,
+                                                     allow_redirects=method == "GET") as resp:
                         if resp.status >= 400:
                             raise HttpError(f"GET {url}: HTTP {resp.status}", resp.status,
                                             resp.headers.get("Retry-After", ""))

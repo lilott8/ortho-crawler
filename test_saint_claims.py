@@ -371,12 +371,13 @@ async def test_orthodoxwiki_pages():
         await page(2, "Jason")                          # another Jason, says Wikidata
         await page(3, "Gerasimos of Kephalonia", "He was a monk, commemorated on [[October 20]].")
         await page(4, "Theology", category="Category:Theology")
+        await page(8, "Jason (book)", category="Category:Scripture")    # came along with Texts
         await page(5, "Pionius")
         await ledger.contribute(ids["Isaac I of Optina"], orthocal.source_id, 150, alt_names=Claim(["Isaac II of Optina"]))
         await page(6, "Isaac II of Optina", "The second.")
         await page(7, "Isaac I of Optina", "The first.")
         cfg = SimpleNamespace(saints=SaintsConfig(enabled=True, orthodoxwiki_weight=50), corrections=Corrections())
-        http = FakeWiki(numbers={1: "Q1", 2: "Q77"})
+        http = FakeWiki(numbers={1: "Q1", 2: "Q77", 8: "Q2"})
 
         async def attached():
             await saint_intake.run_enrich(cfg, db, http)
@@ -553,6 +554,70 @@ def test_corrections_config():
         raise AssertionError("corrections in the config must be refused")
 
 
+def test_database_config():
+    """A wrong key must not open another database."""
+    from config import load_config
+    p = os.path.join(tempfile.mkdtemp(), "c.conf")
+
+    def load(database, **more):
+        with open(p, "w") as fh:
+            fh.write('scraper { api_url = "https://x/api.php", user_agent = "t (a@b.c)" }\n' + database)
+        return load_config(p, more.get("over")).database
+
+    def refused(why, *args, **more):
+        try:
+            load(*args, **more)
+        except ValueError as exc:
+            assert why in str(exc), exc
+        else:
+            raise AssertionError(why)
+    assert load('database { backend = "sqlite", path = "x.db" }').path.endswith("x.db")
+    got = load('database { backend = "postgres", host = "h", port = 1, name = "n", user = "u", password = "p", pool_min_size = 1, pool_max_size = 2 }')
+    assert (got.host, got.port, got.pool_max_size) == ("h", 1, 2) and load("").backend == "postgres"
+    refused("database.sqlite", 'database { backend = "sqlite", path = "x.db" }', over={"database.sqlite.path": "y.db"})
+    refused("database.pth", 'database { backend = "sqlite", pth = "x.db" }')
+    refused("database.path", 'database { backend = "sqlite" }')
+    refused("database.path", 'database { backend = "SQLite", path = "" }')
+    for name in ("scraper.conf", "lilott8.conf"):
+        assert load_config(os.path.join(os.path.dirname(os.path.abspath(__file__)), name)).database.path, name
+
+
+def test_held_out_questions_stay_secret():
+    import logging
+    import main
+    import topics
+    from types import SimpleNamespace
+
+    class Db:
+        async def nothing(self, **_):
+            return []
+        all_saint_names = dataset_claims = export_saints = source_records = nothing
+    said, old = [], topics.questions
+    catch = logging.Handler()
+    catch.emit = lambda r: said.append(r.getMessage())
+    main.log.addHandler(catch)
+    level = main.log.level
+    main.log.setLevel(logging.INFO)
+    config = SimpleNamespace(saints=SimpleNamespace(curation_path=None), people=SimpleNamespace(ids_path="/nowhere/ids.jsonl", sources=[]), books=SimpleNamespace(sources=[]))
+    one = {"question": "Open?", "topics": ["Fasting"], "books": ["wikidata:Q1"], "approved": False, "held_out": False}
+    try:
+        topics.questions = lambda *_: [one, {**one, "question": "Secret?", "held_out": True}]
+        asyncio.run(main._report_questions(config, Db()))
+        text = "\n".join(said)
+        assert "Open?" in text and "Secret?" not in text and "0 of 1 answered" in text, text
+
+        def damaged(*_):
+            raise ValueError("questions.jsonl, line 3: damaged")
+        said.clear()
+        topics.questions = damaged
+        asyncio.run(main._report_questions(config, Db()))
+        assert "questions.jsonl, line 3" in "\n".join(said)
+    finally:
+        topics.questions = old
+        main.log.removeHandler(catch)
+        main.log.setLevel(level)
+
+
 async def test_calendar_feasts():
     """The greatest saints are only under `feasts`, next to days that move with Pascha."""
     from orthocal import fetch_tradition_year
@@ -720,6 +785,8 @@ if __name__ == "__main__":
     test_feast_day_parse()
     test_guess_saint_name()
     test_corrections_config()
+    test_database_config()
+    test_held_out_questions_stay_secret()
     asyncio.run(test_calendar_feasts())
     asyncio.run(test_failed_month_keeps_its_days())
     asyncio.run(test_failed_lookups_take_nothing_away())

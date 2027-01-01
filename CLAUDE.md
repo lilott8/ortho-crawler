@@ -23,7 +23,7 @@ python3 -m venv .venv
 ```
 
 One subcommand per operation: `wiki`, `icons`, `saints`, `enrich`, `life`, `calendar`, `oca`,
-`dedupe`, `people`, `notify`, `stats`, `review`, `all` (wiki→saints→life→calendar→oca→dedupe→people→icons→notify
+`dedupe`, `people`, `books`, `notify`, `stats`, `review`, `all` (wiki→saints→life→calendar→oca→dedupe→people→books→icons→notify
 in sequence), `curate`, `export`, `dataset`. See the README's "Usage" section for the full list and
 which flags each accepts.
 
@@ -179,8 +179,20 @@ per-field reducer materializes the winners into `saints.*`. Modules:
   **never by a name**: a name only makes a lead (`page_match.Finder`), and whoever has one waits in
   `Built.undecided`. `WAITING` ties stay out until the Origen pilot is judged; `UNCHECKED` sources only
   suggest. Self-check: `test_people.py`.
+- `work_sources.py` — `books`: OrthodoxWiki's Texts, Wikidata and the Library of Congress into `source_record`
+  (kinds `work`, `holding`). The library is asked per author, unread ones first, so a stopped run resumes; a
+  partly failed answer adds and removes nothing. Keep its 3 seconds. Self-check: `test_work_sources.py`.
+- `works.py` — from those to works, inside `dataset_build.build`. Same id or a `work:` decision joins; a library book joins
+  a work of the same author only when exactly one has its title. A book never brings in its author. Work ids
+  (`w`) are permanent, in `dataset/work_ids.jsonl`, which only a release or a decision naming one fills.
+  Self-check: `test_works.py`.
+- `topics.py` — `dataset/topics.jsonl` (ids `t`, permanent) and `dataset/questions.jsonl`. Only a topic with a `topic:` decision
+  whose `says` is the digest of its line counts. A heading gives an `imported` `work_topic`, a title only a
+  `suggested` one. Topics, questions and suggestions are approved by the owner, never by a program; don't
+  change a question, or a wording to pass one. Self-check: `test_topics.py`.
 - `page_match.py` — leads, and sorting OrthodoxWiki's pages for `enrich`, which attaches a page by decision, page
-  number (Wikidata P7819) or name, the last only in a saint category. Self-check: `test_page_match.py`.
+  number (Wikidata P7819) or name, the last only in a saint category. Pages in `_BOOKS` categories (they come with Texts) need a
+  saint category or a decision, or Jesus and the Gospels would get another life. Self-check: `test_page_match.py`.
 - `feast_text.py` — reads the feast days an article states, for `saints` and `enrich`. They are
   `stated_feast` claims, recorded but never served: a day reaches the app only when a person
   accepts it in `curate` (queue "Approved saints without a feast day"), as a `feast:` decision.

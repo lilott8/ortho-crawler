@@ -69,9 +69,9 @@ Set `database.backend` to `"postgres"` or `"sqlite"`.
 ## Usage
 
 Each thing the scraper can do is its own subcommand — `wiki`, `icons`,
-`saints`, `enrich`, `life`, `calendar`, `oca`, `dedupe`, `people`, `notify`, `stats`, `review`, `all`, `curate`, `export`, `dataset`. All of them
+`saints`, `enrich`, `life`, `calendar`, `oca`, `dedupe`, `people`, `books`, `notify`, `stats`, `review`, `all`, `curate`, `export`, `dataset`. All of them
 share `-c/--config`, `--set` and `-v/--verbose`; the ingest subcommands (`wiki`,
-`icons`, `saints`, `enrich`, `life`, `calendar`, `oca`, `dedupe`, `people`, `notify`, `all`) also share `--loop` for a
+`icons`, `saints`, `enrich`, `life`, `calendar`, `oca`, `dedupe`, `people`, `books`, `notify`, `all`) also share `--loop` for a
 continuously-running process, and `icons`/`all` additionally take
 `--force-recrawl`.
 
@@ -114,6 +114,10 @@ continuously-running process, and `icons`/`all` additionally take
 # Writers, teachers, offices and who taught or ordained whom (for the data set):
 ./.venv/bin/python main.py people --config scraper.conf
 
+# What they wrote, and what it is about (for the data set). Names a source to read only that:
+./.venv/bin/python main.py books --config scraper.conf
+./.venv/bin/python main.py books loc --config scraper.conf
+
 # Daily follower-notification job (feast/nameday/veneration/new-icon):
 ./.venv/bin/python main.py notify --config scraper.conf
 
@@ -123,7 +127,7 @@ continuously-running process, and `icons`/`all` additionally take
 # Read-only worklist: lines for `decisions.jsonl` for the needs-review pile:
 ./.venv/bin/python main.py review --config scraper.conf
 
-# Everything in one supervised process (wiki, saints, life, calendar, oca, dedupe, people, icons,
+# Everything in one supervised process (wiki, saints, life, calendar, oca, dedupe, people, books, icons,
 # then notify — 'enrich' is skipped, 'saints' already covers it):
 ./.venv/bin/python main.py all --config scraper.conf --loop 6h
 ```
@@ -205,7 +209,7 @@ All configuration lives in a HOCON `.conf` file. See
 | `scraper.http.*` | Per-request timeout, retry count, and backoff base. Also used by `saints`, `enrich`, `life`, `calendar`, `oca` and `people`. |
 | `people.enabled` / `people.sources` | Whether `people` runs, and what it reads: `patristic`, `orthodoxwiki`, `wikidata`. Its speed is `saints.rate_limit`. |
 | `database.backend` | `"postgres"` or `"sqlite"`. |
-| `database.path` | **DB storage path** — SQLite database file (SQLite backend). |
+| `database.path` | **DB storage path** — SQLite database file. Required with the SQLite backend; an unknown `database.` key is refused. |
 | `database.host`/`port`/`name`/`user`/`password`/`pool_*` | PostgreSQL connection and pool sizing. |
 | `scraper.media.download_dir` | **File storage path** — directory for downloaded media. |
 
@@ -570,6 +574,30 @@ ordained or were ordained by a confirmed saint; being family isn't enough. **A n
 id both sources know does, or you do. When a source can't be read, what it said before stays.
 Influence and quotations are read and wait, unused.
 
+### Books and topics (`books`)
+
+`books` collects what the people of the data set wrote and what it is about, so that it can
+answer "what should I read about spiritual warfare?". Switch it on with `books.enabled`;
+`books.sources` chooses from:
+
+- **`orthodoxwiki`**: the pages directly in its category `Texts`, which `scraper.categories`
+  needs. Most are no books, so you decide each on the site. Run `wiki` first.
+- **`wikidata`** (CC0): works by everybody with a Wikidata id, with their titles, languages,
+  dates and subjects.
+- **`loc`** (public domain): the Library of Congress. One request per 3 seconds, so the first
+  run takes half an hour; stop it whenever you like, the next run goes on. It gives
+  the library's subject headings, and the books of modern writers Wikidata lacks.
+
+`books.only` reads just some authors. When a source can't be read, what it said before stays.
+
+**Topics** are our own list, `dataset/topics.jsonl`: a meaning, the words people use, title words
+and library headings. Only topics you approve on the site count, and changing one asks again. A
+heading makes a topic a fact; a title alone only suggests it, until you say yes.
+`dataset/questions.jsonl` has 25 questions with the topics and books that should answer them;
+`stats` and the site's overview show how many do. Never change a topic's wording just to pass
+one. Ten more, with `"held_out": true`, are for a person to write who shows them to nobody
+drafting topics.
+
 ### One entry per saint (`dedupe`)
 
 Sources name the same person differently: "Saint Jason", "Jason of the Seventy", "Jason
@@ -610,6 +638,10 @@ list behind it. Everything can be searched, filtered and sorted.
   source, then "Right" or "Wrong". Under 95% right, take it out of
   `people.sources` in the config file and restart the site: its people and ties are out of the data set at once, and
   back when it is. Everything Wikidata gives goes together: ties, offices and gender.
+- **Topics to approve**, **Is this book about this?** (suggested topics), **Books to settle** (pages that may be a book, books
+  by somebody we lack, and two with one title), **Books to check** (50 of each source) and
+  **Writers without a Wikidata item or a book** (give them their item, then run Books and People again).
+  A book's page shows who says what, and there you can add a topic, say for whom it is, or join it with another.
 - **Filters** of each list are remembered in the browser. "Facts" leaves out rejected ones
   until you choose another status; "Not checked" also leaves out those you accepted.
 - **A fact filed under the wrong saint**: "Someone else's" beside it, then pick whose it is.
@@ -663,7 +695,9 @@ decision per line, is read at the start of every run, and Git keeps its history:
 | `nofeast:<QID>` | `reason`: `movable`, `group` or `no_day_known` | This approved saint has no feast day, and needn't be looked at again. A day that turns up later still counts. |
 | `qid:<display name>` | `qid` | Gives a needs-review saint a QID; its Wikidata facts load on the same run. |
 | `owiki:<page title>` | one of `qid`, `name` (a saint without a QID), `new`: true, `nobody`: true | Whom an OrthodoxWiki page is about: a saint we have, one we lack, or no saint. |
-| `person:<source>:<their id>` | one of `is`: a person id, `new`: true, `nobody`: true | Data set only: who somebody in a source is, such as `person:patristic.io:origen`. |
+| `person:<source>:<their id>` | one of `is`: a person id, `new`: true, `nobody`: true | Data set only: who somebody in a source is, such as `person:patristic.io:origen`. With `new`, `wikidata` can give their item. |
+| `work:<source>:<their id>` | one of `is`: a work id like `w000001`, `new`: true, `nobook`: true | Data set only: which book something in a source is, such as `work:wikidata:Q42191419`. `new` undoes what a source joined; `nobook` takes out only this one. |
+| `topic:<topic id>` | `status`: `approved` or `rejected`, `says`: the hash of its line | Data set only: whether a topic counts. Made in `curate`. |
 | `orthocal:<commemoration>` | `qid` | Says a calendar entry *is* a saint you already have. It becomes another name of that saint. |
 | `entry:<commemoration>` | `saints`: ids like `s000001` or `p000001`, may be empty; `occasion` | Data set only: whom a calendar entry is about, when it names several people or an event. |
 | `sainthood:<person id>` | `sainthood`: `candidate` or `not_a_saint`, `note` | Data set only: this person isn't a saint, whatever the calendars say. |
@@ -747,19 +781,23 @@ results are in `docs/saint-comparison-*`. Their list is a lead, not evidence.
 `stats` prints a read-only coverage report straight from the ledger:
 saints total, saints with a servable bio, saints with a feast day, needs-review
 count, icons total/approved/linked/orphan, claims in the ledger, plus how many
-saints are in a church's calendar and how many feast divergences are pending —
+saints are in a church's calendar and how many feast divergences are pending,
+and how many of the questions the books answer —
 the quick answer to "what do we actually have, and where are the gaps."
 
 ## Files
 
 | File | Purpose |
 | --- | --- |
-| [`main.py`](main.py) | CLI entry point: one subcommand per operation (`wiki`, `icons`, `saints`, `enrich`, `life`, `calendar`, `oca`, `dedupe`, `people`, `notify`, `stats`, `review`, `all`, `curate`, `export`, `dataset`). |
+| [`main.py`](main.py) | CLI entry point: one subcommand per operation (`wiki`, `icons`, `saints`, `enrich`, `life`, `calendar`, `oca`, `dedupe`, `people`, `books`, `notify`, `stats`, `review`, `all`, `curate`, `export`, `dataset`). |
 | [`orthocal.py`](orthocal.py) | orthocal.info calendar source: month fetch, rubric denylist, commemoration-string cleaning. |
 | [`oca.py`](oca.py) | The Orthodox Church in America's calendar, from oca.org. |
 | [`saint_life.py`](saint_life.py) | Birth and repose from Wikidata. |
 | [`people_sources.py`](people_sources.py) | People, offices and ties from patristic.io, OrthodoxWiki and Wikidata. |
 | [`people.py`](people.py) | Decides who in those sources is one person, and who is new. |
+| [`work_sources.py`](work_sources.py) | Books from OrthodoxWiki, Wikidata and the Library of Congress. |
+| [`works.py`](works.py) | Decides which of those are one book, and who wrote it. |
+| [`topics.py`](topics.py) | What books and questions are about, and how many questions the books answer. |
 | [`page_match.py`](page_match.py) | Who a page or a person of a source may be, for you to decide. |
 | [`dedupe.py`](dedupe.py) | Finds different names of one saint. |
 | [`curate.py`](curate.py), [`curate.html`](curate.html) | The local site's server, and its approval page. |
@@ -772,7 +810,7 @@ the quick answer to "what do we actually have, and where are the gaps."
 | [`dataset_build.py`](dataset_build.py) | Turns saints, claims and decisions into the data set's records. |
 | [`dataset_sources.py`](dataset_sources.py) | The data set's sources and the terms of each. |
 | [`dataset_release.py`](dataset_release.py) | Checks the data set and writes a release. |
-| [`saint_ids.py`](saint_ids.py) | Hands out the permanent ids of people. |
+| [`saint_ids.py`](saint_ids.py) | Hands out the permanent ids of people and works. |
 | [`config.py`](config.py) | HOCON loading + duration parsing into typed dataclasses. |
 | [`mediawiki.py`](mediawiki.py) | Async MediaWiki API client (category enumeration, content fetch). |
 | [`ratelimit.py`](ratelimit.py) | Token-bucket + concurrency limiter. |

@@ -19,7 +19,7 @@ with open(os.path.join(HERE, "lists.json"), encoding="utf-8") as _fh:
 _LISTED = {("name", "kind"): "name_kind", ("life_event", "kind"): "life_event",
            ("veneration", "church"): "church", ("veneration", "title"): "type",
            ("observance", "church"): "church", ("observance", "occasion"): "occasion",
-           ("classification", "type"): "type", ("link", "kind"): "link", ("role", "role"): "role"}
+           ("classification", "type"): "type", ("link", "kind"): "link", ("role", "role"): "role", ("work_kind", "kind"): "work_kind"}
 # Links that say the same in both directions.
 UNDIRECTED = ("met", "companion", "spouse", "sibling")
 # What makes each kind of fact itself. Two that agree on these are one fact.
@@ -28,8 +28,12 @@ FACTS = {"name": ("person", "text"), "life_event": ("person", "kind", "date"),
              "observance": ("commemoration", "church", "day"), "classification": ("person", "type"),
              "link": ("person", "kind", "other_person"), "text": ("person", "kind", "language"),
              "role": ("person", "role", "office"), "gender": ("person", "value"),
-             "depicts": ("icon", "person", "commemoration")}
-_PLAIN = ("source", "place", "person", "included_for", "group_member", "external_id", "commemoration", "icon")
+             "depicts": ("icon", "person", "commemoration"),
+             "authorship": ("work", "person"), "work_name": ("work", "text"), "work_date": ("work", "date"),
+             "work_language": ("work", "language"), "work_kind": ("work", "kind"), "work_topic": ("work", "topic"),
+             "work_level": ("work", "level")}
+_PLAIN = ("source", "place", "person", "included_for", "group_member", "external_id", "commemoration", "icon",
+          "work", "work_external_id", "topic", "topic_name", "topic_heading", "topic_link")
 
 # The parts of EDTF used here: year, year-month, day, 03XX, 0304~, [..0787], [0283,0284], [0330..0333].
 YEAR = r"-?\d{4}(-\d\d(-\d\d)?)?"
@@ -106,7 +110,7 @@ def moved(fact_id: str, saint: str) -> str:
 
 # Not part of what a record says: how sure it is, where it's from, and whom it's about
 # (the fact's id has that, and it changes when two saints are joined).
-_UNSAID = {"record", "id", "sainthood", "sainthood_note", "merged_into", "person", "other_person",
+_UNSAID = {"record", "id", "sainthood", "sainthood_note", "merged_into", "person", "other_person", "work",
            "status", "note", "evidence"}
 
 
@@ -205,6 +209,8 @@ def flat(conn, saint_id: str) -> dict:
         "ties": rows("SELECT l.kind, l.person \"from\", l.other_person \"to\", p.name FROM link l JOIN fact f ON f.id = l.fact "
                      "JOIN person p ON p.id = iif(l.person = :s, l.other_person, l.person) "
                      "WHERE :s IN (l.person, l.other_person) AND f.status IN ('imported', 'accepted')"),
+        "works": rows("SELECT w.id, w.title, a.role FROM authorship a JOIN fact f ON f.id = a.fact JOIN work w ON w.id = a.work "
+                      "WHERE person = :s AND f.status IN ('imported', 'accepted') ORDER BY w.id"),
         # Keeping a saint's feast is venerating them, so observances count too.
         "venerated_by": rows(f"""{MINE} SELECT church, max(status) status, max(title) title, max(glorified) glorified
             FROM (SELECT church, v.status, title, glorified FROM mine CROSS JOIN veneration v ON person = mine.id
@@ -225,8 +231,8 @@ def flat(conn, saint_id: str) -> dict:
 
 
 def check(conn: sqlite3.Connection) -> None:
-    """ValueError unless exactly the confirmed saints are kept by an Orthodox church, and
-    exactly they are included as venerated."""
+    """ValueError unless exactly the confirmed saints are kept by an Orthodox church, exactly
+    they are included as venerated, and everything said of a joined work is said of the one it joined."""
     kept = {r[0] for r in conn.execute(KEPT)}
     wrong = [f"{name} ({id_}): {sainthood}, but {'' if id_ in kept else 'not '}kept"
              for id_, name, sainthood in conn.execute(
@@ -243,5 +249,9 @@ def check(conn: sqlite3.Connection) -> None:
             JOIN link y ON y.person = x.other_person AND y.other_person = x.person AND y.kind = x.kind
             JOIN fact g ON g.id = y.fact WHERE x.person < y.person AND x.kind IN {UNDIRECTED}
             AND f.status NOT IN ('rejected', 'suggested') AND g.status NOT IN ('rejected', 'suggested')""")]
+    for kind, fields in FACTS.items():
+        if fields[0] == "work":
+            wrong += [f"{fact}: {work} was joined to another work" for fact, work in conn.execute(
+                f"SELECT fact, work FROM {kind} JOIN work ON work.id = work WHERE merged_into IS NOT NULL")]
     if wrong:
         raise ValueError("\n".join(wrong))

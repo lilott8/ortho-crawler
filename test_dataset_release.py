@@ -12,6 +12,7 @@ import tempfile
 import curation
 import saint_ids
 from dataset_build import Built, _entry_id
+import works as library
 from dataset_release import _public, run_dataset
 from test_dataset_build import example
 
@@ -118,6 +119,64 @@ def test_places_of_released_saints_only():
                event("s000001", "Q1"), event("s000002", "Q2"), event("s000001", "Q3", "rejected")]
     public = _public(Built(records, [], {}))
     assert [r["id"] for r in public if r["record"] == "place"] == ["Q1"], public
+
+
+def test_works_of_released_people_only():
+    def fact(record, source="wikidata", status="imported", **fields):
+        return {"record": record, **fields, "status": status, "evidence": [
+            {"source": source, "locator": source, "retrieved": "2026-12-30", "license": "CC0-1.0"}]}
+
+    def work(n, *authors, topic="imported"):
+        id_ = f"w00000{n}"
+        return [{"record": "work", "id": id_, "title": id_},
+                {"record": "work_external_id", "work": id_, "scheme": "wikidata", "value": f"Q{n}"},
+                fact("work_topic", work=id_, topic="t000001", status=topic), fact("work_date", work=id_, date="0330"),
+                *(fact("authorship", work=id_, person=p, role="author", status=s) for p, s in authors)]
+
+    def released(held=()):
+        sources = [{"record": "source", "id": s, "may_release": "unknown" if s in held else "yes", "show": False,
+                    "license": "x"} for s in ("wikidata", "calendar", "orthodoxwiki")]
+        public = _public(Built([*sources, *records, {"record": "topic", "id": "t000001", "name": "T", "meaning": "M."}], [], {}))
+        ids = {r["id"] for r in public if r["record"] == "work"}
+        assert {r["work"] for r in public if "work" in r} <= ids, "nothing points nowhere"
+        return ids, public
+    records = [fact("veneration", "calendar", person="s000001", church="oca", veneration="venerated"),
+               {"record": "person", "id": "s000001", "name": "Basil", "sainthood": "confirmed"},
+               {"record": "person", "id": "s000002", "name": "Catherine", "sainthood": "candidate"},
+               *work(1, ("s000001", "imported"), topic="suggested"), *work(2, ("s000002", "imported")), *work(3),
+               *work(4, ("s000001", "rejected")), *work(5, ("s000001", "imported"), ("s000002", "imported")),
+               {"record": "work", "id": "w000006", "title": "Joined", "merged_into": "w000001"},
+               {"record": "work", "id": "w000007", "title": "A page"},
+               {"record": "work_external_id", "work": "w000007", "scheme": "orthodoxwiki", "value": "7"}]
+    ids, public = released()
+    assert ids == {"w000001", "w000003", "w000005", "w000006", "w000007"}, "the id of a joined work points on"
+    assert {r["work"] for r in public if r["record"] == "work_topic"} == {"w000003", "w000005"}, "a suggestion isn't released"
+    assert {r["person"] for r in public if r["record"] == "authorship"} == {"s000001"}
+    assert {(r["person"], r["reason"]) for r in public if r["record"] == "included_for"} == {
+        ("s000001", "venerated"), ("s000001", "wrote")}, "a book alone brings nobody in"
+    ids, public = released(["calendar"])
+    assert ids == {"w000003", "w000007"} and not [r for r in public if r["record"] == "person"]
+    assert "w000007" not in released(["orthodoxwiki"])[0], "only a held source knew of it"
+
+
+def test_a_work_is_not_named_in_held_words():
+    def build(held, *more, **decisions):
+        sources = [{"record": "source", "id": s, "may_release": "unknown" if s in held else "yes", "show": False, "license": "x"} for s in ("wikidata", "orthodoxwiki")]
+
+        def seen(source):
+            return {"source": source, "locator": source, "retrieved": "2026-12-30", "license": "x"}
+
+        def fact(record, source, **fields):
+            return {"record": record, "work": "w000001", **fields, "status": "imported", "evidence": [seen(source)]}
+        titles = [("Their words", seen("orthodoxwiki")), ("Not this", seen("wikidata")), ("Other words", seen("wikidata"))]
+        works = library.Works([], [], [], {}, {}, {"w000001": titles[:len(titles) if not more else 1]}, [], (), {})
+        records = [*sources, {"record": "work", "id": "w000001", "title": "Their words"}, {"record": "work", "id": "w000002", "title": "Their words", "merged_into": "w000001"},
+                   fact("work_date", "wikidata", date="0330"), {**fact("work_name", "wikidata", text="Not this"), "status": "rejected"},
+                   fact("work_name", "wikidata", text="Other words")]
+        return [r["title"] for r in _public(Built(records, [], {}, works=works)) if r["record"] == "work"]
+    assert build([]) == ["Their words"] * 2
+    assert build(["orthodoxwiki"]) == ["Other words"] * 2, "another title, and not one somebody refused"
+    assert build(["orthodoxwiki"], "no other title") == [], "no title left, no work"
 
 
 def test_a_flagged_source_stops_the_release():
@@ -281,6 +340,19 @@ def test_source_records():
         files = place.release("0.2.0")
         assert b"nick" in files["records/external_id.jsonl"]
         assert b"patristic.io" in files["records/source.jsonl"], "named, for its id"
+
+
+def test_the_ids_of_works_are_written_down():
+    with tempfile.TemporaryDirectory() as d:
+        place = Place(d)
+        place.db.records = [{"source": "wikidata", "locator": "https://w/Q7", "kind": "work", "license": "CC0-1.0", "attribution": "Wikidata",
+                             "observed_at": "2027-01-01 10:00:00", "value": {"ref": "wikidata:Q7", "title": "On Giving", "is": "work",
+                                                                             "by": [["wikidata:Q1", "author"]]}}]
+        assert b"On Giving" in place.release()["records/work.jsonl"] and b"On Giving" in place.files()["saints.jsonl"]
+        path = os.path.join(d, "work_ids.jsonl")
+        assert saint_ids.load(path, "w") == [{"id": "w000001", "keys": ["Q7"]}]
+        place.release("0.1.1")
+        assert len(saint_ids.load(path, "w")) == 1
 
 
 def test_icons():
