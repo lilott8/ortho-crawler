@@ -630,15 +630,18 @@ class FakeWiki:
         self.article = "Jason was a bishop."
 
     async def get_json(self, url, params=None, **_):
-        what = "P7819" if "query" in params else params.get("ids") or params["action"]
+        numbered = {q: n for n, q in {**self.numbers, 999: "Q999"}.items()}
+        what = "P7819" if "srsearch" in params or params.get("props") == "claims" and "Q999" in params["ids"] else \
+            params.get("ids") or params.get("action")
         if self.failure and (self.broken is None or what in self.broken):
             if isinstance(self.failure, Exception):
                 raise self.failure
             return self.failure
         if what == "P7819":
-            return {"results": {"bindings": [
-                {"page": {"value": str(n)}, "item": {"value": f"http://www.wikidata.org/entity/{q}"}}
-                for n, q in {**self.numbers, 999: "Q999"}.items()]}}
+            if "srsearch" in params:
+                return {"query": {"search": [{"title": q} for q in numbered]}}
+            return {"entities": {q: {"claims": {"P7819": [{"mainsnak": {"datavalue": {"value": str(n)}}}]}}
+                                 for q, n in numbered.items()}}
         if what == "parse":
             return {"parse": {"wikitext": "* [[Jason]]"}}
         if what == "query":

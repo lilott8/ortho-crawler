@@ -202,7 +202,7 @@ CASES = {"Athanasius of Athos": "known",          # page number → Q361947
 
   `test_saint_claims.py`: a `likely` page attaches no life until decided. A decision by `name` attaches it, also after that name is joined to another. A page whose page number names a different Wikidata item than the saint has never attaches. A failed lookup of page numbers keeps every attached life.
 - [x] **Step 2: Run them.** Expected: FAIL, `No module named 'page_match'`.
-- [x] **Step 3: Implement.** Read P7819 for all pages with one SPARQL query per run. Leads come from `dedupe._evidence`, comparing only saints that share a first name. The topic and group check comes first. In `_enrich_from_orthodoxwiki`, page number comes right after a person's decision, and replaces the search of Wikidata by title, which trusted the first hit for a name. A page in no saint category attaches only by decision or page number.
+- [x] **Step 3: Implement.** Read P7819 for all pages by searching Wikidata's ordinary API (`haswbstatement:P7819`) and reading the items found, some 20 requests per run. *(Corrected 2027-01-01: this said SPARQL, which `query.wikidata.org/robots.txt` closes to programs.)* Leads come from `dedupe._evidence`, comparing only saints that share a first name. The topic and group check comes first. In `_enrich_from_orthodoxwiki`, page number comes right after a person's decision, and replaces the search of Wikidata by title, which trusted the first hit for a name. A page in no saint category attaches only by decision or page number.
 - [x] **Step 4: Run on a copy, with network.** Compare with the table above; the classes may differ by 10%. List every life attached or detached. Expected: 30 newly attached by page number. Detached: the 22 pages in no saint category, and the 16 that only the search by title had attached. Write `owiki:` lines for those that are right, the five named above among them, into `build/people/proposed.jsonl`, for the owner to add **before** the first real run. Gabriel, Michael, Raphael and Theophilus are approved in the app, so their lives must not disappear.
 - [x] **Step 5: ALL and REFERENCE, then commit** "Sort OrthodoxWiki's saint pages".
 
@@ -310,7 +310,7 @@ Measured on a copy on 2027-01-01, without any of the owner's decisions:
 | People | 3,139 | 3,433; nobody who was there changed |
 | Confirmed saints | 404 men, 57 women, 1,864 unknown | of 2,325 |
 
-Wikidata's outsiders needed one more query, for statements on *their* pages ("consecrated by Tikhon").
+Wikidata's outsiders needed a search for statements on *their* pages ("consecrated by Tikhon").
 Postgres is not tested.
 
 ## What is left for the owner afterwards

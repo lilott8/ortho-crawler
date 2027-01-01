@@ -19,7 +19,7 @@ import dataset_sources
 import oca
 import people as crowd
 import saint_ids
-from dataset import LISTS, combinable, contains, digest, fact_key, moved
+from dataset import LISTS, combinable, contains, digest, fact_key, in_order, moved
 from dedupe import is_group, maybe_known, read_name
 from feast_days import CURATED, is_calendar
 from orthocal import API_BASE, SOURCE_PREFIX, clean_commemoration, is_rubric
@@ -119,7 +119,7 @@ def _is_orthodox(church: Optional[str]) -> bool:
 
 def _now(known: List[dict], text: str) -> str:
     """A key with the ids of joined saints replaced by those that stand for them."""
-    return re.sub(r"(?<=:)[sp]\d{6}(?=:|$)", lambda m: saint_ids.final(known, m[0]), text)
+    return in_order(re.sub(r"(?<=:)[sp]\d{6}(?=:|$)", lambda m: saint_ids.final(known, m[0]), text))
 
 
 def passed(decisions: Dict[str, dict], known: List[dict]) -> Set[Tuple[str, str]]:
@@ -331,6 +331,8 @@ def build(saints: List[dict], claims: List[dict], bios: List[dict],
         elif kind == "fact" and "record" in d:
             r = {f: saint_ids.final(known, v) if f in ("person", "other_person") else v
                  for f, v in d["record"].items()}
+            if r["record"] == "link":
+                r["person"], r["other_person"] = crowd.link_ends(r["kind"], r["person"], r["other_person"])
             about = fact_key(r)
             if written[f"fact:{about}"] != key:
                 continue
@@ -460,6 +462,8 @@ def build(saints: List[dict], claims: List[dict], bios: List[dict],
             if entry_id and decision("sainthood", sid).get("note"):
                 ruling = {"status": "rejected", "note": decision("sainthood", sid)["note"]}
             facts[there] = {**f, "person": sid, **ruling, "evidence": list(f["evidence"])}
+            if f["record"] == "link":
+                facts[there]["person"], facts[there]["other_person"] = crowd.link_ends(f["kind"], sid, f["other_person"])
         hand_over(fact_id, there, f"Belongs to {sid}")
         if entry_id:
             days = {o["day"] for o in facts.values()

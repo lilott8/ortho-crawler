@@ -172,9 +172,10 @@ per-field reducer materializes the winners into `saints.*`. Modules:
 - `people_sources.py` — `people`: patristic.io, OrthodoxWiki's authors and succession boxes, and
   Wikidata, into `source_record` only, one locator a page; each run replaces what a source said, and a broken answer replaces nothing.
   Wikidata runs last: it asks about the people the others brought in, never about those it brought
-  in itself. A source whose license nobody knows gives no prose. Self-check: `test_people_sources.py`.
+  in itself. Never use its SPARQL service, which robots.txt closes: `saint_sources.items_with` searches instead.
+  `records` is what the data set may use: a source out of `people.sources` is stored but left out. A source whose license nobody knows gives no prose. Self-check: `test_people_sources.py`.
 - `people.py` — from those records to people, inside `dataset_build.build`. A reference
-  (`wikidata:Q1`, `orthodoxwiki:<page number>`, `patristic.io:<id>`) is joined by a shared id or a `person:` decision,
+  (`wikidata:Q1`, `orthodoxwiki:<page number>`, `patristic.io:<id>`) is joined by a `person:` or `owiki:` decision, else a shared id,
   **never by a name**: a name only makes a lead (`page_match.Finder`), and whoever has one waits in
   `Built.undecided`. `WAITING` ties stay out until the Origen pilot is judged; `UNCHECKED` sources only
   suggest. Self-check: `test_people.py`.

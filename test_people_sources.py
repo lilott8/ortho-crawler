@@ -9,8 +9,9 @@ import tempfile
 from types import SimpleNamespace
 
 import people_sources as ps
-from config import Corrections, DatabaseConfig, PeopleConfig
+from config import PEOPLE_SOURCES, Corrections, DatabaseConfig, PeopleConfig
 from http_client import HttpError
+from saint_ledger import Claim, SaintLedger
 from storage import create_storage
 from test_dataset import refuse
 
@@ -156,7 +157,7 @@ def test_orthodoxwiki():
         return f"{{{{start box}}}}{{{{succession|\nbefore={before}|\ntitle={title}|\nyears=68&ndash;107|\nafter={after}}}}}"
     pages = [page(1, "Thomas Hopko", "Modern Writers"), page(2, "Basil", "Church Fathers", "Hymnographers", "Saints"),
              page(3, "Church Fathers", "Church Fathers"), page(4, "Ecumenical Councils", "Church Fathers"),
-             page(5, "List of American writers", "Modern Writers"), page(6, "New Saint", "Saints"),
+             page(5, "List of American writers", "Modern Writers"), page(10, "Hymn", "Hymnographers"), page(6, "New Saint", "Saints"),
              page(7, "Ignatius", "Saints", content=box("[[Photius|Photios]]", "[[Photius]]")),
              page(8, "Photius", "Saints", content=box("?", "unknown")), page(9, "Hero", "Saints", content=box("Ignatius", "[[Nobody]]"))]
     got = ps.orthodoxwiki_records(pages, {1: {"Q7"}, 2: {"Q8", "Q9"}}, {"New Saint"})
@@ -175,16 +176,22 @@ def test_orthodoxwiki():
 class Net:
     """The three sites. ``down``: hosts that fail."""
     def __init__(self):
-        self.down, self.fathers, self.items = set(), FATHERS, dict(ITEMS)
+        self.down, self.fathers, self.fail = set(), FATHERS, set()
+        self.ties = [tie("basil-of-caesarea", "taught_by", "libanius")]
+        self.items = {**ITEMS, "Q7": item("Somebody", ("P7819", "1")), "Q1000": item("Teacher"),
+                      "Q44258": {**ITEMS["Q44258"], "claims": {**ITEMS["Q44258"]["claims"], **item("x", ("P1066", "Q1000"))["claims"]}}}
 
     async def get_json(self, url, params=None, **_):
         host = url.split("/")[2]
         if host in self.down:
             raise HttpError("down")
         if host == "patristic.io":
-            return self.fathers if "people" in url else [tie("basil-of-caesarea", "taught_by", "libanius")]
-        if host == "query.wikidata.org":
-            return {"results": {"bindings": [{"page": {"value": "1"}, "item": {"value": "x/Q7"}}]}}
+            return self.fathers if "people" in url else self.ties
+        assert "sparql" not in url, "robots.txt forbids it"
+        if "srsearch" in params:
+            return {"query": {"search": [{"title": "Q7"}] if "P7819" in params["srsearch"] else []}}
+        if params["props"] == "claims|labels" and self.fail & set(params["ids"].split("|")):
+            raise HttpError("down")
         return {"entities": {q: self.items.get(q, {"missing": ""}) for q in params["ids"].split("|")}}
 
 
@@ -193,7 +200,10 @@ async def _run():
         db = await create_storage(DatabaseConfig(backend="sqlite", path=os.path.join(d, "t.db")))
         try:
             await db.apply_schema()
-            await db.upsert_saint_by_qid("Q44258", "Basil of Caesarea")
+            basil = await db.upsert_saint_by_qid("Q44258", "Basil of Caesarea")
+            calendar = await db.upsert_source(name="orthocal_slavic", base_license="unknown", attribution_template=None,
+                                              requires_per_item_check=False)
+            await SaintLedger(db, Corrections()).contribute(basil, calendar.source_id, 1, feast_day=Claim(["01-01"]))
             cfg = SimpleNamespace(people=PeopleConfig(enabled=True), corrections=Corrections(),
                                   saints=SimpleNamespace(curation_path=None))
             http = Net()
@@ -205,16 +215,31 @@ async def _run():
             assert len(first) == 6 and {r["license"] for r in await db.source_records() if r["source"] == "patristic.io"} == {"unknown"}
             wikidata = await stored("wikidata")
             assert [x for x in wikidata if "wikidata:Q313071" in x[2]], "a newcomer of patristic.io is asked about too"
+            assert [x for x in wikidata if x[0].endswith("/Q1000") and x[1] == "person"]
+            # The batch that names the teacher fails: neither the tie nor the teacher is lost.
+            http.fail = {"Q44258"}
+            await ps.run_people(cfg, db, http)
+            now = await stored("wikidata"); assert now == wikidata, set(wikidata) ^ set(now)
+            http.fail = set()
+            ties_, http.ties = http.ties, []
+            await ps.run_people(cfg, db, http)
+            assert await stored("patristic.io") == first, "an empty list of ties is a broken one"
+            http.ties = ties_
 
             for http.down, http.fathers in (({"patristic.io"}, FATHERS), (set(), FATHERS[:2]), (set(), {"error": "x"}),
                                             (set(), [{"id": "x"}] * 9), ({"www.wikidata.org"}, FATHERS)):
                 await ps.run_people(cfg, db, http)
                 assert await stored("patristic.io") == first, "a broken file changes nothing"
-                assert await stored("wikidata") == wikidata
+                now = await stored("wikidata"); assert now == wikidata, set(wikidata) ^ set(now)
 
             http.down, http.fathers = set(), FATHERS[:5]
             await ps.run_people(cfg, db, http)
             assert len(await stored("patristic.io")) == 5, "Peter is gone from their list"
+            # A source taken out of the config is out of the data set, and comes back with it.
+            cfg.people.sources = ["orthodoxwiki"]
+            assert {r["source"] for r in await ps.records(cfg, db)} <= {"orthodoxwiki"}
+            cfg.people.sources = list(PEOPLE_SOURCES)
+            assert {r["source"] for r in await ps.records(cfg, db)} >= {"patristic.io", "wikidata"}
             cfg.people.enabled = False
             http.fathers = FATHERS
             await ps.run_people(cfg, db, http)

@@ -93,9 +93,15 @@ def combinable(a: str, b: str) -> bool:
     return a != b and x[0] in COMBINABLE and x[:same] == y[:same]
 
 
+def in_order(text: str) -> str:
+    """A tie without a direction names the lower id first, also after an id in it changed."""
+    return re.sub(rf"\blink:([sp]\d{{6}}):({'|'.join(UNDIRECTED)}):([sp]\d{{6}})$",
+                  lambda m: "link:{}:{}:{}".format(min(m[1], m[3]), m[2], max(m[1], m[3])), text)
+
+
 def moved(fact_id: str, saint: str) -> str:
     """The id a fact has once it is about ``saint`` instead."""
-    return re.sub(r"(?<=:)[sp]\d{6}(?=:|$)", saint, fact_id, count=1)
+    return in_order(re.sub(r"(?<=:)[sp]\d{6}(?=:|$)", saint, fact_id, count=1))
 
 
 # Not part of what a record says: how sure it is, where it's from, and whom it's about

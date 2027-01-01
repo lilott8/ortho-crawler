@@ -22,7 +22,7 @@ import saint_life
 from dataset_build import build
 from http_client import Http, HttpError
 from saint_rule import _BEINGS
-from saint_sources import ORTHODOXWIKI_LICENSE, normalize_name, wikidata_pages
+from saint_sources import ORTHODOXWIKI_LICENSE, items_with, normalize_name, wikidata_pages
 from saint_story import plain_article
 
 log = logging.getLogger("ortho_scraper.people")
@@ -91,7 +91,7 @@ def patristic_records(fathers: List[dict], ties: List[dict], items: Dict[str, di
 # --- OrthodoxWiki ----------------------------------------------------------------
 
 _WRITERS = {"Modern Writers": "writer", "Church Fathers": "writer", "Hymnographers": "hymnographer"}
-_TOPIC = re.compile(r"\b(?:fathers|councils?|hierarchs|patristics|writers|hymnographers)\b", re.I)
+_TOPIC = re.compile(r"\b(?:fathers|councils?|hierarchs|patristics|writers|hymnographers|hymns?)\b", re.I)
 _BOX = re.compile(r"\{\{\s*succession\s*\|(.*?)\}\}", re.I | re.S)
 _BOX_FIELD = re.compile(r"\s*(before|title|years|after)\s*=(.*)", re.I | re.S)
 _LINK = re.compile(r"\[\[([^\]|#]+)[^\]|]*(?:\|([^\]]*))?\]\]")
@@ -168,12 +168,10 @@ def _own_ties(qid: str, item: dict, confirmed: Set[str]) -> List[Tuple[str, str,
 
 async def named_by(http: Http, confirmed: Set[str]) -> Set[str]:
     """Whoever has one of these as teacher, pupil or consecrator on their own page."""
-    props, asked, found = "|".join(f"wdt:{p}" for p, (kind, _) in _PROPERTIES.items() if kind in _BRINGS), sorted(confirmed), set()
-    for i in range(0, len(asked), 200):
-        data = await http.get_json("https://query.wikidata.org/sparql", {"format": "json", "query":
-            f"SELECT DISTINCT ?item {{ VALUES ?saint {{ {' '.join(f'wd:{q}' for q in asked[i:i + 200])} }} ?item {props} ?saint }}"})
-        found |= {row["item"]["value"].rsplit("/", 1)[-1] for row in data["results"]["bindings"]}
-    return {q for q in found if saint_life.is_id(q)}
+    props, asked, found = [p for p, (kind, _) in _PROPERTIES.items() if kind in _BRINGS], sorted(confirmed), set()
+    for i in range(0, len(asked), 40):
+        found |= await items_with(http, "|".join(f"{p}={q}" for q in asked[i:i + 40] for p in props))
+    return found
 
 
 def offices_of(entities: Iterable[dict]) -> Set[str]:
@@ -233,6 +231,16 @@ def wikidata_records(entities: Dict[str, dict], ours: Set[str], confirmed: Set[s
 
 # --- Running -----------------------------------------------------------------------
 
+_NAMES = {"patristic": "patristic.io", "orthodoxwiki": "orthodoxwiki", "wikidata": "wikidata"}
+
+
+async def records(config, db) -> List[dict]:
+    """What the data set is built from: without the people and ties of a source taken out of
+    ``people.sources``. They stay stored, and count again once it is back."""
+    used = {_NAMES[s] for s in config.people.sources}
+    return [r for r in await db.source_records() if r["kind"] == "page" or r["source"] in used]
+
+
 async def _store(db, name: str, source_id: int, pages: ByPage, license: Optional[str], credit: Dict[str, str], default: str,
                  keep: Collection[str] = ()) -> None:
     """In place of everything this source said before, but for the pages in ``keep``."""
@@ -253,11 +261,15 @@ async def _patristic(config, db, http: Http) -> None:
     pages = patristic_records(fathers, ties, items)
     source = await db.upsert_source(name="patristic.io", base_license="unknown", attribution_template=None,
                                     requires_per_item_check=False, notes="People and ties of the early church.")
-    before = sum(r["source"] == "patristic.io" and r["kind"] == "person" for r in await db.source_records())
-    if 2 * len(pages) < before:
-        raise ValueError(f"only {len(pages)} people, where there were {before}")
-    await _store(db, "patristic.io", source.source_id, pages, None, {}, "patristic.io")
     said = Counter(kind for them in pages.values() for kind, _ in them)
+    before = Counter(r["kind"] for r in await db.source_records() if r["source"] == "patristic.io")
+    if any(2 * said[kind] < before[kind] for kind in before):
+        raise ValueError(f"only {said['person']} people and {said['link']} ties, where there were {before['person']} and {before['link']}")
+    for f in fathers:
+        if f.get("wikidata_id") and f["id"] not in _JESUS and not _is_them(f, items.get(f["wikidata_id"])):
+            log.warning("[people] patristic.io gives %s the Wikidata id %s, which is somebody or something else; not used.",
+                        f["name"], f["wikidata_id"])
+    await _store(db, "patristic.io", source.source_id, pages, None, {}, "patristic.io")
     log.info("[people] patristic.io: %d people, %d ties.", said["person"], said["link"])
 
 
@@ -280,7 +292,7 @@ async def _wikidata(config, db, http: Http) -> None:
     built = build(await db.all_saint_names(include_merged=True), await db.dataset_claims(), await db.export_saints(),
                   curation.load(path) if path else {}, saint_ids.load(config.people.ids_path), (),
                   # Without those it brought in itself, who aren't followed further.
-                  [r for r in await db.source_records() if r["source"] != "wikidata"])
+                  [r for r in await records(config, db) if r["source"] != "wikidata"])
     confirmed = {r["id"] for r in built.records if r["record"] == "person" and r["sainthood"] == "confirmed"}
     ids = {r["value"]: r["person"] for r in built.records if r["record"] == "external_id" and r["scheme"] == "wikidata"}
     ours, saints = set(ids), {q for q, person in ids.items() if person in confirmed}
@@ -292,7 +304,11 @@ async def _wikidata(config, db, http: Http) -> None:
     pages, left_out = wikidata_records(entities, ours, saints)
     source = await db.upsert_source(name="wikidata", base_license=saint_life.LICENSE, attribution_template=None,
                                     requires_per_item_check=False, notes="Wikidata: lives, offices and ties.")
-    await _store(db, "wikidata", source.source_id, pages, "CC0-1.0", {}, "Wikidata", keep={_page(q) for q in ours | asked} - pages.keys())
+    # Whoever wasn't answered for keeps what we had, and so do the people it names.
+    silent = {_page(q) for q in ours | asked} - pages.keys()
+    silent |= {_page(r["value"][end].split(":")[1]) for r in await db.source_records()
+               if r["source"] == "wikidata" and r["kind"] == "link" and r["locator"] in silent for end in ("from", "to")}
+    await _store(db, "wikidata", source.source_id, pages, "CC0-1.0", {}, "Wikidata", keep=silent)
     said = Counter(kind for them in pages.values() for kind, _ in them)
     log.info("[people] Wikidata: %d of %d people answered for, %d ties. Offices left out: %s.", said["person"], len(ours | asked),
              said["link"], ", ".join(f"{label} ({n})" for label, n in left_out.most_common(12)) or "none")

@@ -140,6 +140,52 @@ def test_a_decision_beats_an_id():
     assert "Libanius" not in who(b), "what else the source says about them comes along"
 
 
+def test_a_decision_beats_a_page_number():
+    """Wikidata says which page is whose; the owner's word goes before it."""
+    known = made([]).new_ids
+    nick, writer = person(NICHOLAS, "Nicholas", "orthodoxwiki:77"), person("orthodoxwiki:77", "Isaac of Writers", roles=[{"role": "writer"}])
+    assert "role:s000001:writer" in facts(made([nick, writer], known), "role")
+    b = made([nick, writer], known, **{"person:orthodoxwiki:77": {"new": True}})
+    assert who(b)["Isaac of Writers"] == "p000001" and "role:p000001:writer" in facts(b, "role")
+    b = made([nick, writer], known, **{"person:orthodoxwiki:77": {"nobody": True}})
+    assert not facts(b, "role") and "Nicholas of Myra" in who(b)
+    page = rec(OW, "page", {"page": 77, "title": "Isaac of Writers", "class": "known", "saint": "Holy Martyr Pionius (250)"})
+    b = made([nick, writer, page], known, **{"owiki:Isaac of Writers": {"name": "Holy Martyr Pionius (250)"}})
+    assert "role:s000005:writer" in facts(b, "role") and len(who(b)) == len(who(made([]))) and not b.report["bad_id"]
+    b = made([nick, writer, page], known)
+    assert b.report["bad_id"], "nobody decided: both are doubtful"
+
+
+def test_new_is_said_once():
+    b = made([person("orthodoxwiki:9", "Saint Nicholas", saint=True)])
+    assert not b.undecided and who(b)["Saint Nicholas"] == "s000006"
+
+
+def test_a_ruling_on_a_tie_survives_a_join():
+    """Spouses are stored with the lower id first, which a join can turn round."""
+    people_ = [person(f"wikidata:Q{n}", name) for n, name in ((100, "Libanius"), (101, "Arius"), (102, "Hypatia"))]
+    wed = tie(WD, "wikidata:Q101", "spouse", "wikidata:Q102")
+    b = made([*people_, wed])
+    known, ids = b.new_ids, who(b)
+    low, a, h = sorted(ids[x] for x in ("Libanius", "Arius", "Hypatia"))
+    a, h = sorted((ids["Arius"], ids["Hypatia"]))
+    last = next(f"wikidata:Q{n}" for n, x in ((101, "Arius"), (102, "Hypatia")) if ids[x] == h)
+    join = {f"person:{last}": {"is": ids["Libanius"]}}
+    b = made([*people_, wed], known, **join, **{f"fact:link:{a}:spouse:{h}": {"status": "rejected", "note": "x"}})
+    known = known + b.new_ids
+    b = made([*people_, wed], known, **join, **{f"fact:link:{a}:spouse:{h}": {"status": "rejected", "note": "x"}})
+    (key, link), = facts(b, "link").items()
+    assert (link["status"], b.report["unused"]) == ("rejected", []) and link["person"] < link["other_person"], key
+    by_hand = {"record": "link", "person": a, "kind": "spouse", "other_person": h, "evidence": evidence_()}
+    b = made(people_ + [wed], known, **join, **{f"fact:link:{a}:spouse:{h}": {"record": by_hand}})
+    (key, link), = facts(b, "link").items()
+    assert link["status"] == "accepted" and link["person"] < link["other_person"]
+
+
+def evidence_():
+    return [{"source": "oca.org", "locator": "https://x", "retrieved": "2026-12-30"}]
+
+
 def test_one_tie():
     """Review focus: said twice, or from both sides, it is one fact; nobody is tied to themselves."""
     two = [person("wikidata:Q100", "Libanius"), person("patristic.io:l", "L", "wikidata:Q100"),

@@ -607,7 +607,9 @@ list behind it. Everything can be searched, filtered and sorted.
   "Another one…", "New" or "Not a saint". It counts from the next Enrich and People runs on.
 - **People in other sources who may be here already** works the same way, and at once.
 - **Ties to check**: 50 of each source, always the same ones and chosen by nobody. Open the
-  source, then "Right" or "Wrong". Under 95% right, take it out of `people.sources`.
+  source, then "Right" or "Wrong". Under 95% right, take it out of
+  `people.sources` in the config file and restart the site: its people and ties are out of the data set at once, and
+  back when it is. Everything Wikidata gives goes together: ties, offices and gender.
 - **Filters** of each list are remembered in the browser. "Facts" leaves out rejected ones
   until you choose another status; "Not checked" also leaves out those you accepted.
 - **A fact filed under the wrong saint**: "Someone else's" beside it, then pick whose it is.

@@ -85,6 +85,14 @@ def gather(records: List[dict], saints: List[dict], chosen: Collection[int], key
     records = sorted(records, key=lambda r: (r["source"] in UNCHECKED, r["source"], r["locator"], r["kind"],
                                              json.dumps(r["value"], sort_keys=True)))
     persons = [r for r in records if r["kind"] == "person"]
+    # A person said whose page it is: that goes before the page number Wikidata gives.
+    ruled = {f"{PAGE}{r['value']['page']}" for r in records if r["kind"] == "page" and r["value"].get("saint")
+             and {"qid", "name"} & decisions.get(f"owiki:{r['value']['title']}", {}).keys()}
+    # Only a decision makes an importer call somebody a saint we lack.
+    said_new = {r["value"]["ref"] for r in persons if r["value"].get("saint")}
+
+    def decided(ref: str) -> Optional[dict]:
+        return decisions.get(f"person:{ref}") or ({"new": True} if ref in said_new else None)
 
     def joined(skip: Collection[str] = ()) -> _Groups:
         groups = _Groups()
@@ -93,7 +101,7 @@ def gather(records: List[dict], saints: List[dict], chosen: Collection[int], key
             if r["kind"] == "person":
                 groups.top(v["ref"])
                 for other in v["same"]:
-                    if v["ref"] not in skip:
+                    if not {v["ref"], other} & {*skip, *ruled}:
                         groups.join(v["ref"], other)
             elif r["kind"] == "page" and v.get("saint") and f"{PAGE}{v['page']}" not in skip:
                 groups.join(f"{PAGE}{v['page']}", NAME + v["saint"])
@@ -117,7 +125,7 @@ def gather(records: List[dict], saints: List[dict], chosen: Collection[int], key
     for family in groups.all():
         now = {int(x[4:]) for x in family if x.startswith("row:")}
         for x in family if now else ():
-            d = decisions.get(f"person:{x}")
+            d = decided(x)
             if d and not now & {rows.get(as_ref(k)) for k in keys_of.get(d.get("is"), ())}:
                 against.add(x)
     groups = joined(wrong | against)
@@ -141,7 +149,7 @@ def gather(records: List[dict], saints: List[dict], chosen: Collection[int], key
     families = groups.all()
     for family in families:
         for x in family:
-            d = decisions.get(f"person:{x}", {})
+            d = decided(x) or {}
             if "new" in d or "nobody" in d:
                 verdict[family[0]] = "new" if "new" in d else "nobody"
 

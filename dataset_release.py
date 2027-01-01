@@ -253,7 +253,7 @@ def _review(built: Built) -> str:
 
 
 async def run_dataset(db, out_dir: str, decisions_path: str, ids_path: str, version: str,
-                      allow_losses: bool = False) -> None:
+                      allow_losses: bool = False, records: Optional[List[dict]] = None) -> None:
     if not re.fullmatch(r"\d+\.\d+\.\d+", version):
         raise ValueError(f"the version must look like 1.2.0, not {version!r}")
     out_dir = os.path.abspath(out_dir)
@@ -263,7 +263,7 @@ async def run_dataset(db, out_dir: str, decisions_path: str, ids_path: str, vers
     decisions, known = curation.load(decisions_path), saint_ids.load(ids_path)
     built = build(await db.all_saint_names(include_merged=True), await db.dataset_claims(),
                   await db.export_saints(), decisions, known, await db.audit_icons(),
-                  await db.source_records())
+                  await db.source_records() if records is None else records)
     load(built.records, ":memory:").close()            # the hidden ones must be right too
     flagged = unsettled(built)
     if flagged:
