@@ -337,6 +337,8 @@ class SaintsConfig:
     wikipedia_articles: List[str] = field(
         default_factory=lambda: [f"List of Eastern Orthodox saints ({part})"
                                  for part in ("A–G", "H–M", "N–S", "T–Z")])
+    # Articles about saints that no list names. Read before the lists.
+    extra_articles: List[str] = field(default_factory=list)
     max_records: int = 3000
     # Weight of Wikipedia bio claims in the per-field reducer.
     wikipedia_weight: int = 100
@@ -574,6 +576,7 @@ def _load_saints(conf) -> SaintsConfig:
         enabled=bool(node.get("enabled", False)),
         wikipedia_articles=[str(x) for x in node.get("wikipedia_articles",
                                                        d.wikipedia_articles)],
+        extra_articles=[str(x) for x in node.get("extra_articles", d.extra_articles)],
         max_records=int(node.get("max_records", d.max_records)),
         wikipedia_weight=int(node.get("wikipedia_weight", d.wikipedia_weight)),
         orthodoxwiki_weight=int(node.get("orthodoxwiki_weight", d.orthodoxwiki_weight)),

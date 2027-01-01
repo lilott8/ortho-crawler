@@ -20,7 +20,7 @@ import saint_intake
 from http_client import HttpError
 from icon_pipeline import IconPipeline, IconRunStats
 from icon_sources import RawRecord
-from saint_sources import (_parse_month_day, build_name_index,
+from saint_sources import (_parse_month_day, build_name_index, fetch_saint_names,
                            match_biblical_title, normalize_name)
 from saint_ledger import (Claim, SaintLedger, materialized_saint_columns,
                           reduce_claims)
@@ -660,6 +660,17 @@ async def test_failed_lookups_take_nothing_away():
             await db.close()
 
 
+async def test_extra_articles():
+    """Saints no list names are read by title, first, so the cap can't leave them out."""
+    async def names(**kw):
+        cfg = SaintsConfig(enabled=True, wikipedia_articles=["List"], **kw)
+        return [n async for n, _ in fetch_saint_names(cfg, FakeWiki())]
+    assert await names() == ["Jason"]
+    assert await names(extra_articles=["Nectarios of Aegina", "Jason", "Nectarios of Aegina"]) == [
+        "Nectarios of Aegina", "Jason"]
+    assert await names(extra_articles=["Nectarios of Aegina"], max_records=1) == ["Nectarios of Aegina"]
+
+
 async def _saint(db, sid):
     async with db.driver._conn.execute("SELECT * FROM saints WHERE id = ?", (sid,)) as cur:
         return await cur.fetchone()
@@ -675,6 +686,7 @@ if __name__ == "__main__":
     asyncio.run(test_calendar_feasts())
     asyncio.run(test_failed_month_keeps_its_days())
     asyncio.run(test_failed_lookups_take_nothing_away())
+    asyncio.run(test_extra_articles())
     asyncio.run(test_storage())
     asyncio.run(test_coverage())
     asyncio.run(test_multi_valued_storage())

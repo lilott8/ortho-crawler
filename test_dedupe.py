@@ -67,6 +67,20 @@ def test_same_day():
                     ("Seven Holy Sleepers of Ephesus", ["08-04"]))
 
 
+def test_nektarios():
+    aegina = "Our Father among the Saints Nectarius (Nektarios), bishop of Pentapolis, Wonderworker, and founder of the " \
+             "Monastery of the Holy Trinity on Aegina (1920)."
+    rows = [("Nectarios of Aegina", ["11-09"], "Q741240", "Nectarios of Aegina was Metropolitan of Pentapolis. He died in 1920."),
+            (aegina, ["11-09"]), ("Saint Nectarius Kephalas, Metropolitan of Pentapolis", ["11-09"]),
+            ("Nectarius of Constantinople", [], "Q1560559", "Archbishop of Constantinople from AD 381."),
+            ("Nektarios the New Martyr of Optina", ["04-29"]), ("Venerable Nectarius of Optina", ["04-29"]),
+            ("Translation of the relics of St. Nectarius the Wonderworker, Bishop of Pentopolis", ["09-03"])]
+    merges, _ = run(*rows)
+    assert merges.get(aegina) == "Nectarios of Aegina", merges
+    assert all(main != "Nectarius of Constantinople" for main in merges.values()), merges
+    assert all("Optina" not in name or "Optina" in main for name, main in merges.items()), merges
+
+
 def test_different_days():
     assert together(("St John Mavropos, Metropolitan of Euchaita (1100)", ["09-04"]),
                     ("St John Mavropos, Metropolitan of Euchaïta(1100)", ["06-14"]))

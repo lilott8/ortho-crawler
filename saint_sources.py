@@ -165,9 +165,13 @@ _SKIP_PREFIXES = ("Category:", "File:", "Template:", "Help:", "Portal:",
 
 
 async def fetch_saint_names(cfg: SaintsConfig, http: Http) -> AsyncIterator[Tuple[str, str]]:
-    """Yield (canonical_name, display_name) pairs from the configured list articles."""
-    emitted = 0
-    seen: set = set()      # shared: the lists overlap
+    """Yield (canonical_name, display_name) pairs: the articles named one by one, so that
+    ``max_records`` can't leave them out, then those in the configured lists."""
+    extra = list(dict.fromkeys(cfg.extra_articles))[:cfg.max_records]
+    for title in extra:
+        yield title, title
+    emitted = len(extra)
+    seen = set(extra)      # shared: the lists overlap
     for page_title in cfg.wikipedia_articles:
         try:
             data = await api_get(http, WIKIPEDIA_API_URL, {

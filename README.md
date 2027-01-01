@@ -474,7 +474,8 @@ saint also has the one 13 days earlier, unless orthocal or a correction gives it
 itself stays in the ledger.
 
 Configure it in the `saints { … }` block of [`scraper.conf`](scraper.conf):
-`enabled`, `wikipedia_articles` (article **titles**, not URLs), `max_records`,
+`enabled`, `wikipedia_articles` (article **titles**, not URLs), `extra_articles` (articles
+about saints that none of those lists names, read first), `max_records`,
 the source weights `wikipedia_weight` / `orthodoxwiki_weight`, and `rate_limit`
 (politeness for the Wikipedia/Wikidata HTTP calls). Coarse, per-type licensing
 overrides live in the top-level `license_policies` list.
