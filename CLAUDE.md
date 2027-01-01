@@ -23,7 +23,7 @@ python3 -m venv .venv
 ```
 
 One subcommand per operation: `wiki`, `icons`, `saints`, `enrich`, `life`, `calendar`, `oca`,
-`dedupe`, `notify`, `stats`, `review`, `all` (wiki→saints→life→calendar→oca→dedupe→icons→notify
+`dedupe`, `people`, `notify`, `stats`, `review`, `all` (wiki→saints→life→calendar→oca→dedupe→people→icons→notify
 in sequence), `curate`, `export`, `dataset`. See the README's "Usage" section for the full list and
 which flags each accepts.
 
@@ -169,6 +169,18 @@ per-field reducer materializes the winners into `saints.*`. Modules:
 - `saint_life.py` — `life`: birth and repose from Wikidata as `life_event` claims (JSON), which
   the ledger records but doesn't serve; only `dataset_build` reads them. Two that can't both be
   right become `disputed`. Self-check: `test_saint_life.py`.
+- `people_sources.py` — `people`: patristic.io, OrthodoxWiki's authors and succession boxes, and
+  Wikidata, into `source_record` only, one locator a page; each run replaces what a source said, and a broken answer replaces nothing.
+  Wikidata runs last: it asks about the people the others brought in, never about those it brought
+  in itself. Never use its SPARQL service, which robots.txt closes: `saint_sources.items_with` searches instead.
+  `records` is what the data set may use: a source out of `people.sources` is stored but left out. A source whose license nobody knows gives no prose. Self-check: `test_people_sources.py`.
+- `people.py` — from those records to people, inside `dataset_build.build`. A reference
+  (`wikidata:Q1`, `orthodoxwiki:<page number>`, `patristic.io:<id>`) is joined by a `person:` or `owiki:` decision, else a shared id,
+  **never by a name**: a name only makes a lead (`page_match.Finder`), and whoever has one waits in
+  `Built.undecided`. `WAITING` ties stay out until the Origen pilot is judged; `UNCHECKED` sources only
+  suggest. Self-check: `test_people.py`.
+- `page_match.py` — leads, and sorting OrthodoxWiki's pages for `enrich`, which attaches a page by decision, page
+  number (Wikidata P7819) or name, the last only in a saint category. Self-check: `test_page_match.py`.
 - `feast_text.py` — reads the feast days an article states, for `saints` and `enrich`. They are
   `stated_feast` claims, recorded but never served: a day reaches the app only when a person
   accepts it in `curate` (queue "Approved saints without a feast day"), as a `feast:` decision.

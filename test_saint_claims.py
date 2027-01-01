@@ -16,6 +16,7 @@ from types import SimpleNamespace
 
 from config import (Corrections, DatabaseConfig, HttpConfig, LicensePolicy, SaintsConfig,
                     select_policy)
+import curation
 import saint_intake
 from http_client import HttpError
 from icon_pipeline import IconPipeline, IconRunStats
@@ -324,8 +325,8 @@ async def test_orthodoxwiki_story_choice():
     for n, (title, text) in enumerate([("Jason", "Exact. " + story), ("Apostle Jason", story),
                                        ("Zeno", "Zeno was a bishop."), ("Boniface", story)], 1):
         await db.driver._conn.execute(
-            "INSERT INTO pages (pageid, title, url, namespace, content, attribution, "
-            "first_seen, last_seen) VALUES (?, ?, 'http://x', 0, ?, 'ow', 't', 't')",
+            "INSERT INTO pages (pageid, title, url, namespace, content, attribution, categories, "
+            "first_seen, last_seen) VALUES (?, ?, 'http://x', 0, ?, 'ow', '[\"Category:Saints\"]', 't', 't')",
             (n, title, text))
     await db.driver._conn.commit()
     cfg = SimpleNamespace(
@@ -347,33 +348,62 @@ async def test_orthodoxwiki_story_choice():
     await db.close()
 
 
-async def test_orthodoxwiki_qid_match():
-    """A page whose title matches no name/alias still attaches via QID resolution,
-    and only because the resolved QID equals an already-seeded saint."""
-    tmp = os.path.join(tempfile.mkdtemp(), "q.db")
-    db = await create_storage(DatabaseConfig(backend="sqlite", path=tmp))
-    await db.apply_schema()
-    await db.upsert_source("wikipedia", "CC-BY-SA-4.0", None, False)
-    sid = await db.upsert_saint_by_qid("Q43216", "John Chrysostom")
-    # A title that won't normalize-match "John Chrysostom" or any alias.
-    await db.driver._conn.execute(
-        "INSERT INTO pages (pageid, title, url, namespace, content, attribution, "
-        "first_seen, last_seen) VALUES (1, 'Ioannes Chrysostomos', 'http://x', 0, "
-        "'He was a [[bishop]].', 'OrthodoxWiki', 't', 't')")
-    await db.driver._conn.commit()
+async def test_orthodoxwiki_pages():
+    """Which saint a page is about: a person's word, then its number in Wikidata, then its name.
+    The others are only sorted, for a person to decide."""
+    with tempfile.TemporaryDirectory() as d:
+        db = await create_storage(DatabaseConfig(backend="sqlite", path=os.path.join(d, "t.db")))
+        await db.apply_schema()
+        ids = {name: await db.upsert_saint_by_qid(qid, name) for qid, name in (
+            ("Q1", "John Chrysostom"), ("Q2", "Jason"), ("Q3", "Gerasimus of Cephalonia"), ("Q4", "Theology"),
+            ("Q5", "Isaac I of Optina"))}
+        for name in ("Holy Martyr Pionius (250)", "Pionius of Smyrna"):
+            ids[name] = await db.upsert_saint(name)
+        ledger = SaintLedger(db)
+        orthocal = await db.upsert_source("orthocal_greek", "MIT", None, False)
+        await ledger.contribute(ids["Gerasimus of Cephalonia"], orthocal.source_id, 150, feast_day=Claim(["10-20"]))
 
-    cfg = SimpleNamespace(
-        scraper=SimpleNamespace(user_agent="t/0.1 (a@b.c)", http=HttpConfig()),
-        saints=SaintsConfig(enabled=True, orthodoxwiki_weight=50),
-        corrections=Corrections())
-    await saint_intake.run_enrich(cfg, db, FakeWiki({"Ioannes Chrysostomos": "Q43216"}))
+        async def page(number, title, text="He was a [[bishop]].", category="Category:Saints"):
+            await db.driver.execute(
+                "INSERT INTO pages (pageid, title, url, namespace, content, attribution, categories, first_seen, last_seen) "
+                "VALUES ($1, $2, 'http://x', 0, $3, 'ow', $4, 't', 't')", number, title, text, [category])
+        await page(1, "Ioannes Chrysostomos")
+        await page(2, "Jason")                          # another Jason, says Wikidata
+        await page(3, "Gerasimos of Kephalonia", "He was a monk, commemorated on [[October 20]].")
+        await page(4, "Theology", category="Category:Theology")
+        await page(5, "Pionius")
+        await ledger.contribute(ids["Isaac I of Optina"], orthocal.source_id, 150, alt_names=Claim(["Isaac II of Optina"]))
+        await page(6, "Isaac II of Optina", "The second.")
+        await page(7, "Isaac I of Optina", "The first.")
+        cfg = SimpleNamespace(saints=SaintsConfig(enabled=True, orthodoxwiki_weight=50), corrections=Corrections())
+        http = FakeWiki(numbers={1: "Q1", 2: "Q77"})
 
-    async with db.driver._conn.execute(
-        "SELECT s.name FROM saint_claims c JOIN sources s ON s.id = c.source_id "
-        "WHERE c.field='bio' AND c.saint_id=?", (sid,)) as cur:
-        sources = {r["name"] for r in await cur.fetchall()}
-    assert "orthodoxwiki" in sources, sources    # linked via QID despite name miss
-    await db.close()
+        async def attached():
+            await saint_intake.run_enrich(cfg, db, http)
+            return {name for name, id_ in ids.items() if id_ in await db.saints_with_claim("bio", owiki)}
+        owiki = (await db.upsert_source("orthodoxwiki", "CC-BY-SA-2.5", None, False)).source_id
+        assert await attached() == {"John Chrysostom", "Isaac I of Optina"}
+        assert (await _saint(db, ids["Isaac I of Optina"]))["bio_text"] == "The first.", "the page of his own name"
+        sorted_ = {r["value"]["title"]: r["value"] for r in await db.source_records()}
+        assert {t: v["class"] for t, v in sorted_.items() if "Isaac" not in t} == {
+            "Ioannes Chrysostomos": "known", "Jason": "new", "Gerasimos of Kephalonia": "likely", "Pionius": "possible"}, sorted_
+        assert sorted_["Ioannes Chrysostomos"]["saint"] == "John Chrysostom" and sorted_["Jason"]["item"] == "Q77"
+
+        cfg.corrections = curation.corrections({
+            "owiki:Pionius": {"name": "Holy Martyr Pionius (250)"}, "owiki:Gerasimos of Kephalonia": {"qid": "Q3"},
+            "owiki:Theology": {"qid": "Q4"}, "owiki:Jason": {"nobody": True}})
+        want = {"John Chrysostom", "Holy Martyr Pionius (250)", "Gerasimus of Cephalonia", "Theology", "Isaac I of Optina"}
+        assert await attached() == want
+        assert "Jason" not in {r["value"]["title"] for r in await db.source_records()}, "nobody, and not asked again"
+        await ledger.merge("Holy Martyr Pionius (250)", ids["Pionius of Smyrna"])
+        assert await attached() == want - {"Holy Martyr Pionius (250)"} | {"Pionius of Smyrna"}, "follows a join"
+
+        http.failure, http.broken = HttpError("down"), {"P7819"}
+        cfg.corrections = Corrections()
+        before = await db.source_records()
+        assert await attached() == want - {"Holy Martyr Pionius (250)"} | {"Pionius of Smyrna"}, "an outage changes nothing"
+        assert await db.source_records() == before
+        await db.close()
 
 
 async def test_description_and_needs_review():
@@ -594,19 +624,24 @@ async def test_failed_month_keeps_its_days():
 class FakeWiki:
     """Wikipedia and Wikidata with one saint, Jason (Q1), who has two feast days.
     ``failure`` is what the requests in ``broken`` (all, if None) get instead."""
-    def __init__(self, qids=None):
-        self.qids, self.failure, self.broken = qids or {}, None, None
+    def __init__(self, numbers=None):
+        self.numbers, self.failure, self.broken = numbers or {}, None, None
         self.days = {"Q10": "28 April", "Q11": "12 July"}
         self.article = "Jason was a bishop."
 
     async def get_json(self, url, params=None, **_):
-        what = params.get("ids") or params["action"]
+        numbered = {q: n for n, q in {**self.numbers, 999: "Q999"}.items()}
+        what = "P7819" if "srsearch" in params or params.get("props") == "claims" and "Q999" in params["ids"] else \
+            params.get("ids") or params.get("action")
         if self.failure and (self.broken is None or what in self.broken):
             if isinstance(self.failure, Exception):
                 raise self.failure
             return self.failure
-        if what == "wbsearchentities":
-            return {"search": [{"id": q} for t, q in self.qids.items() if t == params["search"]]}
+        if what == "P7819":
+            if "srsearch" in params:
+                return {"query": {"search": [{"title": q} for q in numbered]}}
+            return {"entities": {q: {"claims": {"P7819": [{"mainsnak": {"datavalue": {"value": str(n)}}}]}}
+                                 for q, n in numbered.items()}}
         if what == "parse":
             return {"parse": {"wikitext": "* [[Jason]]"}}
         if what == "query":
@@ -700,7 +735,7 @@ if __name__ == "__main__":
     asyncio.run(test_feast_correction_remove())
     test_build_name_index_ambiguous_alias()
     asyncio.run(test_orthodoxwiki_enrichment())
-    asyncio.run(test_orthodoxwiki_qid_match())
+    asyncio.run(test_orthodoxwiki_pages())
     test_own_name_beats_alias()
     test_biblical_title()
     test_thin_saints()

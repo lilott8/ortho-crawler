@@ -39,6 +39,7 @@ from dataset_release import run_dataset
 from export import run_export
 import runners
 import saint_intake
+import people_sources
 import saint_life
 from saint_sources import build_name_index, normalize_name
 from saint_story import is_story
@@ -98,6 +99,11 @@ async def run_enrich(config, db) -> None:
 async def run_life(config, db) -> None:
     async with _open_http(config, config.saints.rate_limit) as http:
         await saint_life.run_life(config, db, http)
+
+
+async def run_people(config, db) -> None:
+    async with _open_http(config, config.saints.rate_limit) as http:
+        await people_sources.run_people(config, db, http)
 
 
 async def run_calendar(config, db) -> None:
@@ -273,11 +279,12 @@ def _print_worklist(saint_names, owiki_titles, possible_duplicates=(), divergenc
 # 'saints' already covers internally when orthodoxwiki_weight > 0.
 _INGEST_FUNCS = {"wiki": run_wiki, "icons": run_icons, "saints": run_saints,
                  "enrich": run_enrich, "life": run_life, "calendar": run_calendar, "oca": run_oca, "dedupe": run_dedupe,
+                 "people": run_people,
                  "notify": run_notify}
 # 'dedupe' needs everything 'saints' and 'calendar' bring; both sit before 'notify' so the new feast days reach sync_recurring_events
 # in the same pass.
 # Icons link only to saints that already exist, so saints come first.
-_ALL_SEQUENCE = ["wiki", "saints", "life", "calendar", "oca", "dedupe", "icons", "notify"]
+_ALL_SEQUENCE = ["wiki", "saints", "life", "calendar", "oca", "dedupe", "people", "icons", "notify"]
 # New names arrive with these, so their duplicates are joined right away.
 _THEN_DEDUPE = ("saints", "calendar", "oca")
 
@@ -324,7 +331,7 @@ async def run_dataset_once(config, args) -> None:
     try:
         await db.apply_schema()
         await run_dataset(db, args.output, args.curation, args.ids, args.version,
-                          args.allow_losses)
+                          args.allow_losses, await people_sources.records(config, db))
     finally:
         await db.close()
 
@@ -333,6 +340,7 @@ async def main_ingest_async(args, modes: list) -> int:
     config = load_config(args.config, dict(args.set))
     config.icons.force_recrawl = bool(getattr(args, "force_recrawl", False))
     config.saints.curation_path = getattr(args, "curation", None)
+    config.people.ids_path = getattr(args, "ids", config.people.ids_path)
     label = "+".join(modes)
 
     if args.loop:
@@ -390,7 +398,7 @@ def main_curate(args) -> int:
                 await ledger.merge(name, winner_id)
             now = await _dedupe(config, db, dedupe.preview)
             site.feed(await db.all_saint_names(include_merged=True), await db.dataset_claims(),
-                      await db.export_saints(), await db.audit_icons())
+                      await db.export_saints(), await db.audit_icons(), await people_sources.records(config, db))
             return await load_items(db) + build_pairs(
                 now.plan, now.saints, await db.all_saint_names(include_merged=True),
                 await db.feast_day_claims(), curation.load(args.curation)), done
@@ -487,6 +495,12 @@ def _build_parser() -> argparse.ArgumentParser:
     dedupe_p.add_argument("--dry-run", action="store_true",
                           help="Only list what would be joined.")
 
+    people_p = sub.add_parser("people", parents=[loopable, decisions],
+                              help="Teachers, writers and ties between people, from patristic.io, "
+                                   "OrthodoxWiki and Wikidata, for the data set.")
+    people_p.add_argument("--ids", default="dataset/saint_ids.jsonl", metavar="PATH",
+                          help="Everybody's permanent id (default: dataset/saint_ids.jsonl).")
+
     sub.add_parser("notify", parents=[loopable],
                    help="Daily follower-notification job (feast/nameday/veneration/"
                         "new-icon).")
@@ -500,7 +514,7 @@ def _build_parser() -> argparse.ArgumentParser:
                         "needs-review pile, and approved saints with little text.")
 
     all_p = sub.add_parser("all", parents=[loopable, decisions],
-                           help="Run wiki, saints, life, calendar, oca, dedupe, icons, then notify in "
+                           help="Run wiki, saints, life, calendar, oca, dedupe, people, icons, then notify in "
                                 "sequence (enrich is already covered by saints).")
     all_p.add_argument("--force-recrawl", action="store_true",
                        help="Icons: ignore icons.recrawl_after and re-fetch every "
@@ -569,7 +583,7 @@ def main() -> int:
         coro = main_ingest_async(args, _ALL_SEQUENCE)
     elif args.command == "dedupe" and args.dry_run:
         coro = main_readonly_async(args, partial(run_dedupe, dry_run=True))
-    else:  # wiki, icons, saints, enrich, life, calendar, oca, dedupe, notify
+    else:  # wiki, icons, saints, enrich, life, calendar, oca, dedupe, people, notify
         coro = main_ingest_async(
             args, [args.command] + ["dedupe"] * (args.command in _THEN_DEDUPE))
 

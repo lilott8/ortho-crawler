@@ -115,6 +115,19 @@ def _check_qid(*also):
     return check
 
 
+def _check_owiki(ident: str, d: dict) -> None:
+    """Whom an OrthodoxWiki page is about."""
+    if len({"qid", "name", "new", "nobody"} & d.keys()) != 1:
+        raise ValueError("say whom the page is about: qid, name, new: true, or nobody: true")
+    if "qid" in d:
+        _check_qid("none")(ident, d)
+    elif "name" in d:
+        if not (isinstance(d["name"], str) and d["name"].strip()):
+            raise ValueError("a name is needed")
+    elif d.get("new", d.get("nobody")) is not True:
+        raise ValueError("new and nobody can only be true")
+
+
 def _check_entry(ident: str, d: dict) -> None:
     saints = d.get("saints")
     if not (isinstance(saints, list) and all(_is_saint_id(s) for s in saints)):
@@ -161,6 +174,15 @@ def _check_nofeast(ident: str, d: dict) -> None:
         raise ValueError("nofeast needs the saint's Wikidata id")
     if d.get("reason") not in NO_FEAST:
         raise ValueError(f"reason must be one of: {', '.join(NO_FEAST)}")
+
+
+def _check_person(ident: str, d: dict) -> None:
+    """Who somebody in a source is. ``ident`` is the source's reference to them."""
+    if not re.fullmatch(r"[a-z.]+:\S.*", ident):
+        raise ValueError("a person needs a source and its id, like wikidata:Q1")
+    if len({"is", "new", "nobody"} & d.keys()) != 1 or d.get("new", True) is not True or \
+            d.get("nobody", True) is not True or "is" in d and not _is_saint_id(d["is"]):
+        raise ValueError("say who they are (is: an id like s000001), or new: true, or nobody: true")
 
 
 def _check_name(ident: str, d: dict) -> None:
@@ -218,9 +240,9 @@ def _is_saint_id(value) -> bool:
 _QID = re.compile(r"Q[1-9]\d*")
 # What each kind of decision must say. The key is "<kind>:<what it is about>".
 _KINDS = {"saint": _check_item, "icon": _check_icon, "pair": _check_pair, "feast": _check_feast, "nofeast": _check_nofeast,
-          "qid": _check_qid(), "owiki": _check_qid("none"), "orthocal": _check_qid(),
+          "qid": _check_qid(), "owiki": _check_owiki, "orthocal": _check_qid(),
           "entry": _check_entry, "sainthood": _check_sainthood, "fact": _check_fact,
-          "name": _check_name, "place": _check_place, "source": _check_source, "checked": _check_checked}
+          "name": _check_name, "person": _check_person, "place": _check_place, "source": _check_source, "checked": _check_checked}
 
 
 def check(key, decision) -> None:
@@ -262,11 +284,17 @@ def load(path: str) -> Dict[str, dict]:
 def corrections(decisions: Dict[str, dict]) -> Corrections:
     """What the decisions say about the sources: ids and feast days."""
     found = Corrections()
-    ids = {"qid": found.saint_qid, "owiki": found.owiki_qid, "orthocal": found.orthocal_qid}
+    ids = {"qid": found.saint_qid, "orthocal": found.orthocal_qid}
     for key, d in decisions.items():
         kind, _, ident = key.partition(":")
         if kind in ids:
             ids[kind][ident] = d["qid"]
+        elif kind == "owiki" and "name" in d:
+            found.owiki_name[ident] = d["name"]
+        elif kind == "owiki":
+            found.owiki_qid[ident] = d.get("qid", "none")
+            if "new" in d:
+                found.owiki_new.add(ident)
         elif kind == "feast":
             for field, days in ((found.feast, d.get("days")), (found.feast_remove, d.get("remove"))):
                 if days:

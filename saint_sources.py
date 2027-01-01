@@ -14,12 +14,12 @@ import logging
 import re
 from dataclasses import dataclass, field
 from datetime import date
-from typing import AsyncIterator, List, Optional, Tuple
+from typing import AsyncIterator, Dict, List, Optional, Set, Tuple
 
 from config import SaintsConfig
 from feast_text import stated
 from http_client import Http, HttpError
-from mediawiki import WIKIDATA_API_URL, WIKIPEDIA_API_URL, ApiError, api_get
+from mediawiki import WIKIDATA_API_URL, WIKIPEDIA_API_URL, ApiError, api_get, api_pages
 from saint_story import intro, tell
 
 log = logging.getLogger("ortho_scraper.saint_sources")
@@ -45,6 +45,35 @@ async def resolve_qid(label: str, http) -> Optional[str]:
         "limit": 1, "type": "item"})
     hits = data.get("search") or []
     return hits[0].get("id") if hits else None
+
+
+async def items_with(http, statement: str) -> Set[str]:
+    """The Wikidata ids that have a statement ("P7819"), or one of several ("P802=Q1|P1066=Q1").
+    By the search of its API: its query service asks programs to stay away."""
+    found: Set[str] = set()
+    async for data in api_pages(http, WIKIDATA_API_URL, {
+            "action": "query", "list": "search", "srsearch": f"haswbstatement:{statement}", "srnamespace": 0,
+            "srlimit": "max", "srprop": "", "srinfo": ""}):
+        found |= {hit["title"] for hit in data["query"]["search"]}
+    return found
+
+
+async def wikidata_pages(http) -> Dict[int, Set[str]]:
+    """{number of an OrthodoxWiki page: the Wikidata ids that name it (P7819)}. All or nothing:
+    HttpError if any part of it can't be read."""
+    items, found = sorted(await items_with(http, "P7819")), {}
+    for i in range(0, len(items), 50):
+        data = await api_get(http, WIKIDATA_API_URL, {"action": "wbgetentities", "ids": "|".join(items[i:i + 50]), "props": "claims"})
+        for qid, item in (data.get("entities") or {}).items():
+            claims = (item.get("claims") or {}).get("P7819", [])
+            best = [c for c in claims if c.get("rank") == "preferred"] or [c for c in claims if c.get("rank") != "deprecated"]
+            for c in best:
+                number = (c["mainsnak"].get("datavalue") or {}).get("value", "")
+                if number.isdigit():
+                    found.setdefault(int(number), set()).add(qid)
+    if not found:
+        raise HttpError("Wikidata lists no OrthodoxWiki pages")
+    return found
 
 
 _WD_P841_FEAST = "P841"   # Wikidata "feast day" -> a calendar-day item

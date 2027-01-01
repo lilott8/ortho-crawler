@@ -14,7 +14,7 @@ import json
 import os
 import re
 from collections import defaultdict
-from typing import Dict, List, Tuple
+from typing import Dict, List, Tuple, Union
 
 from curation import append_lines
 
@@ -47,9 +47,9 @@ def current(known: List[dict]) -> Dict[str, dict]:
     return {line["id"]: line for line in known}
 
 
-def final(known: List[dict], id_: str) -> str:
-    """The id that stands for this one now, after any joins."""
-    now, seen = current(known), set()
+def final(known: Union[List[dict], Dict[str, dict]], id_: str) -> str:
+    """The id that stands for this one now, after any joins. To ask often, pass ``current(known)``."""
+    now, seen = known if isinstance(known, dict) else current(known), set()
     while id_ not in seen and "merged_into" in now.get(id_, ()):
         seen.add(id_)
         id_ = now[id_]["merged_into"]

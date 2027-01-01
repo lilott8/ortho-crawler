@@ -11,7 +11,7 @@ import os
 import re
 from dataclasses import dataclass, field
 from datetime import timedelta
-from typing import Dict, List, Optional
+from typing import Dict, List, Optional, Set
 
 from pyhocon import ConfigFactory
 
@@ -295,6 +295,8 @@ class Corrections:
     # otherwise remove a wrong date, e.g. a bad Wikidata P841 claim).
     feast_remove: Dict[str, List[str]] = field(default_factory=dict)
     owiki_qid: Dict[str, str] = field(default_factory=dict)        # OrthodoxWiki title -> QID
+    owiki_name: Dict[str, str] = field(default_factory=dict)       # title -> a name of the saint
+    owiki_new: Set[str] = field(default_factory=set)               # titles of people we lack
     # Orthocal commemoration string -> QID of the *existing* saint it belongs to.
     # The merge instruction: orthocal's claims attach to that saint instead of
     # creating a row, and any row already created under the verbatim string is
@@ -303,7 +305,7 @@ class Corrections:
 
     def __bool__(self) -> bool:
         return bool(self.saint_qid or self.feast or self.feast_remove
-                    or self.owiki_qid or self.orthocal_qid)
+                    or self.owiki_qid or self.owiki_name or self.orthocal_qid)
 
 
 @dataclass
@@ -352,6 +354,17 @@ class SaintsConfig:
     # Conservative default; bumpable since these are light, non-bulk lookups.
     rate_limit: "RateLimitConfig" = field(default_factory=lambda: RateLimitConfig(
         requests_per_second=1.0, burst=2, max_concurrency=1))
+
+
+PEOPLE_SOURCES = ("patristic", "orthodoxwiki", "wikidata")
+
+
+@dataclass
+class PeopleConfig:
+    """People who aren't saints, and ties between people (see people_sources.py)."""
+    enabled: bool = False
+    sources: List[str] = field(default_factory=lambda: list(PEOPLE_SOURCES))
+    ids_path: str = "dataset/saint_ids.jsonl"       # set by --ids
 
 
 @dataclass
@@ -427,6 +440,7 @@ class Config:
     saints: SaintsConfig = field(default_factory=SaintsConfig)
     orthocal: OrthocalConfig = field(default_factory=OrthocalConfig)
     oca: OcaConfig = field(default_factory=OcaConfig)
+    people: PeopleConfig = field(default_factory=PeopleConfig)
     license_policies: List[LicensePolicy] = field(default_factory=list)
     corrections: Corrections = field(default_factory=Corrections)
 
@@ -630,6 +644,14 @@ def _load_oca(conf) -> OcaConfig:
                      weight=int(node.get("weight", d.weight)))
 
 
+def _load_people(conf) -> PeopleConfig:
+    node, d = conf.get("people", {}), PeopleConfig()
+    sources = list(node.get("sources", d.sources))
+    if set(sources) - set(PEOPLE_SOURCES):
+        raise ValueError(f"people.sources: choose from {', '.join(PEOPLE_SOURCES)}")
+    return PeopleConfig(enabled=bool(node.get("enabled", False)), sources=sources)
+
+
 def load_config(path: str, overrides: Optional[dict] = None) -> Config:
     """``overrides``: dotted key -> value, used instead of what the file says."""
     conf = ConfigFactory.parse_file(path)
@@ -678,4 +700,5 @@ def load_config(path: str, overrides: Optional[dict] = None) -> Config:
 
     return Config(scraper=scraper, database=database, icons=_load_icons(conf),
                   saints=_load_saints(conf), orthocal=_load_orthocal(conf), oca=_load_oca(conf),
+                  people=_load_people(conf),
                   license_policies=_load_license_policies(conf))

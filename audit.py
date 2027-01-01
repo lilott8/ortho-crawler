@@ -5,6 +5,7 @@ would contain, and saves edits as lines in ``decisions.jsonl``.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import os
@@ -24,12 +25,13 @@ from dataset_build import Built, _follow_merges, build, passed
 
 log = logging.getLogger("ortho_scraper.audit")
 
+TIES_TO_CHECK = 50          # of each source, before its ties are trusted
 LIVE = ("imported", "accepted")
 SAID = (*LIVE, "disputed")              # what a release would say; not what is only suggested
 # Where a calendar is only known as a tradition, no church is named.
 _NO_CHURCH = {"eastern_orthodox", "slavic_tradition", "greek_tradition"}
 # What this page may write. App approvals and pairs go through the approval page.
-_MAY_SAVE = {"entry", "sainthood", "fact", "name", "place", "checked", "feast", "nofeast", "source"}
+_MAY_SAVE = {"owiki", "person", "entry", "sainthood", "fact", "name", "place", "checked", "feast", "nofeast", "source"}
 
 
 # --- Icons: signed off like saints, each on its own page ---
@@ -67,7 +69,7 @@ def _says(r: dict, places: Dict[str, dict]) -> str:
     fields = {"name": ("text", "kind"), "life_event": ("kind", "date", "place", "manner"),
               "veneration": ("church", "veneration", "title", "glorified"),
               "observance": ("day", "church", "occasion"), "classification": ("type",),
-              "link": ("kind", "other_person"), "depicts": ("icon",)}[kind]
+              "link": ("kind", "other_person"), "role": ("role", "office", "since", "until"), "gender": ("value",), "depicts": ("icon",)}[kind]
     return " · ".join(places[r[f]]["name"] if f == "place" and r[f] in places else str(r[f])
                       for f in fields if r.get(f))
 
@@ -76,24 +78,26 @@ class Model:
     """Everything the pages show, from one build. ``known`` includes the build's new ids."""
 
     def __init__(self, built: Built, decisions: Dict[str, dict], known: List[dict],
-                 claims: List[dict], icons: List[dict], released: Dict[str, str]):
+                 claims: List[dict], icons: List[dict], released: Dict[str, str],
+                 rows: Iterable[dict] = (), records: Iterable[dict] = ()):
         self.built, self.decisions, self.known, self.icons = built, decisions, known, icons
         self.released = released
+        now = saint_ids.current(known)
         # Who and what a release would have: confirmed, and not resting on a source held back.
         self.next = {r["id"]: r["name"] for r in dataset_release._public(built)
-                     if r["record"] == "person" and not r.get("merged_into")}
+                     if r["record"] == "person" and r["sainthood"] == "confirmed" and not r.get("merged_into")}
         self.unsettled = dataset_release.unsettled(built)
         self.written = _follow_merges(decisions, known)
         self.passed = passed(decisions, known)
         self.arrived = defaultdict(list)    # fact id -> the ids it had under other saints
-        for now, key in self.written.items():
+        for fact, key in self.written.items():
             to = decisions[key].get("moved_to")
             if to and key not in built.report["unused"]:
-                old = now[len("fact:"):]
-                new = moved(old, saint_ids.final(known, to))
+                old = fact[len("fact:"):]
+                new = moved(old, saint_ids.final(now, to))
                 if new != old:
                     self.arrived[new].append(old)
-        self.signed = {saint_ids.final(known, sid) for sid in map(curation.checked_person, decisions) if sid}
+        self.signed = {saint_ids.final(now, sid) for sid in map(curation.checked_person, decisions) if sid}
         self.by = defaultdict(list)
         for r in built.records:
             self.by[r["record"]].append(r)
@@ -117,13 +121,21 @@ class Model:
             self.read[c["source"]] = max(self.read.get(c["source"], ""), str(c["observed_at"])[:10])
         # What the app shows on, and what an article says: neither says which church.
         self.dated, self.stated = defaultdict(set), defaultdict(list)
-        id_of = {key: line["id"] for line in saint_ids.current(known).values() for key in line["keys"]}
+        id_of = {key: line["id"] for line in now.values() for key in line["keys"]}
         for c in claims:
             sid = id_of.get(c["claimed_as"])
             if sid and c["field"] == "feast_day":
-                self.dated[saint_ids.final(known, sid)].add(c["value"])
+                self.dated[saint_ids.final(now, sid)].add(c["value"])
             elif sid and c["field"] == "stated_feast":
-                self.stated[saint_ids.final(known, sid)].append(json.loads(c["value"]))
+                self.stated[saint_ids.final(now, sid)].append(json.loads(c["value"]))
+        # A saint's name in the database, or a Wikidata id -> their id here.
+        self.id_at = {key: saint_ids.final(now, sid) for key, sid in id_of.items()}
+        for r in rows:
+            sid = self.id_at.get(r["qid"] or r["canonical_name"])
+            if sid and not r["merged_into"]:
+                self.id_at[r["canonical_name"]] = sid
+        self.stored = {self.id_at.get(r["qid"] or r["canonical_name"]) for r in rows if not r["merged_into"]}
+        self.records = list(records)
         self.pictured = {s for k, d in decisions.items() if k.startswith("icon:")
                          and d["status"] == curation.APPROVED for s in d["saints"]}
         self.saints = {id_: self._row(p) for id_, p in self.people.items()}
@@ -160,7 +172,9 @@ class Model:
                "place": any(f.get("place") for f in said if f["record"] == "life_event"),
                "type": any(k == "classification" for k, _ in kinds),
                "icon": bool(qid) and curation.saint_key(qid) in self.pictured}
+        genders = {f["value"] for f in live if f["record"] == "gender"}
         return {"id": sid, "name": p["name"], "kind": p["kind"], "sainthood": p["sainthood"], "qid": qid,
+                "gender": genders.pop() if len(genders) == 1 else "unknown",
                 "state": "checked" if not unchecked else "changed" if sid in self.signed else "unchecked",
                 "unchecked": unchecked, "facts": len(facts),
                 "disputed": sum(f["status"] == "disputed" for f in facts),
@@ -200,6 +214,66 @@ class Model:
                         "on": self.decisions.get(f"checked:{key}", {}).get("on")})
         return out
 
+    def _leads(self, leads: Iterable[tuple]) -> List[dict]:
+        """[(name, Wikidata id, why)] as people of the data set."""
+        found = {}
+        for name, qid, why in leads:
+            sid = self.id_at.get(qid) or self.id_at.get(name)
+            if sid in self.people:
+                found.setdefault(sid, {"id": sid, "name": self.people[sid]["name"], "why": why})
+        return list(found.values())
+
+    def pages(self) -> List[dict]:
+        """OrthodoxWiki's pages about none of our saints for certain, likely ones first. Decided
+        ones stay until the pages are sorted again, to undo."""
+        order = ["likely", "possible", "new", "neither"]
+        rows = [r["value"] for r in self.records if r["kind"] == "page" and r["value"]["class"] in order]
+        return [{"id": str(v["page"]), "title": v["title"], "class": v["class"], "days": v["days"], "opening": v["opening"],
+                 "url": f"https://orthodoxwiki.org/index.php?curid={v['page']}",
+                 "leads": self._leads((name, None, why) for name, why in v["leads"]),
+                 "decision": self.decisions.get(f"owiki:{v['title']}")}
+                for v in sorted(rows, key=lambda v: (order.index(v["class"]), v["title"]))]
+
+    def refs(self) -> List[dict]:
+        """People in the sources whom no id settles, those a person settled, and those who came
+        in through a source. ``now``: who they are at present."""
+        unsure = {u["ref"]: u for u in self.built.undecided}
+        now = {f"{x['scheme']}:{x['value']}": x["person"] for x in self.by["external_id"]}
+        out = {}
+        for r in self.records:
+            v = r["value"]
+            if r["kind"] != "person" or v["ref"] in out:
+                continue
+            ref, decision = v["ref"], self.decisions.get(f"person:{v['ref']}")
+            if ref in unsure or decision or ref in now and now[ref] not in self.stored:
+                out[ref] = {"id": ref, "name": v["name"], "about": v.get("about", ""), "url": r["locator"],
+                            "leads": self._leads((x["name"], x["qid"], x["why"]) for x in unsure.get(ref, {}).get("leads", ())),
+                            "unsure": ref in unsure, "decision": decision, "now": now.get(ref)}
+        return sorted(out.values(), key=lambda x: (not x["leads"], x["name"]))
+
+    def ties(self) -> Tuple[List[dict], List[dict]]:
+        """(the ties to check, how far that is for each source). Chosen by a hash, so that nobody
+        picks them and they stay the same."""
+        pairs, by_source = defaultdict(list), defaultdict(list)
+        sources = {r["source"] for r in self.records if r["kind"] == "link"}
+        for f in self.by["link"]:
+            row = {"id": fact_key(f), "a": f["person"], "kind": f["kind"], "b": f["other_person"], "status": f["status"],
+                   "sources": sorted({e["source"] for e in f["evidence"]}), "evidence": f["evidence"]}
+            pairs[frozenset((row["a"], row["b"]))].append(row)
+            for source in sources & set(row["sources"]):
+                by_source[source].append(row)
+        shown, progress = {}, []
+        for source, rows in sorted(by_source.items()):
+            sample = sorted(rows, key=lambda r: hashlib.sha1(r["id"].encode("utf-8")).hexdigest())[:TIES_TO_CHECK]
+            for r in sample:
+                written = self.written.get(f"fact:{r['id']}")
+                shown[r["id"]] = {**r, "decided": written, "undo": self.without_move(written), "others": [
+                    o for o in pairs[frozenset((r["a"], r["b"]))] if o is not r]}
+            progress.append({"source": source, "all": len(rows), "items": [r["id"] for r in sample],
+                             "checked": sum(r["status"] in ("accepted", "rejected", "disputed") for r in sample),
+                             "right": sum(r["status"] == "accepted" for r in sample), "sample": len(sample)})
+        return list(shown.values()), progress
+
     def fact_rows(self) -> List[dict]:
         return [{"id": fact_key(f), "kind": k, "saint": f.get("person"), "entry": f.get("commemoration"),
                  "says": _says(f, self.place), "status": f["status"], "note": f.get("note"),
@@ -214,7 +288,8 @@ class Model:
                  "state": dataset_sources.standing({"license": s["license"]}, s)} for s in self.by["source"]]
         return sorted(rows, key=lambda r: (r["id"] not in self.unsettled, -r["facts"], r["id"]))
 
-    def queues(self, entries: List[dict], icons: List[dict], pairs: int) -> List[dict]:
+    def queues(self, entries: List[dict], icons: List[dict], pairs: int, pages: List[dict], refs: List[dict],
+               ties: List[dict], progress: List[dict]) -> List[dict]:
         """What to do, most serious first. ``kind`` says what the items are."""
         saints = self.saints.values()
         confirmed = [s for s in saints if s["sainthood"] == "confirmed"]
@@ -224,6 +299,8 @@ class Model:
 
         def q(id_, level, kind, title, why, items):
             return {"id": id_, "level": level, "kind": kind, "title": title, "why": why, "items": items}
+
+        open_ties = {t["id"] for t in ties if t["status"] in ("imported", "suggested")}
 
         def missing(field):
             return [s["id"] for s in confirmed if field in s["missing"]]
@@ -252,6 +329,16 @@ class Model:
                                            and i["state"] in ("checked", "changed", "unchecked")]),
             q("pairs", "warning", "pairs", "Pairs of names that may be one saint",
               "Decided on the approval page.", [None] * pairs),
+            q("pages", "warning", "page", "Pages of OrthodoxWiki to match",
+              "Each may be about one of our saints, or somebody we lack. Used from the next Enrich and People runs on.",
+              [p["id"] for p in pages if not p["decision"]]),
+            q("people", "warning", "ref", "People in other sources who may be here already",
+              "Only their names say so. Until you decide, they and their ties stay out.",
+              [r["id"] for r in refs if r["unsure"] and r["id"] not in {
+                  f"orthodoxwiki:{p['id']}" for p in pages if not p["decision"]}]),
+            *(q(f"ties:{x['source']}", "warning", "tie", f"Ties to check from {x['source']}",
+                f"{x['checked']} of {x['sample']} checked, {x['right']} right. At least 95% should be.",
+                [i for i in x["items"] if i in open_ties]) for x in progress),
             q("unlinked", "warning", "entry", "Calendar entries without a saint",
               "They name several people, an event, or somebody who may be here under another name. "
               "Link the saints, or say it is about nobody; settle a name on the approval page.",
@@ -286,7 +373,7 @@ class Model:
               "The sign-off itself.", [s["id"] for s in confirmed if s["state"] == "unchecked"])]
         return [x for x in found if x["items"]]
 
-    def overview(self, icons: List[dict]) -> dict:
+    def overview(self, icons: List[dict], progress: List[dict]) -> dict:
         saints = list(self.saints.values())
         confirmed = [s for s in saints if s["sainthood"] == "confirmed"]
         facts = [f for k in FACTS for f in self.by[k]]
@@ -301,6 +388,9 @@ class Model:
             "state": Counter(s["state"] for s in confirmed),
             "fields": [{"id": f, "title": t, "have": sum(f not in s["missing"] for s in confirmed)}
                        for f, t in titles.items()],
+            "gender": {who: Counter(s["gender"] for s in saints if s["kind"] == "person"
+                                    and (s["sainthood"] == "confirmed") == (who == "saints")) for who in ("saints", "others")},
+            "ties": [{k: v for k, v in x.items() if k != "items"} for x in progress],
             "facts": len(facts), "status": Counter(f["status"] for f in facts),
             "kinds": {k: Counter(f["status"] for f in self.by[k]) for k in FACTS},
             "sources": Counter(e["source"] for f in facts for e in f["evidence"]).most_common(),
@@ -389,28 +479,29 @@ class Site:
         self.lock = threading.RLock()       # also held for every write to the decisions file
         self.data, self.model, self.error, self._built_from = None, None, None, None
 
-    def feed(self, saints: List[dict], claims: List[dict], bios: List[dict], icons: List[dict]) -> None:
+    def feed(self, saints: List[dict], claims: List[dict], bios: List[dict], icons: List[dict],
+             records: Iterable[dict] = ()) -> None:
         """New rows from the database."""
         with self.lock:
-            self.data, self._built_from = (saints, claims, bios, icons), None
+            self.data, self._built_from = (saints, claims, bios, icons, records), None
 
     def _files(self) -> tuple:
         def stamp(path):
             return (os.stat(path).st_mtime_ns, os.stat(path).st_size) if os.path.exists(path) else None
         return stamp(self.decisions_path), stamp(self.ids_path), stamp(self.released_path)
 
-    def _try(self, decisions: Dict[str, dict]) -> tuple:
+    def _try(self, decisions: Dict[str, dict], more_ids: Iterable[dict] = ()) -> tuple:
         """(model, why it can't be released or None)"""
-        saints, claims, bios, icons = self.data
-        known = saint_ids.load(self.ids_path)
-        built = build(saints, claims, bios, decisions, known, icons)
+        saints, claims, bios, icons, records = self.data
+        known = saint_ids.load(self.ids_path) + list(more_ids)
+        built = build(saints, claims, bios, decisions, known, icons, records)
         error = None
         try:
             dataset_release.load(built.records, ":memory:").close()
         except ValueError as exc:
             error = str(exc)
         return Model(built, decisions, known + built.new_ids, claims, icons,
-                     dataset_release.read_released(self.released_path)), error
+                     dataset_release.read_released(self.released_path), saints, records), error
 
     def current(self) -> Model:
         with self.lock:
@@ -426,6 +517,14 @@ class Site:
         with self.lock:
             before = self.current()
             entries = {k: dict(v) for k, v in entries.items()}
+            titles = {p["title"] for p in before.pages()} if any(k.startswith("owiki:") for k in entries) else ()
+            for key, d in entries.items():
+                if key.startswith("owiki:"):
+                    if key[len("owiki:"):] not in titles:
+                        raise ValueError(f"no such page is waiting: {key[len('owiki:'):]}")
+                    if "is" in d:           # said in the words of the import: it knows no ids of ours
+                        row = self._row_of(d["is"])
+                        entries[key] = {"qid": row["qid"]} if row["qid"] else {"name": row["canonical_name"]}
             there = {fact_key(f) for kind in FACTS for f in before.by[kind]}
             for r in add:
                 if r.get("record") not in FACTS or not r.get("evidence"):
@@ -446,15 +545,16 @@ class Site:
                     entries[key] = {"facts": d["facts"], "on": date.today().isoformat()}
             decisions = {**before.decisions, **entries}
             decisions = {k: d for k, d in decisions.items() if not d.get("undo")}
-            after, error = self._try(decisions)
+            # An id must be written down before anything names it, or it could go to somebody else.
+            first = before.built.new_ids if any(line["id"] in json.dumps(entries) for line in before.built.new_ids) else []
+            after, error = self._try(decisions, first)
             nothing = set(after.built.report["unused"]) & set(entries)
             if nothing:
                 raise ValueError(f"matches nothing in the data set: {', '.join(sorted(nothing))}")
             if error and not self.error:
                 raise ValueError(error)
-            # An id must be written down before anything names it, or it could go to somebody else.
-            if any(line["id"] in json.dumps(entries) for line in before.built.new_ids):
-                saint_ids.append(self.ids_path, before.built.new_ids)
+            if first:
+                saint_ids.append(self.ids_path, first)
             curation.append(self.decisions_path, entries)
             self.model, self.error, self._built_from = after, error, self._files()
 
@@ -502,14 +602,18 @@ class Site:
         if sid not in m.people:
             raise ValueError("one of these saints is gone; reload and look again")
         keys = {k for line in m.known if saint_ids.final(m.known, line["id"]) == sid for k in line["keys"]}
-        return next(r for r in self.data[0] if not r["merged_into"]
-                    and (r["qid"] in keys or r["canonical_name"] in keys))
+        row = next((r for r in self.data[0] if not r["merged_into"]
+                    and (r["qid"] in keys or r["canonical_name"] in keys)), None)
+        if row is None:
+            raise ValueError(f"{m.people[sid]['name']} came from a source, not from a list of saints; "
+                             "say who they are on their own page")
+        return row
 
     def saint(self, sid: str) -> Optional[dict]:
         with self.lock:
             found = self.current().saint(sid)
             if found:
-                row = self._row_of(found["id"])
+                row = self._row_of(found["id"]) if found["id"] in self.model.stored else {"id": 0}
                 found["joined"] = [r["canonical_name"] for r in self.data[0] if r["merged_into"] == row["id"]]
             return found
 
@@ -554,7 +658,8 @@ class Site:
     def summary(self, pairs: int) -> dict:
         with self.lock:
             m = self.current()
-            entries, icons = m.entries(), m.icon_rows()
+            entries, icons, pages, refs, (ties, progress) = m.entries(), m.icon_rows(), m.pages(), m.refs(), m.ties()
             return {"saints": list(m.saints.values()), "entries": entries, "icons": icons, "sources": m.sources(),
-                    "places": list(m.place.values()), "queues": m.queues(entries, icons, pairs),
-                    "overview": m.overview(icons), "error": self.error}
+                    "places": list(m.place.values()), "pages": pages, "refs": refs, "ties": ties,
+                    "queues": m.queues(entries, icons, pairs, pages, refs, ties, progress),
+                    "overview": m.overview(icons, progress), "error": self.error}

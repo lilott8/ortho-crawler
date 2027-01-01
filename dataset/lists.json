@@ -21,6 +21,8 @@
   "righteous", "unmercenary", "wonderworker", "fool_for_christ", "stylite", "ruler", "enlightener"],
  "name_kind": ["variant", "birth", "baptismal", "monastic", "epithet"],
  "life_event": ["birth", "baptism", "tonsure", "ordination", "consecration", "repose", "taken_up"],
+ "role": ["writer", "hymnographer", "teacher", "founder", "apostle", "bishop", "abbot", "abbess", "priest", "deacon",
+  "deaconess", "monastic", "ruler"],
  "link": ["influenced", "taught", "quoted_by", "commented_on_by", "opposed_by", "baptized", "ordained", "succeeded_by",
   "wrote_to", "met", "knew_of", "companion", "parent", "spouse", "sibling"]
 }

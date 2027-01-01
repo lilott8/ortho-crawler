@@ -14,7 +14,7 @@ import dataset
 import dataset_sources
 import saint_ids
 from config import DatabaseConfig
-from dataset_build import _entry_id, build, names_one_person, occasion_of
+from dataset_build import _entry_id, build, names_one_person, occasion_of, reasons
 from dataset import fact_key
 from saint_ledger import Claim, SaintLedger
 from storage import create_storage
@@ -408,6 +408,23 @@ def test_sign_off():
                                          check[f"checked:{nicholas}"]["facts"].items()}}}
     b = build(saints, claims, bios, {**decisions, **old}, joined)
     assert {r["status"] for r in mine(b).values()} == {"accepted"} and not b.report["unused"]
+
+
+def test_reasons():
+    def fact(record, person, status="imported", **more):
+        return {"record": record, "person": person, "status": status, **more}
+    people = [{"id": i, "sainthood": "confirmed" if i == "basil" else "not_a_saint"} for i in (
+        "basil", "libanius", "pupil", "macrina", "arius", "origen", "suggested", "abbot")]
+    facts = [fact("link", "libanius", kind="taught", other_person="basil"),
+             fact("link", "libanius", kind="taught", other_person="pupil"),
+             fact("role", "macrina", "accepted", role="teacher"),
+             fact("link", "basil", kind="opposed_by", other_person="arius"),
+             fact("role", "origen", role="writer"),
+             fact("link", "basil", "suggested", kind="met", other_person="suggested"),
+             fact("role", "abbot", role="abbot")]
+    assert reasons(people, facts) == {
+        "basil": {"venerated"}, "libanius": {"linked"}, "macrina": {"shaped"}, "arius": {"linked"},
+        "origen": {"wrote"}}, "a pupil of somebody only linked isn't followed; an office nobody checked isn't enough"
 
 
 def test_name_and_place():

@@ -12,20 +12,22 @@ from __future__ import annotations
 
 import logging
 import time
+from collections import Counter
 from dataclasses import dataclass, field
 
 import curation
 import oca
 from config import select_policy
 from feast_days import feast_divergences
-from http_client import Http
+from http_client import Http, HttpError
 from orthocal import (ORTHOCAL_ATTRIBUTION, ORTHOCAL_LICENSE, clean_commemoration,
                       fetch_tradition_year, source_name)
+from page_match import PAGES_LOCATOR, Finder, in_saint_category, sort_page
 from saint_ledger import Claim, SaintLedger
 from saint_rule import classify
 from saint_sources import (ORTHODOXWIKI_LICENSE, WIKIPEDIA_LICENSE, build_name_index,
                            fetch_saint_records, match_biblical_title, normalize_name,
-                           resolve_qid, stated_feasts)
+                           stated_feasts, wikidata_pages)
 from saint_story import is_story, plain_article, tell
 
 log = logging.getLogger("ortho_scraper.saint_intake")
@@ -179,7 +181,7 @@ async def _log_saint_summary(db, stats: SaintRunStats) -> None:
 
 
 # How a page can be tied to a saint, surest first.
-_MATCHES = ("override", "name", "biblical", "qid")
+_MATCHES = ("override", "number", "name", "biblical")
 
 
 async def _enrich_from_orthodoxwiki(config, db, http: Http, stats=None) -> None:
@@ -190,48 +192,53 @@ async def _enrich_from_orthodoxwiki(config, db, http: Http, stats=None) -> None:
         name="orthodoxwiki", base_license=ORTHODOXWIKI_LICENSE,
         attribution_template=None, requires_per_item_check=False,
         notes="OrthodoxWiki saint pages (bio enrichment).")
-    saints = await db.all_saint_names()
+    everybody = await db.all_saint_names(include_merged=True)
+    saints = [s for s in everybody if not s["merged_into"]]
     name_index = build_name_index(saints)
     about = {s["id"]: f"{s['description'] or ''} {(s['bio_text'] or '')[:400]}" for s in saints}
-    # QID match is high-precision: a page's resolved QID only links if it equals a
-    # saint we already seeded from Wikipedia, so a wrong resolve simply won't match.
-    qid_index = {s["qid"]: s["id"] for s in saints if s.get("qid")}
+    of_qid = {s["qid"]: s for s in saints if s["qid"]}
+    by_id = {s["id"]: s for s in saints}
+    of_name = {s["canonical_name"]: s["merged_into"] or s["id"] for s in everybody}
     pages = await db.fetch_saint_candidate_pages()
-    log.info("[saints] OrthodoxWiki enrichment: matching %d crawled page(s)...",
-             len(pages))
+    try:
+        items = await wikidata_pages(http)
+    except HttpError as exc:
+        # Without them a page could go to somebody else of that name, so leave all as it was.
+        log.warning("[saints] OrthodoxWiki: nothing done, Wikidata's page numbers can't be read: %s", exc)
+        return
+    log.info("[saints] OrthodoxWiki enrichment: matching %d crawled page(s)...", len(pages))
 
-    best: dict = {}             # saint id -> (rank in _MATCHES, page): the surest page wins
-    lookup_failed = False
-    total = len(pages)
-    started = time.monotonic()
-    for i, p in enumerate(pages, 1):
-        title = p["title"]
-        if title in corr.owiki_qid:
-            # An operator's word is final, also when it names a saint we don't have.
-            via, saint_id = "override", qid_index.get(corr.owiki_qid[title])
+    best: dict = {}             # saint id -> (rank, page): the surest page wins
+    finder, sorted_pages = Finder(everybody), []
+    for p in pages:
+        title, ids = p["title"], items.get(p["pageid"], set())
+        decided = title in corr.owiki_qid or title in corr.owiki_name
+        saint_page = in_saint_category(p["categories"])
+        if decided:
+            # A person's word is final, also when it names a saint we don't have.
+            qid = corr.owiki_qid.get(title)
+            via, saint_id = "override", (of_qid[qid]["id"] if qid in of_qid else
+                                         of_name.get(corr.owiki_name.get(title)))
         else:
-            via, saint_id = "name", name_index.get(normalize_name(title))
-            if saint_id is None:
-                via, saint_id = "biblical", match_biblical_title(title, name_index, about)
-            if saint_id is None and qid_index:
-                # Name miss: resolve the page title to a QID and match by it.
-                try:
-                    via, saint_id = "qid", qid_index.get(await resolve_qid(title, http))
-                except Exception as exc:  # noqa: BLE001 - a resolve hiccup skips one page
-                    log.debug("QID resolve failed for %r: %s", title, exc)
-                    lookup_failed = True
+            via, saint_id = "number", next((of_qid[q]["id"] for q in sorted(ids) if q in of_qid), None)
+            if saint_id is None and saint_page:
+                via, saint_id = "name", name_index.get(normalize_name(title))
+                if saint_id is None:
+                    via, saint_id = "biblical", match_biblical_title(title, name_index, about)
+                if saint_id is not None and ids and by_id[saint_id]["qid"]:
+                    saint_id = None     # somebody else of that name
         if saint_id is not None:
-            rank = _MATCHES.index(via)
+            # Of two pages found by name, the one of the saint's own name.
+            rank = (_MATCHES.index(via),
+                    normalize_name(title) != normalize_name(by_id[saint_id]["canonical_name"]))
             if saint_id not in best or rank < best[saint_id][0]:
                 best[saint_id] = (rank, p)
-        # Periodic progress: this loop is network-bound (a rate-limited QID
-        # resolve per name-miss) and can run for minutes with most pages
-        # matching nothing, so silence here reads as a hang.
-        if i % 25 == 0 or i == total:
-            elapsed = time.monotonic() - started
-            pct = 100.0 * i / total if total else 100.0
-            log.info("[owiki %d/%d %4.1f%%] %d matched so far in %.0fs.",
-                     i, total, pct, len(best), elapsed)
+            sorted_pages.append({"page": p["pageid"], "title": title, "class": "known",
+                                 "saint": by_id[saint_id]["canonical_name"]})
+        elif saint_page and (not decided or title in corr.owiki_new):
+            sorted_pages.append(sort_page(p, finder, min(ids, default=None)))
+    await db.replace_source_records(owiki.source_id, PAGES_LOCATOR, [("page", v) for v in sorted_pages],
+                                    "OrthodoxWiki", ORTHODOXWIKI_LICENSE)
 
     counts = dict.fromkeys(_MATCHES, 0)
     matched = stories = 0
@@ -252,25 +259,26 @@ async def _enrich_from_orthodoxwiki(config, db, http: Http, stats=None) -> None:
                                 stated_feast=Claim(stated_feasts(
                                     article, "https://orthodoxwiki.org/" + p["title"].replace(" ", "_"))))
         matched += 1
-        counts[_MATCHES[rank]] += 1
-        log.debug("[owiki] %r -> saint %d (%s)", p["title"], saint_id, _MATCHES[rank])
-    # A page now matched to somebody else must not leave its text behind. Skipped after
-    # a failed lookup, so an outage can't erase good text.
-    if pages and not lookup_failed:
+        counts[_MATCHES[rank[0]]] += 1
+        log.debug("[owiki] %r -> saint %d (%s)", p["title"], saint_id, _MATCHES[rank[0]])
+    # A page now matched to somebody else must not leave its text behind.
+    if pages:
         for saint_id in await db.saints_with_claim("bio", owiki.source_id):
             if saint_id not in best:
                 await ledger.contribute(saint_id, owiki.source_id, 0, bio=Claim([]), stated_feast=Claim([]))
     if stats is not None:
         stats.owiki_bio = matched
-    log.info("[saints] OrthodoxWiki: %d matched (%s) of %d; %d tell a full story.", matched,
-             ", ".join(f"{n} {via}" for via, n in counts.items()), len(pages), stories)
+    log.info("[saints] OrthodoxWiki: %d matched (%s) of %d; %d tell a full story. The others: %s.", matched,
+             ", ".join(f"{n} {via}" for via, n in counts.items()), len(pages), stories,
+             ", ".join(f"{n} {kind}" for kind, n in Counter(
+                 v["class"] for v in sorted_pages if v["class"] != "known").most_common()) or "none")
 
 
 async def run_enrich(config, db, http: Http) -> None:
     """OrthodoxWiki enrichment only, skipping the Wikipedia ingest phase.
 
     Reuses saints and pages already in the DB from prior `saints` / `wiki` runs;
-    needs no HTTP unless a name-miss requires a QID resolve. Useful for
+    needs one request, for Wikidata's list of OrthodoxWiki page numbers. Useful for
     re-running enrichment after a fresh `wiki` crawl without re-fetching the
     Wikipedia roster.
     """

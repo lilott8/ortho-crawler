@@ -19,7 +19,7 @@ import curation
 import dataset
 import dataset_sources
 import saint_ids
-from dataset_build import Built, build, confirmed
+from dataset_build import Built, build, confirmed, included
 from orthocal import clean_commemoration
 
 log = logging.getLogger("ortho_scraper.dataset")
@@ -40,7 +40,7 @@ def _title(text: str) -> str:
 
 
 def _public(built: Built) -> List[dict]:
-    """The records of confirmed saints, without rejected facts, and without anything that
+    """The records of everybody with a reason to be here, without rejected facts, and without anything that
     rests on a source which is held back or said no. Sources nobody settled yet still
     count here: ``unsettled`` names them, and then there is no release."""
     sources = {r["id"]: r for r in built.records if r["record"] == "source"}
@@ -65,19 +65,32 @@ def _public(built: Built) -> List[dict]:
             id_ = people[id_]["merged_into"]
         return id_
     names = _names(built, facts, gone)
-    kept = {id_ for id_ in confirmed(facts) if names.get(id_) and people[id_]["sainthood"] == "confirmed"}
+    # Judged again by the facts that are left: a saint whose calendar is held back may still be here
+    # for another reason, but not as a saint.
+    saints = confirmed(facts)
+    people = {id_: {**p, "sainthood": "candidate"} if p["sainthood"] == "confirmed" and main(id_) not in saints else p
+              for id_, p in people.items()}
+    here = [p for id_, p in people.items() if names.get(id_) and not p.get("merged_into")]
+    named = {p["id"] for p in here}
+    why = included(here, [f for f in facts if f["record"] != "link" or {f["person"], f["other_person"]} <= named])
+    kept = {r["person"] for r in why}
     ids = {id_ for id_ in people if main(id_) in kept}
     about = ("person", "other_person", "group", "member")
-    plain = [{**r, "name": names[r["id"]] or names[main(r["id"])]} if r["record"] == "person" else r
+    plain = [{**people[r["id"]], "name": names[r["id"]] or names[main(r["id"])]} if r["record"] == "person" else r
              for r in built.records if "evidence" not in r and (r["record"] != "person" or r["id"] in ids)
+             and r["record"] != "included_for"
+             # Somebody's id at a source that isn't settled, is held back, or says no.
+             and not (r["record"] == "external_id" and r["scheme"] in sources and dataset_sources.standing(
+                 sources[r["scheme"]], sources[r["scheme"]]) not in ("yes", "shown"))
              and not (r["record"] == "commemoration" and r["id"] in gone)
              and not (r["record"] == "icon" and dataset_sources.standing(r, sources[r["source"]]) in ("no", "held"))]
     icons = {r["id"] for r in plain if r["record"] == "icon"}
-    out = [r for r in plain + facts if all(r[f] in ids for f in about if f in r)
+    out = [r for r in plain + why + facts if all(r[f] in ids for f in about if f in r)
            and (r["record"] != "depicts" or r["icon"] in icons)]
     places = {r["place"] for r in out if r["record"] == "life_event" and r.get("place")}
     cited = {e["source"] for r in out for e in r.get("evidence", ())} | {
-        r["source"] for r in out if r["record"] == "icon"}
+        r["source"] for r in out if r["record"] == "icon"} | {
+        r["scheme"] for r in out if r["record"] == "external_id"}
     return [r for r in out if (r["record"] != "place" or r["id"] in places)
             and (r["record"] != "source" or r["id"] in cited)]
 
@@ -185,7 +198,7 @@ def _write(records: List[dict], folder: str, version: str) -> Dict[str, dict]:
         resource(path, {k: described[table][k] for k in ["", *columns]}, columns)
 
     flat = {id_: dataset.flat(conn, id_) for id_, in conn.execute(
-        "SELECT id FROM person WHERE merged_into IS NULL ORDER BY id").fetchall()}
+        "SELECT id FROM person WHERE merged_into IS NULL AND sainthood = 'confirmed' ORDER BY id").fetchall()}
     conn.close()
     _write_lines(os.path.join(folder, "saints.jsonl"), list(flat.values()))
     resource("saints.jsonl", described["saints.jsonl"], {})
@@ -196,7 +209,7 @@ def _write(records: List[dict], folder: str, version: str) -> Dict[str, dict]:
         {"name": "CC-BY-SA-4.0", "title": "Texts from Wikipedia; see each text"},
         {"name": "CC-BY-SA-2.5", "title": "Texts from OrthodoxWiki, also under the GFDL; see each text"}])
     with open(os.path.join(folder, "datapackage.json"), "w", encoding="utf-8") as fh:
-        json.dump({"name": "orthodox-saints", "title": "Saints of the Eastern Orthodox Church",
+        json.dump({"name": "orthodox-saints", "title": "Saints, teachers and writers of the Eastern Orthodox Church",
                    "version": version, "description":
                    "Blank always means unknown, never no. Our own work is under CC BY 4.0. That "
                    "doesn't cover evidence whose license is unknown, nor the texts, which each "
@@ -240,7 +253,7 @@ def _review(built: Built) -> str:
 
 
 async def run_dataset(db, out_dir: str, decisions_path: str, ids_path: str, version: str,
-                      allow_losses: bool = False) -> None:
+                      allow_losses: bool = False, records: Optional[List[dict]] = None) -> None:
     if not re.fullmatch(r"\d+\.\d+\.\d+", version):
         raise ValueError(f"the version must look like 1.2.0, not {version!r}")
     out_dir = os.path.abspath(out_dir)
@@ -249,7 +262,8 @@ async def run_dataset(db, out_dir: str, decisions_path: str, ids_path: str, vers
         raise ValueError(f"{out_dir} is not a release; it would be replaced")
     decisions, known = curation.load(decisions_path), saint_ids.load(ids_path)
     built = build(await db.all_saint_names(include_merged=True), await db.dataset_claims(),
-                  await db.export_saints(), decisions, known, await db.audit_icons())
+                  await db.export_saints(), decisions, known, await db.audit_icons(),
+                  await db.source_records() if records is None else records)
     load(built.records, ":memory:").close()            # the hidden ones must be right too
     flagged = unsettled(built)
     if flagged:

@@ -21,7 +21,7 @@ from functools import lru_cache
 from typing import Callable, Dict, List, Optional
 from urllib.parse import urlsplit
 
-from config import Config, load_config, parse_duration
+from config import PEOPLE_SOURCES, Config, load_config, parse_duration
 
 log = logging.getLogger("ortho_scraper.runners")
 
@@ -55,6 +55,8 @@ RUNNERS: Dict[str, Runner] = {
     "oca": Runner("OCA calendar", "Feast days from oca.org, some pages a run until the year is read.",
                   "oca.enabled", True, True, True),
     "dedupe": Runner("Dedupe", "Joins different names of one saint.", None, True, True, True),
+    "people": Runner("People and ties", "Teachers, writers, offices and who taught whom, from patristic.io, OrthodoxWiki and "
+                     "Wikidata.", "people.enabled", True, False, True),
     "icons": Runner("Icons", "Icon images whose license allows it.",
                     "icons.enabled", False, False, True),
     "notify": Runner("Notifications", "Today's feast and new-icon notices for followers."),
@@ -64,7 +66,7 @@ RUNNERS: Dict[str, Runner] = {
 }
 REPORTS = ("stats", "review")
 FLAGS = {"force_recrawl": "--force-recrawl", "dry_run": "--dry-run"}
-_IN_ALL = ("wiki", "saints", "calendar", "oca", "icons")    # whose settings "all" uses
+_IN_ALL = ("wiki", "saints", "calendar", "oca", "people", "icons")    # whose settings "all" uses
 
 _SPEED = ("Requests per second", "number", 0.01, MAX_SPEED)
 _FIELDS = {
@@ -88,6 +90,8 @@ _FIELDS = {
         Field("orthocal.year", "Year (a leap year)", "int", 1900, 2200),
         Field("orthocal.rate_limit.requests_per_second", *_SPEED)],
     "oca": [Field("oca.pages_per_run", "Pages to read per run (10 seconds each)", "int", 1, 1000)],
+    "people": [Field("people.sources", "Sources", "choices", 1, choices=PEOPLE_SOURCES),
+               Field("saints.rate_limit.requests_per_second", *_SPEED)],
     "dedupe": [Field("dry_run", "Preview only: list what would be joined", "bool")],
 }
 _ICON_FIELDS = {
@@ -197,7 +201,7 @@ def target(runner: str, c: Config) -> str:
     if runner == "icons":
         return ", ".join(_ICON_SOURCES.get(s.name, (s.name,))[0]
                          for s in c.icons.enabled_sources()) or "No source is switched on"
-    return {"life": "wikidata.org", "enrich": "Crawled OrthodoxWiki pages, wikidata.org",
+    return {"life": "wikidata.org", "people": ", ".join(c.people.sources), "enrich": "Crawled OrthodoxWiki pages, wikidata.org",
             "dedupe": "Saints in the database, Wikipedia redirects",
             "all": "Every source below"}.get(runner, "The database")
 

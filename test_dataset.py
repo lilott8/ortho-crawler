@@ -136,6 +136,23 @@ def test_links():
     dataset.check(load(records + twice))
 
 
+def test_roles_and_gender():
+    records = saints()
+
+    def role(**more):
+        return {"record": "role", "person": "s0001", "role": "bishop", "status": "imported", "evidence": SEEN, **more}
+    woman = {"record": "gender", "person": "s0001", "value": "female", "status": "imported", "evidence": SEEN}
+    york = role(office="Bishop of York", since="0634", until="0664~")
+    assert dataset.fact_key(york) == "role:s0001:bishop:Bishop of York"
+    assert dataset.fact_key(role()) == "role:s0001:bishop" and dataset.fact_key(woman) == "gender:s0001:female"
+    doc = dataset.flat(load(records + [york, woman]), "s0001")
+    assert doc["roles"] == [{"role": "bishop", "office": "Bishop of York", "since": "0634", "until": "0664~"}]
+    assert doc["gender"] == ["female"]
+    refuse(lambda: load(records + [role(role="boss")]), "a role that isn't in the list")
+    refuse(lambda: load(records + [role(since="around 600")]), "a bad date")
+    refuse(lambda: load(records + [{**woman, "value": "unknown"}]), "unknown is no fact")
+
+
 def test_merged_saint_points_on():
     records = saints()
     old = {"record": "person", "id": "s9999", "kind": "person", "name": "Alexander Svirsky",
