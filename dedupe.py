@@ -6,7 +6,7 @@
 saint it fits. Everything else plausible is left to a human, whose answers come first:
 :func:`apply` carries out those, then what follows from them; :func:`preview` only looks.
 
-Design and measurements: docs/superpowers/specs/2026-12-29-saint-dedupe-design.md
+Design: docs/adr/0005-join-names-automatically.md
 """
 
 from __future__ import annotations

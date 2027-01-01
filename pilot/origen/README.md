@@ -1,10 +1,10 @@
 # Pilot: how Origen's ideas reached Maximus
 
-Status: **approved 2026-12-31**, to run before the book design's first plan. Step 1 under way.
+Status: **approved 2026-12-31.** The first idea is drafted and waits for the owner's review (see the end).
 
-A small test of the graph in `2026-12-31-book-graph-design.md` (branch
-`worktree-book-graph-design`, called "the book design" here). It uses that design's ids, records,
-statuses, licensing and arrow direction. It adds two fields and changes what comes first.
+A small test of the graph in [`docs/DESIGN.md`](../../docs/DESIGN.md), run by hand. "The book design" below is
+the first design for books, since merged into it. What follows from the result is in
+[ADR 0016](../../docs/adr/0016-influence-waits-for-the-pilot.md).
 
 ## Why
 

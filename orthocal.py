@@ -1,7 +1,7 @@
 """orthocal.info calendar ingest — the fixed-Menaion feast-day source.
 
 Design, and the live-API measurements behind every decision here, are in
-``docs/orthocal-calendar-prd.md``. The short version:
+``docs/adr/0004-church-calendars.md``. The short version:
 
 * The per-day ``saints[]`` array is genuinely cyclical (908 distinct strings in
   2024; exactly 2 moved between 2024 and 2025, both liturgical rubrics).
@@ -13,7 +13,7 @@ Design, and the live-API measurements behind every decision here, are in
 * The month endpoint returns a whole month in one response and omits
   ``stories``, so a tradition costs 24 requests, not 732.
 * Entries are bare strings with **no identifier**. Automated QID resolution was
-  measured and rejected (see the PRD): the commemoration string itself is the
+  measured and rejected (see there): the commemoration string itself is the
   identity, verbatim. ``dedupe`` later joins it to the saint it names.
 """
 

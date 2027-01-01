@@ -315,7 +315,7 @@ async def run_calendar(config, db, http: Http) -> None:
     """One pass of the orthocal.info calendar ingest (feast days + roster).
 
     Commemoration strings are the identity, verbatim — no QID resolution. See
-    ``docs/orthocal-calendar-prd.md`` for the measurements behind that.
+    ``docs/adr/0004-church-calendars.md`` for the measurements behind that.
     """
     oc = config.orthocal
     if not oc.enabled:
@@ -409,7 +409,7 @@ async def _take_calendars(config, db, found: dict, weight: int) -> None:
     prior_names = {r["claimed_as"] for r in prior if r["source"] in found}
     # Rename drift: a string that stops appearing leaves its old row behind with a
     # stale (but historically correct) feast day. Counted, not reconciled — see
-    # the PRD; a stale saint is harmless in a way a stale wiki page is not.
+    # the ADR; a stale saint is harmless in a way a stale wiki page is not.
     stats.missing = len(prior_names - set(names))
     await _log_calendar_summary(db, stats)
 
