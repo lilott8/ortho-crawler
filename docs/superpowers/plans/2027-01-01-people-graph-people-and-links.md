@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-Status: **draft, waiting for the owner's approval.** Nothing is built.
+Status: **approved 2027-01-01**, with the four defaults below.
 
 **Goal:** People who aren't saints join the data set with their roles and their ties, from three sources, and every OrthodoxWiki saint page is sorted: a saint we have, a new one, or neither.
 
