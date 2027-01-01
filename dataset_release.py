@@ -12,13 +12,14 @@ import os
 import re
 import shutil
 import sqlite3
-from collections import Counter
+from collections import Counter, defaultdict
 from typing import Collection, Dict, List, Optional, Set
 
 import curation
 import dataset
 import dataset_sources
 import saint_ids
+import topics
 from dataset_build import Built, build, confirmed, included
 from orthocal import clean_commemoration
 
@@ -80,19 +81,47 @@ def _public(built: Built) -> List[dict]:
              for r in built.records if "evidence" not in r and (r["record"] != "person" or r["id"] in ids)
              and r["record"] != "included_for"
              # Somebody's id at a source that isn't settled, is held back, or says no.
-             and not (r["record"] == "external_id" and r["scheme"] in sources and dataset_sources.standing(
+             and not (r["record"] in ("external_id", "work_external_id") and r["scheme"] in sources and dataset_sources.standing(
                  sources[r["scheme"]], sources[r["scheme"]]) not in ("yes", "shown"))
              and not (r["record"] == "commemoration" and r["id"] in gone)
              and not (r["record"] == "icon" and dataset_sources.standing(r, sources[r["source"]]) in ("no", "held"))]
     icons = {r["id"] for r in plain if r["record"] == "icon"}
+    called = _titles(built, facts, sources)
+    plain = [{**r, "title": called[r["id"]]} if r["record"] == "work" else r for r in plain]
+    works = {w for w in _works(built, plain + facts, ids) if called.get(w)} | {""}        # most records are about none
     out = [r for r in plain + why + facts if all(r[f] in ids for f in about if f in r)
-           and (r["record"] != "depicts" or r["icon"] in icons)]
+           and (r["record"] != "depicts" or r["icon"] in icons)
+           and (r["record"] != "work" or (r.get("merged_into") or r["id"]) in works) and r.get("work", "") in works]
     places = {r["place"] for r in out if r["record"] == "life_event" and r.get("place")}
     cited = {e["source"] for r in out for e in r.get("evidence", ())} | {
         r["source"] for r in out if r["record"] == "icon"} | {
-        r["scheme"] for r in out if r["record"] == "external_id"}
+        r["scheme"] for r in out if r["record"] in ("external_id", "work_external_id")}
     return [r for r in out if (r["record"] != "place" or r["id"] in places)
             and (r["record"] != "source" or r["id"] in cited)]
+
+
+def _works(built: Built, left: List[dict], people: Collection[str]) -> Set[str]:
+    """Works by somebody released, and those nobody ever named an author of, if anything about them is ``left``."""
+    by = {r["work"] for r in built.records if r["record"] == "authorship"}
+    return {r["work"] for r in left if "work" in r and (
+        r["work"] not in by or r["record"] == "authorship" and r["person"] in people and r["status"] in ("imported", "accepted"))}
+
+
+def _titles(built: Built, left: List[dict], sources: Dict[str, dict]) -> Dict[str, Optional[str]]:
+    """{work: the title to release}: like ``_names``, one in the words of a source that is left, or None."""
+    fine = defaultdict(set)
+    for f in left:
+        if f["record"] == "work_name":
+            fine[f["work"]].add(f["text"])
+    named = {(r["work"], r["text"]) for r in built.records if r["record"] == "work_name"}
+    given = built.works.titles if built.works else {}
+
+    def of(r: dict) -> Optional[str]:
+        id_ = r.get("merged_into") or r["id"]
+        may = [text for text, e in given.get(id_, ()) if (text in fine[id_] if (id_, text) in named else
+               dataset_sources.standing(e, sources[e["source"]]) not in ("no", "held"))]
+        return r["title"] if id_ not in given or r["title"] in may else next(iter(may), None)
+    return {r["id"]: of(r) for r in built.records if r["record"] == "work"}
 
 
 def _names(built: Built, facts: List[dict], gone: Set[str]) -> Dict[str, Optional[str]]:
@@ -112,10 +141,9 @@ def _names(built: Built, facts: List[dict], gone: Set[str]) -> Dict[str, Optiona
             for r in built.records if r["record"] == "person"}
 
 
-def unsettled(built: Built) -> Dict[str, int]:
+def unsettled(public: List[dict]) -> Dict[str, int]:
     """Sources a release would use although nobody knows their license or chose to show or
-    hold them, with the number of facts, most first."""
-    public = _public(built)
+    hold them, with the number of facts, most first. ``public``: what ``_public`` gives."""
     sources = {r["id"]: r for r in public if r["record"] == "source"}
     return dict(Counter(id_ for r in public for id_ in {
         id_ for id_, e in ([(r["source"], r)] if r["record"] == "icon" else
@@ -153,7 +181,7 @@ def disappeared(released: Dict[str, str], flat: Dict[str, dict], known: List[dic
     now = saint_ids.current(known)
 
     def explained(id_: str) -> bool:
-        final = saint_ids.final(known, id_)
+        final = saint_ids.final(now, id_)
         if final in flat or final in saints:
             return final in flat
         return (f"sainthood:{id_}" in decisions
@@ -261,11 +289,12 @@ async def run_dataset(db, out_dir: str, decisions_path: str, ids_path: str, vers
             os.path.join(out_dir, "datapackage.json")):
         raise ValueError(f"{out_dir} is not a release; it would be replaced")
     decisions, known = curation.load(decisions_path), saint_ids.load(ids_path)
+    works_path = saint_ids.works_path(ids_path)
     built = build(await db.all_saint_names(include_merged=True), await db.dataset_claims(),
                   await db.export_saints(), decisions, known, await db.audit_icons(),
-                  await db.source_records() if records is None else records)
+                  await db.source_records() if records is None else records, saint_ids.load(works_path, "w"), topics.load())
     load(built.records, ":memory:").close()            # the hidden ones must be right too
-    flagged = unsettled(built)
+    flagged = unsettled(_public(built))
     if flagged:
         raise ValueError(
             "nobody knows yet whether we may pass these sources on; nothing was released. Settle each on "
@@ -291,6 +320,7 @@ async def run_dataset(db, out_dir: str, decisions_path: str, ids_path: str, vers
             fh.write(_changes(old, flat, merged, version))
         # The ids first: a release with ids that nobody wrote down would be worse than none.
         saint_ids.append(ids_path, built.new_ids)
+        saint_ids.append(works_path, built.new_works)
         old_dir = out_dir + ".old"
         shutil.rmtree(old_dir, ignore_errors=True)
         if os.path.exists(out_dir):
@@ -312,4 +342,4 @@ async def run_dataset(db, out_dir: str, decisions_path: str, ids_path: str, vers
         fh.write(_review(built))
     log.info("[dataset] %s: %d saint(s) released in %s; %d new id(s) in %s, commit them; "
              "%d calendar entries without a saint, see %s", version, len(flat), out_dir,
-             len(built.new_ids), os.path.dirname(os.path.abspath(ids_path)), len(built.report["unlinked"]), review)
+             len(built.new_ids) + len(built.new_works), os.path.dirname(os.path.abspath(ids_path)), len(built.report["unlinked"]), review)

@@ -1,4 +1,5 @@
-"""The permanent ids of the data set's people, kept in ``dataset/saint_ids.jsonl``.
+"""The permanent ids of the data set's people, kept in ``dataset/saint_ids.jsonl``, and of its
+works (``w000001``), in ``dataset/work_ids.jsonl``.
 
 Row ids change when the database is rebuilt, names get corrected, and many saints have
 no Wikidata id, so ours are handed out once, written down and committed. A line is
@@ -18,11 +19,10 @@ from typing import Dict, List, Tuple, Union
 
 from curation import append_lines
 
-_ID = re.compile(r"[sp]\d{6}")
 _QID = re.compile(r"Q\d+")
 
 
-def load(path: str) -> List[dict]:
+def load(path: str, letters: str = "sp") -> List[dict]:
     """Every line. A damaged one raises: skipping it would give its id away again."""
     if not os.path.exists(path):
         return []
@@ -31,12 +31,17 @@ def load(path: str) -> List[dict]:
         for n, text in enumerate(fh, 1):
             try:
                 line = json.loads(text.decode("utf-8"))
-                if not (_ID.fullmatch(line["id"]) and line["keys"]):
-                    raise ValueError("needs an id like s000001 and its keys")
+                if not (re.fullmatch(rf"[{letters}]\d{{6}}", line["id"]) and line["keys"]):
+                    raise ValueError(f"needs an id like {letters[0]}000001 and its keys")
             except (ValueError, KeyError, TypeError) as exc:
                 raise ValueError(f"{path}, line {n}: {exc}") from exc
             lines.append(line)
     return lines
+
+
+def works_path(ids_path: str) -> str:
+    """The works' ids are kept beside the people's."""
+    return os.path.join(os.path.dirname(os.path.abspath(ids_path)), "work_ids.jsonl")
 
 
 def append(path: str, lines: List[dict]) -> None:

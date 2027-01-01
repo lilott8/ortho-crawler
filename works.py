@@ -1,0 +1,238 @@
+"""From what the ``books`` importer read (``source_record``) to works, and facts about them.
+
+A source names a work by a *reference*: ``wikidata:Q2625363``, ``orthodoxwiki:1234`` (a page's
+number), and for books that only the library has ``id.loc.gov:<the author's id there> <plain
+title>``. Two references are one work when a source says so by an id, or a person decided it
+(``work:<reference>``). A title joins only a library's record to a work, if exactly one work of that
+author has it: Ephrem wrote two De paenitentia. Pure. Self-check: test_works.py
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import unicodedata
+from collections import Counter, defaultdict
+from functools import lru_cache
+from typing import Collection, Dict, List, NamedTuple, Optional, Tuple
+
+import curation
+import saint_ids
+from people import NAME, PAGE, WIKIDATA, _Groups, as_key, as_ref, evidence
+
+LIBRARY = "id.loc.gov:"
+_SCHEMES = {"id.loc.gov": "loc.gov"}            # of a reference -> the source's name
+_LEADING = {"the", "a", "an", "de", "on"}
+
+
+class Works(NamedTuple):
+    plain: List[dict]
+    facts: List[tuple]                          # (kind, evidence, status, fields)
+    new_ids: List[dict]                         # lines for saint_ids.append
+    work_of: Dict[str, str]                     # reference -> work
+    headings: Dict[str, List[Tuple[str, str, dict]]]       # work -> (scheme, value, evidence)
+    titles: Dict[str, List[Tuple[str, dict]]]   # work -> (title, evidence)
+    undecided: List[dict]                       # pages nobody said are a book, and books by somebody who isn't here
+    used: Collection[str]                       # decisions
+    report: Dict[str, List[str]]
+
+
+@lru_cache(maxsize=100_000)
+def plain(text: str) -> str:
+    """Words without case, accents or punctuation. Latin's j and v are i and u."""
+    text = "".join(c for c in unicodedata.normalize("NFKD", text.casefold()) if not unicodedata.combining(c))
+    text = re.sub(r"(?<=\w)['’](?=\w)", "", text)           # who's
+    return " ".join(re.sub(r"[\W_]+", " ", text).replace("j", "i").replace("v", "u").split())
+
+
+def plain_title(text: str) -> str:
+    """What two spellings of a title have in common."""
+    words = plain(text.split(" : ")[0]).split()
+    while len(words) > 1 and words[0] in _LEADING:
+        words = words[1:]
+    return " ".join(words)
+
+
+def _order(ref: str) -> tuple:
+    """Wikidata's ids first, the older before the newer, then pages, then the library's."""
+    number = re.fullmatch(r"\w+:Q?(\d+)", ref)
+    return (not ref.startswith(WIKIDATA), ref.startswith(LIBRARY), int(number[1]) if number else 0, ref)
+
+
+def _as_ref(key: str) -> str:
+    return key if key.startswith(LIBRARY) else as_ref(key)
+
+
+def gather(records: List[dict], place_of: Dict[str, str], known: List[dict], decisions: Dict[str, dict]) -> Works:
+    """``place_of``: reference -> the person's id, for everybody in the data set; ``known``: the ids
+    of works handed out so far."""
+    records = sorted((r for r in records if r["kind"] in ("work", "holding")),
+                     key=lambda r: (_order(r["value"]["ref"]), r["source"], r["locator"], json.dumps(r["value"], sort_keys=True)))
+    report = {"no_author": [], "two_titles": [], "left_out": []}
+    said = defaultdict(list)                    # reference -> its records
+    shelf = defaultdict(list)                   # the same for books of the library
+    for r in records:
+        v = r["value"]
+        if r["kind"] == "work":
+            said[v["ref"]].append(r)
+        elif v["by"] in place_of and plain_title(v["title"]):
+            shelf[f"{LIBRARY}{v['author']} {plain_title(v['title'])}"].append(r)
+
+    def authors(refs: Collection[str]) -> Dict[str, List[tuple]]:
+        """{person: [(role, record)]}"""
+        out = defaultdict(list)
+        for ref in refs:
+            for r in said.get(ref, ()):
+                for by, role in r["value"]["by"]:
+                    if by in place_of:
+                        out[place_of[by]].append((role, r))
+            for r in shelf.get(ref, ()):
+                out[place_of[r["value"]["by"]]].append(("author", r))
+        return out
+
+    def names(refs: Collection[str]) -> List[Tuple[str, Optional[str], dict]]:
+        """(title, language, record), the one to show first."""
+        them = [(v["title"], None, r) for ref in refs for r in said.get(ref, ()) for v in [r["value"]]]
+        them += [(r["value"]["title"], None, r) for ref in refs for r in shelf.get(ref, ())]
+        return them + [(text, language, r) for ref in refs for r in said.get(ref, ()) for text, language in r["value"].get("names", ())]
+
+    # Which references are one work.
+    now = saint_ids.current(known)
+    keys_of = defaultdict(list)
+    for id_, line in sorted(now.items()):
+        keys_of[saint_ids.final(now, id_)] += line["keys"]
+    ruling = {ref: decisions[f"work:{ref}"] for ref in {*said, *shelf} if f"work:{ref}" in decisions}
+    used, groups = {f"work:{ref}" for ref in ruling}, _Groups()
+
+    def apart(a: str, b: str) -> bool:
+        """What a person said is stronger than a source's word that the two are one: whom they put
+        with another work isn't held, what is no book takes nothing along, and a book of its own
+        leaves a work that is one without it."""
+        one, other = ruling.get(a, {}), ruling.get(b, {})
+        return bool({"is", "nobook"} & {*one, *other}) or "new" in one and bool("new" in other or authors([b]))
+    for ref in {*said, *shelf}:
+        groups.top(ref)
+        for r in said.get(ref, ()):
+            for other in r["value"].get("same", ()):
+                if other in said and not apart(ref, other) and not apart(other, ref):
+                    groups.join(ref, other)
+    for ref, d in ruling.items():
+        if "is" in d:
+            there = [x for x in map(_as_ref, keys_of.get(saint_ids.final(now, d["is"]), ())) if x in said or x in shelf]
+            if not there:
+                used.discard(f"work:{ref}")
+            for other in there:
+                if "nobook" not in ruling.get(other, ()):
+                    groups.join(ref, other)
+    families = sorted((sorted(family, key=_order) for family in groups.all()), key=lambda f: _order(f[0]))
+    ruled = {family[0]: {k for ref in family for k in ruling.get(ref, ())} for family in families}
+
+    # Which of them are works by somebody here.
+    left_out, undecided, good, books = Counter(), [], {}, []
+    for family in families:
+        refs, why = [x for x in family if x in said], None
+        if "nobook" in ruled[family[0]]:
+            why = "a person said so"
+        elif not refs:
+            books.append(family)                # the library's, see below
+            continue
+        elif "new" not in ruled[family[0]]:
+            kinds = [r["value"]["is"] for x in refs for r in said[x] if not x.startswith(PAGE)]
+            why = kinds[0] if kinds and "work" not in kinds else None
+        if why:
+            left_out[why] += 1
+        elif "new" in ruled[family[0]] or authors(family):
+            good[family[0]] = family
+        elif any(r["value"]["by"] for x in refs for r in said[x]):
+            title, _, r = names(refs)[0]
+            report["no_author"].append(f"{title} ({refs[0]})")
+            undecided.append({"ref": refs[0], "title": title, "url": r["locator"], "stranger": True})
+        else:
+            pages = [x for x in refs if x.startswith(PAGE)]
+            undecided += [{"ref": x, "title": r["value"]["title"], "url": r["locator"], "stranger": False} for x in pages[:1] for r in said[x][:1]]
+    of_ref = {x: first for first, family in good.items() for x in family}
+
+    def is_part(first: str) -> bool:
+        """Of a work we have, or of a part of one."""
+        seen, todo = set(), [first]
+        while todo:
+            for r in (r for x in good[todo.pop()] for r in said.get(x, ())):
+                whole = of_ref.get(r["value"].get("part_of"))
+                if whole and whole not in seen:
+                    seen.add(whole)
+                    todo.append(whole)
+        return bool(seen) and first not in seen         # each a part of the other: nobody knows
+    parts = {first for first in good if "new" not in ruled[first] and is_part(first)}
+    if parts:
+        left_out["part"] = len(parts)
+    for first in parts:
+        del good[first]
+
+    # The library's books: with the one work of that author and title, or by themselves if
+    # Wikidata has nothing of that author.
+    by_title, writers = defaultdict(set), set()
+    for first, family in good.items():
+        for person in authors(family):
+            writers.add(person)
+            for text, _, _ in names(family):
+                by_title[person, plain_title(text)].add(first)
+    for family in books:
+        found = {first for ref in family for r in shelf[ref]
+                 for first in by_title.get((place_of[r["value"]["by"]], plain_title(r["value"]["title"])), ())}
+        if "new" not in ruled[family[0]] and len(found) == 1:
+            good[found.pop()] += family
+        elif "new" not in ruled[family[0]] and found:
+            report["two_titles"].append(f"{names(family)[0][0]} ({family[0]})")
+        elif {"new", "is"} & ruled[family[0]] or any(k in line["keys"] for k in family for line in now.values()) \
+                or not writers & authors(family).keys():
+            good[family[0]] = family
+        else:
+            left_out["only the library has it"] += 1
+    report["left_out"] = [f"{why}: {n}" for why, n in left_out.items()]
+
+    # Ids, and what is said of each.
+    order = sorted(good.values(), key=lambda f: _order(min(f, key=_order)))
+    ids, new_ids = saint_ids.assign(known, [[as_key(x) for x in sorted(f, key=_order)] for f in order], "w")
+    plain, facts, work_of, headings, titles, called = [], [], {}, defaultdict(list), {}, {}
+    for id_, family in zip(ids, order):
+        family = sorted(family, key=_order)
+        work_of.update(dict.fromkeys(family, id_))
+        (title, _, _), *others = names(family)
+        titles[id_] = title
+        called[id_] = [(text, e) for text, _, r in names(family) for e in _evidence(r)[:1]]
+        plain.append({"record": "work", "id": id_, "title": title})
+        refs = [x for x in family if x in said] + [r["value"]["ref"] for x in family for r in shelf.get(x, ())]
+        for scheme, _, value in (x.partition(":") for x in dict.fromkeys(refs)):
+            plain.append({"record": "work_external_id", "work": id_, "scheme": _SCHEMES.get(scheme, scheme), "value": value})
+
+        def add(record: str, r: dict, **fields) -> None:
+            facts.extend((record, e, "imported", {"work": id_, **{k: v for k, v in fields.items() if v}}) for e in _evidence(r))
+        for person, them in sorted(authors(family).items()):
+            for role, r in them:
+                add("authorship", r, person=person, role=role)
+        for text, language, r in others:
+            if text != title:
+                add("work_name", r, text=text, language=language)
+        for r in (r for x in family for r in said.get(x, ())):
+            v = r["value"]
+            for kind, field in (("work_date", "date"), ("work_language", "language")):
+                if v.get(field):
+                    add(kind, r, **{field: v[field]})
+            for kind in v.get("kinds", ()):
+                add("work_kind", r, kind=kind)
+            headings[id_] += [("wikidata", s.split(":")[1], e) for s in v.get("subjects", ()) for e in _evidence(r)]
+        headings[id_] += [("lcsh", h, e) for x in family for r in shelf.get(x, ()) for h in r["value"]["headings"] for e in _evidence(r)]
+    final = saint_ids.current(known + new_ids)
+    for id_ in sorted(final):
+        into = saint_ids.final(final, id_)
+        if into != id_ and into in titles:
+            plain.append({"record": "work", "id": id_, "title": titles[into], "merged_into": into})
+    return Works(plain, facts, new_ids, work_of, {k: v for k, v in headings.items() if v}, called,
+                 sorted(undecided, key=lambda u: (u["title"], u["ref"])), used, report)
+
+
+def _evidence(r: dict) -> List[dict]:
+    """A record of the library is a page of its own; we keep one list for each author."""
+    if r["kind"] == "holding":
+        r = {**r, "locator": f"https://id.loc.gov/resources/works/{r['value']['ref'].split(':')[1]}"}
+    return evidence(r)

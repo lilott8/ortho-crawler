@@ -231,20 +231,22 @@ def wikidata_records(entities: Dict[str, dict], ours: Set[str], confirmed: Set[s
 
 # --- Running -----------------------------------------------------------------------
 
-_NAMES = {"patristic": "patristic.io", "orthodoxwiki": "orthodoxwiki", "wikidata": "wikidata"}
+_NAMES = {"patristic": "patristic.io", "orthodoxwiki": "orthodoxwiki", "wikidata": "wikidata", "loc": "loc.gov"}
 
 
 async def records(config, db) -> List[dict]:
     """What the data set is built from: without the people and ties of a source taken out of
-    ``people.sources``. They stay stored, and count again once it is back."""
-    used = {_NAMES[s] for s in config.people.sources}
-    return [r for r in await db.source_records() if r["kind"] == "page" or r["source"] in used]
+    ``people.sources``, and the books of one taken out of ``books.sources``. They stay stored, and
+    count again once it is back."""
+    people_from, books_from = ({_NAMES[s] for s in c.sources} for c in (config.people, config.books))
+    return [r for r in await db.source_records()
+            if r["kind"] == "page" or r["source"] in (books_from if r["kind"] in ("work", "holding") else people_from)]
 
 
 async def _store(db, name: str, source_id: int, pages: ByPage, license: Optional[str], credit: Dict[str, str], default: str,
-                 keep: Collection[str] = ()) -> None:
-    """In place of everything this source said before, but for the pages in ``keep``."""
-    before = {r["locator"] for r in await db.source_records() if r["source"] == name}
+                 keep: Collection[str] = (), kinds: Collection[str] = ("person", "link")) -> None:
+    """In place of everything of these ``kinds`` this source said before, but for the pages in ``keep``."""
+    before = {r["locator"] for r in await db.source_records() if r["source"] == name and r["kind"] in kinds}
     for where in sorted(before - pages.keys() - set(keep)):
         await db.replace_source_records(source_id, where, [], default, license)
     for where, said in pages.items():

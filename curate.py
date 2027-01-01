@@ -152,7 +152,7 @@ def make_server(items: List[dict], decisions_path: str, port: int,
                 with open(os.path.join(_HERE, PAGES[self.path]), "rb") as fh:
                     return self._reply(200, fh.read(), "text/html; charset=utf-8")
             if site and (self.path in ("/audit", "/facts", "/history", "/lists")
-                         or self.path.startswith("/saint/")):
+                         or self.path.startswith(("/saint/", "/work/"))):
                 return self._audit()
             if runs and self.path == "/runs":
                 try:
@@ -196,6 +196,9 @@ def make_server(items: List[dict], decisions_path: str, port: int,
                     return self._json(200, audit.history(decisions_path))
                 if self.path == "/lists":
                     return self._json(200, LISTS)
+                if self.path.startswith("/work/"):
+                    work = site.work(self.path[len("/work/"):])
+                    return self._json(200 if work else 404, work or {"error": "There is no such book."})
                 saint = site.saint(self.path[len("/saint/"):])
                 return self._json(200 if saint else 404, saint or {"error": "There is no such saint."})
             except ValueError as exc:       # a damaged file: say which line, keep serving

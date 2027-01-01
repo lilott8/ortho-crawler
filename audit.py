@@ -20,18 +20,20 @@ import curation
 import dataset_release
 import dataset_sources
 import saint_ids
+import topics
 from dataset import FACTS, combinable, digest, fact_key, moved
 from dataset_build import Built, _follow_merges, build, passed
 
 log = logging.getLogger("ortho_scraper.audit")
 
-TIES_TO_CHECK = 50          # of each source, before its ties are trusted
+TO_CHECK = 50               # ties of each source, and books, before it is trusted
 LIVE = ("imported", "accepted")
 SAID = (*LIVE, "disputed")              # what a release would say; not what is only suggested
 # Where a calendar is only known as a tradition, no church is named.
 _NO_CHURCH = {"eastern_orthodox", "slavic_tradition", "greek_tradition"}
 # What this page may write. App approvals and pairs go through the approval page.
-_MAY_SAVE = {"owiki", "person", "entry", "sainthood", "fact", "name", "place", "checked", "feast", "nofeast", "source"}
+_MAY_SAVE = {"owiki", "person", "entry", "sainthood", "fact", "name", "place", "checked", "feast", "nofeast", "source",
+             "work", "topic"}
 
 
 # --- Icons: signed off like saints, each on its own page ---
@@ -59,8 +61,8 @@ def icon_state(icon: dict, decisions: Dict[str, dict]) -> str:
 
 # --- The data set ------------------------------------------------------------
 
-def _says(r: dict, places: Dict[str, dict]) -> str:
-    """A fact in one line."""
+def _says(r: dict, called: Dict[str, str]) -> str:
+    """A fact in one line. ``called``: the names of places, works and topics."""
     kind = r["record"]
     if kind == "text":
         return f"{r['kind']}, {len(r['body']):,} characters, {r['license']}"
@@ -69,8 +71,10 @@ def _says(r: dict, places: Dict[str, dict]) -> str:
     fields = {"name": ("text", "kind"), "life_event": ("kind", "date", "place", "manner"),
               "veneration": ("church", "veneration", "title", "glorified"),
               "observance": ("day", "church", "occasion"), "classification": ("type",),
-              "link": ("kind", "other_person"), "role": ("role", "office", "since", "until"), "gender": ("value",), "depicts": ("icon",)}[kind]
-    return " · ".join(places[r[f]]["name"] if f == "place" and r[f] in places else str(r[f])
+              "link": ("kind", "other_person"), "role": ("role", "office", "since", "until"), "gender": ("value",), "depicts": ("icon",),
+              "authorship": ("work", "role"), "work_name": ("text",), "work_date": ("date",), "work_language": ("language",),
+              "work_kind": ("kind",), "work_topic": ("topic", "depth"), "work_level": ("level",)}[kind]
+    return " · ".join(called.get(r[f], r[f]) if f in ("place", "work", "topic") else str(r[f])
                       for f in fields if r.get(f))
 
 
@@ -79,14 +83,16 @@ class Model:
 
     def __init__(self, built: Built, decisions: Dict[str, dict], known: List[dict],
                  claims: List[dict], icons: List[dict], released: Dict[str, str],
-                 rows: Iterable[dict] = (), records: Iterable[dict] = ()):
+                 rows: Iterable[dict] = (), records: Iterable[dict] = (), lines: Iterable[dict] = (),
+                 questions: str = topics.QUESTIONS):
         self.built, self.decisions, self.known, self.icons = built, decisions, known, icons
         self.released = released
         now = saint_ids.current(known)
         # Who and what a release would have: confirmed, and not resting on a source held back.
-        self.next = {r["id"]: r["name"] for r in dataset_release._public(built)
+        public = dataset_release._public(built)
+        self.next = {r["id"]: r["name"] for r in public
                      if r["record"] == "person" and r["sainthood"] == "confirmed" and not r.get("merged_into")}
-        self.unsettled = dataset_release.unsettled(built)
+        self.unsettled = dataset_release.unsettled(public)
         self.written = _follow_merges(decisions, known)
         self.passed = passed(decisions, known)
         self.arrived = defaultdict(list)    # fact id -> the ids it had under other saints
@@ -104,12 +110,20 @@ class Model:
         self.people = {p["id"]: p for p in self.by["person"] if not p.get("merged_into")}
         self.title = {c["id"]: c["title"] for c in self.by["commemoration"]}
         self.place = {p["id"]: p for p in self.by["place"]}
+        self.lines = list(lines)            # every topic, also those nobody approved
+        self.questions, self.damaged = [], None
+        try:
+            self.questions = topics.questions(self.lines, questions)
+        except ValueError as exc:           # they only measure: everything else goes on
+            self.damaged = str(exc)
+        self.works = {w["id"]: w["title"] for w in self.by["work"] if not w.get("merged_into")}
+        self.called = {**{id_: p["name"] for id_, p in self.place.items()}, **self.works, **{t["id"]: t["name"] for t in self.lines}}
         self.own, self.kept, self.who = defaultdict(list), defaultdict(list), defaultdict(list)
         for kind in FACTS:
             for f in self.by[kind]:
                 if kind == "observance":
                     self.kept[f["commemoration"]].append(f)
-                elif kind != "depicts":         # about the icon, and signed off with it
+                elif kind != "depicts" and "person" in f:       # about the icon, and signed off with it
                     self.own[f["person"]].append(f)
                 if kind == "link":              # what it says is about both
                     self.own[f["other_person"]].append(f)
@@ -254,29 +268,150 @@ class Model:
     def ties(self) -> Tuple[List[dict], List[dict]]:
         """(the ties to check, how far that is for each source). Chosen by a hash, so that nobody
         picks them and they stay the same."""
-        pairs, by_source = defaultdict(list), defaultdict(list)
-        sources = {r["source"] for r in self.records if r["kind"] == "link"}
+        pairs = defaultdict(list)
         for f in self.by["link"]:
             row = {"id": fact_key(f), "a": f["person"], "kind": f["kind"], "b": f["other_person"], "status": f["status"],
                    "sources": sorted({e["source"] for e in f["evidence"]}), "evidence": f["evidence"]}
             pairs[frozenset((row["a"], row["b"]))].append(row)
+        shown, progress = self._sample([r for them in pairs.values() for r in them], ("link",))
+        return [{**r, "others": [o for o in pairs[frozenset((r["a"], r["b"]))] if o["id"] != r["id"]]} for r in shown], progress
+
+    def _sample(self, rows: List[dict], kinds: Tuple[str, ...]) -> Tuple[List[dict], List[dict]]:
+        """(facts to check, how far that is) for each source that gave records of these kinds."""
+        sources, by_source = {r["source"] for r in self.records if r["kind"] in kinds}, defaultdict(list)
+        for row in rows:
             for source in sources & set(row["sources"]):
                 by_source[source].append(row)
         shown, progress = {}, []
         for source, rows in sorted(by_source.items()):
-            sample = sorted(rows, key=lambda r: hashlib.sha1(r["id"].encode("utf-8")).hexdigest())[:TIES_TO_CHECK]
+            sample = sorted(rows, key=lambda r: hashlib.sha1(r["id"].encode("utf-8")).hexdigest())[:TO_CHECK]
             for r in sample:
                 written = self.written.get(f"fact:{r['id']}")
-                shown[r["id"]] = {**r, "decided": written, "undo": self.without_move(written), "others": [
-                    o for o in pairs[frozenset((r["a"], r["b"]))] if o is not r]}
+                shown[r["id"]] = {**r, "decided": written, "undo": self.without_move(written)}
             progress.append({"source": source, "all": len(rows), "items": [r["id"] for r in sample],
                              "checked": sum(r["status"] in ("accepted", "rejected", "disputed") for r in sample),
                              "right": sum(r["status"] == "accepted" for r in sample), "sample": len(sample)})
         return list(shown.values()), progress
 
+    # --- books and topics ---
+
+    def topic_rows(self) -> List[dict]:
+        """Every topic, and the books it has or would have."""
+        found, _ = topics.about(self.built.works, self.lines, self.lines)
+        sure, maybe = defaultdict(set), defaultdict(set)
+        for _, _, status, f in found:
+            (maybe if status == "suggested" else sure)[f["topic"]].add(f["work"])
+        out = []
+        for t in self.lines:
+            d, says = self.decisions.get(f"topic:{t['id']}"), digest(t)
+            out.append({**t, "says": says, "state": "undecided" if not d else "changed" if d["says"] != says else d["status"], "decided": bool(d),
+                        "books": len(sure[t["id"]]), "suggested": len(maybe[t["id"]] - sure[t["id"]])})
+        return out
+
+    def work_rows(self) -> List[dict]:
+        out = {id_: {"id": id_, "title": title, "by": [], "topics": [], "kinds": [], "date": None, "level": None, "sources": set()}
+               for id_, title in self.works.items()}
+        for kind in ("authorship", "work_topic", "work_kind", "work_date", "work_level"):
+            for f in self.by[kind]:
+                w = out[f["work"]]
+                w["sources"] |= {e["source"] for e in f["evidence"]}
+                if kind == "work_topic":
+                    w["topics"].append({"fact": fact_key(f), "topic": f["topic"], "status": f["status"], "depth": f.get("depth"),
+                                        "decided": self.written.get(f"fact:{fact_key(f)}")})
+                elif f["status"] not in LIVE:
+                    continue
+                elif kind == "authorship":
+                    w["by"].append({"person": f["person"], "role": f["role"]})
+                elif kind == "work_kind":
+                    w["kinds"].append(f["kind"])
+                else:
+                    w[kind[len("work_"):]] = w[kind[len("work_"):]] or f[kind[len("work_"):]]
+        return [{**w, "sources": sorted(w["sources"])} for w in sorted(out.values(), key=lambda w: (w["title"].casefold(), w["id"]))]
+
+    def shelf(self, works: List[dict]) -> List[dict]:
+        """What may be a book, or the same one twice: waiting, and what somebody decided. ``key`` is
+        the decision's."""
+        said = {}
+        for r in self.records:
+            if r["kind"] == "work":
+                said.setdefault(r["value"]["ref"], r)
+        refs = defaultdict(list)                # a work's references, the one its decisions name first
+        for ref, id_ in self.built.works.work_of.items():
+            refs[id_].append(ref)
+        same = defaultdict(list)
+        for w in works:
+            for a in w["by"]:
+                for title in {topics.library.plain_title(t) for t, _ in self.built.works.titles.get(w["id"], ())}:
+                    same[a["person"], title].append(w["id"])
+        pairs = {(a, b) for ids in same.values() for a in ids for b in ids if a < b}
+        out = [{"id": f"{a}={b}", "title": self.works[b], "a": a, "b": b, "key": f"work:{refs[b][0]}", "decision": None, "waiting": True}
+               for a, b in sorted(pairs, key=lambda p: (self.works[p[1]].casefold(), p))
+               if not any(f"work:{ref}" in self.decisions for x in (a, b) for ref in refs[x])]
+        unsure = {u["ref"]: u for u in self.built.works.undecided}
+        decided = {key[len("work:"):]: d for key, d in self.decisions.items() if key.startswith("work:")}
+        for ref in sorted({*unsure, *decided}, key=lambda x: (said[x]["value"]["title"].casefold() if x in said else x)):
+            r = unsure.get(ref) or {"title": said[ref]["value"]["title"] if ref in said else ref, "url": said[ref]["locator"] if ref in said else ""}
+            out.append({"id": ref, "title": r["title"], "url": r["url"], "stranger": r.get("stranger", False), "key": f"work:{ref}",
+                        "decision": decided.get(ref), "now": self.built.works.work_of.get(ref), "waiting": ref in unsure and ref not in decided})
+        return out
+
+    def authorships(self) -> Tuple[List[dict], List[dict]]:
+        """(who wrote what, to check, how far that is for each source)."""
+        return self._sample([{"id": fact_key(f), "person": f["person"], "work": f["work"], "role": f["role"], "status": f["status"],
+                              "sources": sorted({e["source"] for e in f["evidence"]}), "evidence": f["evidence"]}
+                             for f in self.by["authorship"]], ("work", "holding"))
+
+    def _asked(self) -> Dict[str, int]:
+        """{name of a topic a question is about: that question's place}"""
+        out = {}
+        for n, q in enumerate(self.questions):
+            for name in q["topics"] if not q["held_out"] else ():
+                out.setdefault(name, n)
+        return out
+
+    def book_queues(self, works: List[dict], rows: List[dict], shelf: List[dict], samples: List[dict], q) -> List[dict]:
+        asked, open_ = self._asked(), {"imported", "suggested"}
+        suggested = sorted(((asked.get(self.called[t["topic"]], len(asked) + 99), t["topic"], w["title"].casefold(), t["fact"])
+                            for w in works for t in w["topics"] if t["status"] == "suggested"))
+        have = {a["person"] for w in works for a in w["by"]}
+        writes = {f["person"] for f in self.by["role"] if f["role"] in ("writer", "hymnographer") and f["status"] in LIVE}
+        status = {fact_key(f): f["status"] for f in self.by["authorship"]}
+        return [
+            q("topics", "warning", "topic", "Topics to approve", "A program drafted them. Only the ones you approve are used. To change one, edit dataset/topics.jsonl; "
+              "then it is asked again.", [t["id"] for t in rows if t["state"] in ("undecided", "changed")]),
+            q("work_topics", "warning", "about", "Is this book about this?", "Its title suggests it. Topics our questions ask about come first.",
+              [x[-1] for x in suggested]),
+            q("works", "warning", "shelf", "Books to settle", "Pages that may be a book, books by somebody we lack, and one author's books with the same title.",
+              [x["id"] for x in shelf if x["waiting"]]),
+            *(q(f"works:{x['source']}", "warning", "wrote", f"Books to check from {x['source']}", f"{x['checked']} of {x['sample']} checked, {x['right']} right. "
+                "At least 95% should be.", [i for i in x["items"] if status[i] in open_]) for x in samples),
+            q("writers", "info", "saint", "Writers without a Wikidata item or a book", "With an item, the next Books run can find what they wrote.",
+              sorted((p for p in writes if p in self.people and (p not in self.qid or p not in have)), key=lambda p: (p in self.qid, self.people[p]["name"])))]
+
+    def book_overview(self, works: List[dict], rows: List[dict], samples: List[dict]) -> dict:
+        here = topics.approved(self.lines, self.decisions)
+        score = topics.score(self.questions, here, self.built.records)
+        held = [r for r in score.rows if r["held_out"]]
+        authors, used = Counter(a["person"] for w in works for a in w["by"]), {t["topic"] for w in works for t in w["topics"] if t["status"] in LIVE}
+        return {"damaged": self.damaged, "works": len(works), "about": sum(any(t["status"] in LIVE for t in w["topics"]) for w in works), "authors": authors.most_common(15), "writers": len(authors),
+                "gender": Counter(self.saints[p]["gender"] for p in authors), "topics": Counter(t["state"] for t in rows),
+                "without": [t["id"] for t in rows if t["id"] not in used],
+                "score": {"passed": score.passed, "of": score.of, "approved": sum(r["approved"] for r in score.rows if not r["held_out"]),
+                          "rows": [r for r in score.rows if not r["held_out"]]},
+                # Only how many: whoever drafts topics mustn't see them.
+                "held_out": {"passed": sum(r["passed"] for r in held), "of": len(held)},
+                "samples": [{k: v for k, v in x.items() if k != "items"} for x in samples]}
+
+    def work(self, id_: str) -> Optional[dict]:
+        id_ = saint_ids.final(self.known, id_)
+        if id_ not in self.works:
+            return None
+        return {"id": id_, "title": self.works[id_], "facts": [self._shown(f) for kind in FACTS for f in self.by[kind] if f.get("work") == id_],
+                "refs": [{"ref": ref, "decided": f"work:{ref}" in self.decisions} for ref, w in self.built.works.work_of.items() if w == id_]}
+
     def fact_rows(self) -> List[dict]:
         return [{"id": fact_key(f), "kind": k, "saint": f.get("person"), "entry": f.get("commemoration"),
-                 "says": _says(f, self.place), "status": f["status"], "note": f.get("note"),
+                 "work": f.get("work"), "says": _says(f, self.called), "status": f["status"], "note": f.get("note"),
                  "sources": sorted({e["source"] for e in f["evidence"]})}
                 for k in FACTS for f in self.by[k]]
 
@@ -289,7 +424,7 @@ class Model:
         return sorted(rows, key=lambda r: (r["id"] not in self.unsettled, -r["facts"], r["id"]))
 
     def queues(self, entries: List[dict], icons: List[dict], pairs: int, pages: List[dict], refs: List[dict],
-               ties: List[dict], progress: List[dict]) -> List[dict]:
+               ties: List[dict], progress: List[dict], books) -> List[dict]:
         """What to do, most serious first. ``kind`` says what the items are."""
         saints = self.saints.values()
         confirmed = [s for s in saints if s["sainthood"] == "confirmed"]
@@ -339,6 +474,7 @@ class Model:
             *(q(f"ties:{x['source']}", "warning", "tie", f"Ties to check from {x['source']}",
                 f"{x['checked']} of {x['sample']} checked, {x['right']} right. At least 95% should be.",
                 [i for i in x["items"] if i in open_ties]) for x in progress),
+            *books(q),
             q("unlinked", "warning", "entry", "Calendar entries without a saint",
               "They name several people, an event, or somebody who may be here under another name. "
               "Link the saints, or say it is about nobody; settle a name on the approval page.",
@@ -416,31 +552,34 @@ class Model:
         rest = {k: v for k, v in d.items() if k not in ("same_as", "moved_to")}
         return rest if rest and rest != d else {"undo": True}
 
+    def _shown(self, f: dict) -> dict:
+        """A fact with what the page needs to change it."""
+        key = fact_key(f)
+        written = self.written.get(f"fact:{key}")
+        ruling = self.decisions.get(written, {})
+        return {**f, "id": key, "undo": self.without_move(written), "arrived": [
+                    {"saint": re.search(r"(?<=:)[sp]\d{6}", old)[0], "key": self.written[f"fact:{old}"],
+                     "undo": self.without_move(self.written[f"fact:{old}"])} for old in self.arrived.get(key, ())],
+                "says": _says(f, self.called), "decided": written,
+                "by_hand": "record" in ruling and not {"same_as", "moved_to"} & ruling.keys(),
+                "entry_title": self.title.get(f.get("commemoration"))}
+
     def saint(self, sid: str) -> Optional[dict]:
-        sid = saint_ids.final(self.known, sid)
+        known = saint_ids.current(self.known)           # once, not for every id
+        sid = saint_ids.final(known, sid)
         if sid not in self.people:
             return None
 
-        def shown(f):
-            key = fact_key(f)
-            written = self.written.get(f"fact:{key}")
-            ruling = self.decisions.get(written, {})
-            return {**f, "id": key, "undo": self.without_move(written), "arrived": [
-                        {"saint": re.search(r"(?<=:)[sp]\d{6}", old)[0], "key": self.written[f"fact:{old}"],
-                         "undo": self.without_move(self.written[f"fact:{old}"])} for old in self.arrived.get(key, ())],
-                    "says": _says(f, self.place), "decided": written,
-                    "by_hand": "record" in ruling and not {"same_as", "moved_to"} & ruling.keys(),
-                    "entry_title": self.title.get(f.get("commemoration"))}
         lines = {line["id"]: line["keys"] for line in self.known
-                 if saint_ids.final(self.known, line["id"]) == sid}
+                 if saint_ids.final(known, line["id"]) == sid}
         qid = self.qid.get(sid)
         about = {"name": self.written.get(f"name:{sid}"), "sainthood": self.written.get(f"sainthood:{sid}"),
                  **{k: f"{k}:{qid}" if f"{k}:{qid}" in self.decisions else None for k in ("feast", "nofeast")}}
         return {**self.saints[sid], "stated": self.stated[sid], "sainthood_note": self.people[sid].get("sainthood_note"),
-                "facts": [shown(f) for f in self.facts_of(sid)], "ids": lines,
+                "facts": [self._shown(f) for f in self.facts_of(sid)], "ids": lines,
                 "decided": {k: {"key": key, **self.decisions[key]} for k, key in about.items() if key},
                 "on": max((d.get("on") or "" for k, d in self.decisions.items() if curation.checked_person(k)
-                           and saint_ids.final(self.known, curation.checked_person(k)) == sid), default=""),
+                           and saint_ids.final(known, curation.checked_person(k)) == sid), default=""),
                 "check": self.check_of(sid)}
 
 
@@ -474,7 +613,8 @@ class Site:
     """The current model, rebuilt when the decisions file changes, whoever changed it."""
 
     def __init__(self, decisions_path: str, ids_path: str):
-        self.decisions_path, self.ids_path = decisions_path, ids_path
+        self.decisions_path, self.ids_path, self.works_path = decisions_path, ids_path, saint_ids.works_path(ids_path)
+        self.topics_path, self.questions_path = topics.PATH, topics.QUESTIONS
         self.released_path = os.path.join(os.path.dirname(os.path.abspath(ids_path)), "released.txt")
         self.lock = threading.RLock()       # also held for every write to the decisions file
         self.data, self.model, self.error, self._built_from = None, None, None, None
@@ -488,20 +628,23 @@ class Site:
     def _files(self) -> tuple:
         def stamp(path):
             return (os.stat(path).st_mtime_ns, os.stat(path).st_size) if os.path.exists(path) else None
-        return stamp(self.decisions_path), stamp(self.ids_path), stamp(self.released_path)
+        return tuple(map(stamp, (self.decisions_path, self.ids_path, self.works_path, self.released_path, self.topics_path,
+                                 self.questions_path)))
 
-    def _try(self, decisions: Dict[str, dict], more_ids: Iterable[dict] = ()) -> tuple:
+    def _try(self, decisions: Dict[str, dict], more_ids: Iterable[dict] = (), more_works: Iterable[dict] = ()) -> tuple:
         """(model, why it can't be released or None)"""
         saints, claims, bios, icons, records = self.data
         known = saint_ids.load(self.ids_path) + list(more_ids)
-        built = build(saints, claims, bios, decisions, known, icons, records)
+        works = saint_ids.load(self.works_path, "w") + list(more_works)
+        lines = topics.load(self.topics_path)
+        built = build(saints, claims, bios, decisions, known, icons, records, works, lines)
         error = None
         try:
             dataset_release.load(built.records, ":memory:").close()
         except ValueError as exc:
             error = str(exc)
-        return Model(built, decisions, known + built.new_ids, claims, icons,
-                     dataset_release.read_released(self.released_path), saints, records), error
+        return Model(built, decisions, known + built.new_ids + works + built.new_works, claims, icons,
+                     dataset_release.read_released(self.released_path), saints, records, lines, self.questions_path), error
 
     def current(self) -> Model:
         with self.lock:
@@ -538,6 +681,9 @@ class Site:
                 curation.check(key, d)
                 if key.partition(":")[0] not in _MAY_SAVE or key.startswith("checked:icon:"):
                     raise ValueError(f"{key} can't be decided here")
+                if key.startswith("topic:") and not d.get("undo") and \
+                        d["says"] not in {digest(t) for t in before.lines if t["id"] == key[len("topic:"):]}:
+                    raise ValueError("this topic changed since you opened the page; reload and look again")
                 if key.startswith("checked:") and not d.get("undo"):
                     sid = key[len("checked:"):]
                     if sid not in before.people or d["facts"] != before.check_of(sid):
@@ -546,15 +692,17 @@ class Site:
             decisions = {**before.decisions, **entries}
             decisions = {k: d for k, d in decisions.items() if not d.get("undo")}
             # An id must be written down before anything names it, or it could go to somebody else.
-            first = before.built.new_ids if any(line["id"] in json.dumps(entries) for line in before.built.new_ids) else []
-            after, error = self._try(decisions, first)
+            named = set(re.findall(r"\b[spw]\d{6}\b", json.dumps(entries)))
+            first, works = ([] if named.isdisjoint(line["id"] for line in new) else new
+                            for new in (before.built.new_ids, before.built.new_works))
+            after, error = self._try(decisions, first, works)
             nothing = set(after.built.report["unused"]) & set(entries)
             if nothing:
                 raise ValueError(f"matches nothing in the data set: {', '.join(sorted(nothing))}")
             if error and not self.error:
                 raise ValueError(error)
-            if first:
-                saint_ids.append(self.ids_path, first)
+            saint_ids.append(self.ids_path, first)
+            saint_ids.append(self.works_path, works)
             curation.append(self.decisions_path, entries)
             self.model, self.error, self._built_from = after, error, self._files()
 
@@ -617,6 +765,10 @@ class Site:
                 found["joined"] = [r["canonical_name"] for r in self.data[0] if r["merged_into"] == row["id"]]
             return found
 
+    def work(self, id_: str) -> Optional[dict]:
+        with self.lock:
+            return self.current().work(id_)
+
     def join(self, main: str, others: List[str]) -> List[Tuple[str, int]]:
         """Decide that ``others`` are the saint ``main``; returns the (name, row id of the
         main saint) that the database has to merge."""
@@ -659,7 +811,9 @@ class Site:
         with self.lock:
             m = self.current()
             entries, icons, pages, refs, (ties, progress) = m.entries(), m.icon_rows(), m.pages(), m.refs(), m.ties()
-            return {"saints": list(m.saints.values()), "entries": entries, "icons": icons, "sources": m.sources(),
+            works, rows, (wrote, samples) = m.work_rows(), m.topic_rows(), m.authorships()
+            shelf = m.shelf(works)
+            return {"works": works, "topics": rows, "shelf": shelf, "wrote": wrote, "saints": list(m.saints.values()), "entries": entries, "icons": icons, "sources": m.sources(),
                     "places": list(m.place.values()), "pages": pages, "refs": refs, "ties": ties,
-                    "queues": m.queues(entries, icons, pairs, pages, refs, ties, progress),
-                    "overview": m.overview(icons, progress), "error": self.error}
+                    "queues": m.queues(entries, icons, pairs, pages, refs, ties, progress, lambda q: m.book_queues(works, rows, shelf, samples, q)),
+                    "overview": {**m.overview(icons, progress), "books": m.book_overview(works, rows, samples)}, "error": self.error}

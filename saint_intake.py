@@ -22,7 +22,7 @@ from feast_days import feast_divergences
 from http_client import Http, HttpError
 from orthocal import (ORTHOCAL_ATTRIBUTION, ORTHOCAL_LICENSE, clean_commemoration,
                       fetch_tradition_year, source_name)
-from page_match import PAGES_LOCATOR, Finder, in_saint_category, sort_page
+from page_match import PAGES_LOCATOR, Finder, in_book_category, in_saint_category, sort_page
 from saint_ledger import Claim, SaintLedger
 from saint_rule import classify
 from saint_sources import (ORTHODOXWIKI_LICENSE, WIKIPEDIA_LICENSE, build_name_index,
@@ -220,7 +220,9 @@ async def _enrich_from_orthodoxwiki(config, db, http: Http, stats=None) -> None:
             via, saint_id = "override", (of_qid[qid]["id"] if qid in of_qid else
                                          of_name.get(corr.owiki_name.get(title)))
         else:
-            via, saint_id = "number", next((of_qid[q]["id"] for q in sorted(ids) if q in of_qid), None)
+            # The crawl for `books` brings pages on Scripture: whether one tells a life, a person says.
+            look = ids if saint_page or not in_book_category(p["categories"]) else ()
+            via, saint_id = "number", next((of_qid[q]["id"] for q in sorted(look) if q in of_qid), None)
             if saint_id is None and saint_page:
                 via, saint_id = "name", name_index.get(normalize_name(title))
                 if saint_id is None:

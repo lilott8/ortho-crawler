@@ -145,6 +145,10 @@ def gather(records: List[dict], saints: List[dict], chosen: Collection[int], key
                     groups.join(ref, f"row:{rows[other]}")
                 elif other in known_refs:
                     groups.join(ref, other)
+        if d.get("wikidata"):                   # new here, but Wikidata knows them
+            groups.join(ref, WIKIDATA + d["wikidata"])
+            if WIKIDATA + d["wikidata"] in rows:
+                groups.join(ref, f"row:{rows[WIKIDATA + d['wikidata']]}")
         used.add(key)
     families = groups.all()
     for family in families:

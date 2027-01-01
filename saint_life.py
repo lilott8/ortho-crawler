@@ -139,7 +139,8 @@ def _label(entity: dict) -> Optional[str]:
     return ((entity.get("labels") or {}).get("en") or {}).get("value")
 
 
-async def fetch_entities(http: Http, qids: Iterable[str], props: str, who: str = "life") -> Dict[str, dict]:
+async def fetch_entities(http: Http, qids: Iterable[str], props: str, who: str = "life",
+                         languages: str = "en") -> Dict[str, dict]:
     """What Wikidata has on each id. One missing here wasn't answered, which isn't the same
     as having no facts."""
     wanted, out = sorted(set(qids)), {}
@@ -148,7 +149,7 @@ async def fetch_entities(http: Http, qids: Iterable[str], props: str, who: str =
         try:
             data = await api_get(http, WIKIDATA_API_URL, {
                 "action": "wbgetentities", "ids": "|".join(batch), "props": props,
-                "languages": "en"})
+                "languages": languages})
         except HttpError as exc:
             log.warning("[%s] %d item(s) couldn't be read: %s", who, len(batch), exc)
             continue
