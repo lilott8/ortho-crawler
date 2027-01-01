@@ -103,6 +103,15 @@ def test_library():
                      "headings": ["Sacraments"]})]
 
 
+def test_when_somebody_lived():
+    def at(p, *years, precision=9):
+        return {p: [{"rank": "normal", "mainsnak": {"datavalue": {"value": {"time": f"{y:+05d}-00-00T00:00:00Z", "precision": precision}}}} for y in years]}
+    assert ws.lived({"claims": {**at("P569", 1921), **at("P570", 1983)}}) == [1921, 1983]
+    assert ws.lived({"claims": {**at("P569", 1921)}}) == [1921, None] and ws.lived({}) == [None, None]
+    assert ws.lived({"claims": at("P570", -43)}) == [None, -43]
+    assert ws.lived({"claims": {"P570": [{"rank": "normal", "mainsnak": {"snaktype": "somevalue"}}]}}) == [None, None]
+
+
 def test_what_to_search():
     for label, want in ((SCHMEMANN, "Shmeman, Aleksandr"), ("John Chrysostom, Saint, -407", "John Chrysostom, Saint"),
                         ("John, Climacus, Saint, active 6th century", "John, Climacus, Saint"), ("Gregory I, Pope, approximately 540-604", "Gregory I, Pope"),

@@ -53,6 +53,29 @@ def plain_title(text: str) -> str:
     return " ".join(words)
 
 
+_ENGLISH = set("the of and to for with from by an is are how what why who our his her its as at toward towards after before between "
+               "through into we you your my".split())
+_FOREIGN = set("de la le les des du et der den ein eine im zu die das und von el los las y na u da di il e en un une dans sur ou al".split())
+
+
+def in_english(title: str) -> bool:
+    """As far as its small words tell. "Ultimate questions" has none, and is missed."""
+    words = set(plain(re.split(r" [/=\[(]", title)[0]).split())
+    return bool(words & _ENGLISH) and not words & _FOREIGN and all(ord(c) < 0x250 for c in title)
+
+
+def longer(a: str, b: str) -> bool:
+    """Is one plain title the other with something added? One word is too little to tell."""
+    a, b = sorted((a.split(), b.split()), key=len)
+    return len(a) > 1 and b[:len(a)] == a
+
+
+def modern(lived: Optional[List[Optional[int]]]) -> bool:
+    """``lived``: years of birth and death. What a library lists of older writers is mostly translations."""
+    born, died = lived or (None, None)
+    return died >= 1800 if died is not None else born is not None and born >= 1750
+
+
 def _order(ref: str) -> tuple:
     """Wikidata's ids first, the older before the newer, then pages, then the library's."""
     number = re.fullmatch(r"\w+:Q?(\d+)", ref)
@@ -168,14 +191,22 @@ def gather(records: List[dict], place_of: Dict[str, str], known: List[dict], dec
     for first in parts:
         del good[first]
 
-    # The library's books: with the one work of that author and title, or by themselves if
-    # Wikidata has nothing of that author.
+    # The library's books: with the one work of that author and title, or by themselves if Wikidata
+    # has nothing of that author. A modern writer it does know gets what has an English title of its own.
     by_title, writers = defaultdict(set), set()
     for first, family in good.items():
         for person in authors(family):
             writers.add(person)
             for text, _, _ in names(family):
                 by_title[person, plain_title(text)].add(first)
+    theirs = defaultdict(set)
+    for person, text in by_title:
+        theirs[person].add(text)
+
+    def adds(family: List[str]) -> bool:
+        them = [r["value"] for ref in family for r in shelf[ref]]
+        return any(modern(v.get("lived")) and in_english(v["title"]) for v in them) and not any(
+            longer(plain_title(v["title"]), text) for v in them for text in theirs[place_of[v["by"]]])
     for family in books:
         found = {first for ref in family for r in shelf[ref]
                  for first in by_title.get((place_of[r["value"]["by"]], plain_title(r["value"]["title"])), ())}
@@ -184,8 +215,10 @@ def gather(records: List[dict], place_of: Dict[str, str], known: List[dict], dec
         elif "new" not in ruled[family[0]] and found:
             report["two_titles"].append(f"{names(family)[0][0]} ({family[0]})")
         elif {"new", "is"} & ruled[family[0]] or any(k in line["keys"] for k in family for line in now.values()) \
-                or not writers & authors(family).keys():
+                or not writers & authors(family).keys() or adds(family):
             good[family[0]] = family
+            for person in authors(family).keys() & writers:
+                theirs[person] |= {plain_title(text) for text, _, _ in names(family)}
         else:
             left_out["only the library has it"] += 1
     report["left_out"] = [f"{why}: {n}" for why, n in left_out.items()]

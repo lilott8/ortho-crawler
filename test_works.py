@@ -224,6 +224,43 @@ def test_two_people_with_one_library_id():
     assert len(titles(b)) == 1 and len(facts(b, "authorship")) == 2
 
 
+def test_what_is_english():
+    for title in ("The inner kingdom", "How are we saved?", "Bread in the wilderness", "The Orthodox church / Timothy Ware"):
+        assert works.in_english(title), title
+    for title in ("Pravoslavna crkva", "Ein Fastenbrief an den Allrussischen Patriarchen", "Dans le désert de Dieu", "Ultimate questions",
+                  "Sobranie statei [The collected works]", "Путь of Russia", "Ho Hagios Grēgorios ho Palamas", ""):
+        assert not works.in_english(title), title
+
+
+def test_longer_titles():
+    """Review focus: only whole words from the start, and two of them."""
+    for a, b, same in (("prince caspian", "prince caspian the return to narnia", True), ("acts", "acts of loue", False),
+                       ("how are we saued", "how are we saued today", True), ("the way", "the wayfarer", False), ("a b", "a c", False)):
+        assert works.longer(a, b) == works.longer(b, a) == same, (a, b)
+
+
+def lived(born, died, r):
+    return {**r, "value": {**r["value"], "lived": [born, died]}}
+
+
+def test_modern_writers_get_what_the_library_adds():
+    known = work(7, "How Are We Saved?", "wikidata:Q100")
+    def theirs(born, died, **decisions):
+        return made([LIBANIUS, known, *(lived(born, died, holding(n, title, "wikidata:Q100", "n5")) for n, title in enumerate((
+            "How are we saved? : the understanding of salvation", "The inner kingdom", "Pravoslavna crkva", "How are we saved today",
+            "The inner kingdom and the outer", "The inner kingdom : volume 1"), 1))], **decisions)
+    b = theirs(1934, 2022)
+    assert set(titles(b)) == {"How Are We Saved?", "The inner kingdom"}
+    assert ("loc.gov", "1") in ids(b, titles(b)["How Are We Saved?"]) and ("loc.gov", "6") in ids(b, titles(b)["The inner kingdom"])
+    assert facts(b)[f"authorship:{titles(b)['The inner kingdom']}:p000001"]["status"] == "imported"
+    assert "only the library has it: 3" in b.report["left_out"]
+    assert set(titles(theirs(1934, None))) == set(titles(theirs(None, 1800))) == set(titles(b))
+    for years in ((330, 379), (None, None), (1700, 1799), (1700, None)):
+        assert set(titles(theirs(*years))) == {"How Are We Saved?"}, years
+    assert "Pravoslavna crkva" in titles(theirs(1934, 2022, **{"work:id.loc.gov:n5 prauoslauna crkua": {"new": True}}))
+    assert "The inner kingdom" not in titles(theirs(1934, 2022, **{"work:id.loc.gov:n5 inner kingdom": {"nobook": True}}))
+
+
 def test_order_is_free():
     records = [LIBANIUS, EPHREM, work(70, "A", NICHOLAS), work(8, "B", "wikidata:Q90"), work(9, "B", "wikidata:Q90", names=[["C", "la"]]),
                holding(1, "X", "wikidata:Q100", "n5"), holding(2, "X : y", "wikidata:Q100", "n5"), holding(3, "C", "wikidata:Q90", "n9", "H"),

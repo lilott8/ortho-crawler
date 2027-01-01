@@ -150,6 +150,17 @@ def holdings(by: str, author: str, label: str, answer: dict) -> List[Tuple[str, 
     return out
 
 
+def lived(entity: dict) -> List[Optional[int]]:
+    """The years of birth and death, None for what Wikidata doesn't say."""
+    def year(prop: str) -> Optional[int]:
+        for s in saint_life.best(entity, prop):
+            value = saint_life.value_in(s)
+            if value and value.get("precision", 0) >= 7:        # a century or better
+                return int(re.match(r"[+-]\d+", value["time"])[0])
+        return None
+    return [year("P569"), year("P570")]
+
+
 # --- Running -------------------------------------------------------------------------
 
 async def _wikidata_people(config, db) -> Dict[str, str]:
@@ -243,6 +254,8 @@ async def _loc(config, db, http: Http, library: Http) -> None:
             answer = await library.get_json(f"{LIBRARY}/resources/works/suggest2",
                                             {"searchtype": "keyword", "count": 250, "q": search_words(label)})
             said = holdings(f"wikidata:{q}", number, label, answer)
+            years = lived(entities[q])
+            said = [(kind, {**v, "lived": years}) for kind, v in said]
             whole = answer["count"] <= len(answer["hits"])
         except (HttpError, KeyError, TypeError, AttributeError, ValueError) as exc:
             log.warning("[books] %s can't be read, so what the library said before stays: %s", people[q], exc)
@@ -251,7 +264,7 @@ async def _loc(config, db, http: Http, library: Http) -> None:
             log.warning("[books] %s: the library has %s records and gave %d, so some are missing.", people[q], answer["count"], len(answer["hits"]))
             said = [(kind, {**v, "incomplete": True}) for kind, v in said]
             there = {v["ref"] for _, v in said}
-            said += [("holding", v) for v in before[where] if v["ref"] not in there]
+            said += [("holding", {**v, "lived": years}) for v in before[where] if v["ref"] not in there]
         if 2 * len(said) < len(before[where]):
             log.warning("[books] %s: only %d books, where there were %d; not used.", people[q], len(said), len(before[where]))
             continue
