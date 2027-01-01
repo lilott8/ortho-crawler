@@ -97,10 +97,10 @@ CREATE TABLE observance (             -- who keeps it, when, and as what
 CREATE TABLE classification (
     fact TEXT PRIMARY KEY REFERENCES fact(id), person TEXT NOT NULL REFERENCES person(id), type TEXT NOT NULL
 );
-CREATE TABLE relationship (
+CREATE TABLE link (                   -- from who gave to who received, so it runs forward in time
     fact TEXT PRIMARY KEY REFERENCES fact(id), person TEXT NOT NULL REFERENCES person(id),
-    kind TEXT NOT NULL CHECK (kind IN ('parent', 'spouse', 'sibling', 'teacher', 'companion')),
-    other_person TEXT NOT NULL REFERENCES person(id)      -- person is the <kind> of other_person
+    kind TEXT NOT NULL,               -- read: person <kind> other_person
+    other_person TEXT NOT NULL REFERENCES person(id), CHECK (person != other_person)
 );
 CREATE TABLE text (
     fact TEXT PRIMARY KEY REFERENCES fact(id), person TEXT NOT NULL REFERENCES person(id),
@@ -112,5 +112,7 @@ CREATE TABLE text (
 CREATE INDEX name_person ON name (person);
 CREATE INDEX life_event_person ON life_event (person);
 CREATE INDEX commemoration_saint_person ON commemoration_saint (person);
+CREATE INDEX link_person ON link (person);
+CREATE INDEX link_other_person ON link (other_person);
 CREATE INDEX observance_commemoration ON observance (commemoration);
 CREATE INDEX evidence_fact ON evidence (fact);

@@ -119,6 +119,23 @@ def test_evidence_has_terms():
     refuse(lambda: load(records + [name(source="nowhere.org")]), "a source nobody described")
 
 
+def test_links():
+    records = saints()
+
+    def link(person, kind, other, **more):
+        return {"record": "link", "person": person, "kind": kind, "other_person": other,
+                "status": "imported", "evidence": SEEN, **more}
+    a, b = "s0001", "s0002"
+    assert dataset.fact_key(link(a, "taught", b)) == "link:s0001:taught:s0002"
+    dataset.check(load(records + [link(a, "taught", b), link(b, "taught", a)]))
+    refuse(lambda: load(records + [link(a, "teacher", b)]), "a kind that isn't in the list")
+    refuse(lambda: load(records + [link(a, "met", a)]), "a link to oneself")
+    twice = [link(a, "met", b), link(b, "met", a)]
+    assert "twice" in refuse(lambda: dataset.check(load(records + twice)), "one meeting, said twice")
+    twice[1].update(status="rejected", note="Same as the other.")
+    dataset.check(load(records + twice))
+
+
 def test_merged_saint_points_on():
     records = saints()
     old = {"record": "person", "id": "s9999", "kind": "person", "name": "Alexander Svirsky",

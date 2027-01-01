@@ -66,7 +66,7 @@ def _says(r: dict, places: Dict[str, dict]) -> str:
     fields = {"name": ("text", "kind"), "life_event": ("kind", "date", "place", "manner"),
               "veneration": ("church", "veneration", "title", "glorified"),
               "observance": ("day", "church", "occasion"), "classification": ("type",),
-              "relationship": ("kind", "other_person")}[kind]
+              "link": ("kind", "other_person")}[kind]
     return " · ".join(places[r[f]]["name"] if f == "place" and r[f] in places else str(r[f])
                       for f in fields if r.get(f))
 
@@ -102,6 +102,8 @@ class Model:
                     self.kept[f["commemoration"]].append(f)
                 else:
                     self.own[f["person"]].append(f)
+                if kind == "link":              # what it says is about both
+                    self.own[f["other_person"]].append(f)
                 if kind == "commemoration_saint":
                     self.who[f["commemoration"]].append(f)
         self.qid = {x["person"]: x["value"] for x in self.by["external_id"] if x["scheme"] == "wikidata"}

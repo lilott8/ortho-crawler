@@ -272,12 +272,13 @@ def test_move():
         for fact, to in ((other, nicholas), (other, "s000500"), ("name:s000099:X", undecided),
                          (next(k for k in facts(nicholas) if k.startswith("observance:")), undecided)):
             cannot(fact, to)
-        related = {"record": "relationship", "person": nicholas, "kind": "sibling",
+        related = {"record": "link", "person": nicholas, "kind": "sibling",
                    "other_person": pionius, "evidence": seen}
         s.save({}, [related])
+        assert fact_key(related) in facts(nicholas) and fact_key(related) in facts(pionius), "shown on both pages"
         cannot(fact_key(related), pionius)              # nobody is their own brother
         s.move(fact_key(related), undecided)
-        assert facts(undecided)[f"relationship:{undecided}:sibling:{pionius}"]
+        assert facts(undecided)[f"link:{undecided}:sibling:{pionius}"]
 
 
 def test_join_and_separate():

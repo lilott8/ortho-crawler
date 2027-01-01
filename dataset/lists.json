@@ -20,5 +20,7 @@
   "great_martyr", "hieromartyr", "monastic_martyr", "new_martyr", "passion_bearer", "confessor", "hierarch", "monastic",
   "righteous", "unmercenary", "wonderworker", "fool_for_christ", "stylite", "ruler", "enlightener"],
  "name_kind": ["variant", "birth", "baptismal", "monastic", "epithet"],
- "life_event": ["birth", "baptism", "tonsure", "ordination", "consecration", "repose", "taken_up"]
+ "life_event": ["birth", "baptism", "tonsure", "ordination", "consecration", "repose", "taken_up"],
+ "link": ["influenced", "taught", "quoted_by", "commented_on_by", "opposed_by", "baptized", "ordained", "succeeded_by",
+  "wrote_to", "met", "knew_of", "companion", "parent", "spouse", "sibling"]
 }

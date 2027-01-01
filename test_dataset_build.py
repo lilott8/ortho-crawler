@@ -316,6 +316,13 @@ def test_decisions_follow_a_merge():
     assert conn.execute("SELECT person FROM veneration").fetchall() == [(nicholas,)]
     assert not built.report["unused"], built.report["unused"]
 
+    # Two linked people who turn out to be one: nobody is linked to themselves.
+    tie = f"fact:link:{nicholas}:sibling:{pionius}"
+    built, conn = ruled(**{tie: {"record": {"record": "link", "person": nicholas, "kind": "sibling",
+                                            "other_person": pionius, "evidence": seen}}})
+    assert not [r for r in built.records if r["record"] == "link"]
+    assert built.report["unused"] == [tie]
+
     # Two decisions that disagree: the one about the id still in use wins, the other is reported.
     old, new = f"sainthood:{pionius}", f"sainthood:{nicholas}"
     built, conn = ruled(**{old: {"sainthood": "not_a_saint", "note": "x"}, new: {"sainthood": "candidate", "note": "y"}})

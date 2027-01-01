@@ -385,10 +385,10 @@ function mergeBar() {
   picked.clear(); rows.forEach(f => picked.add(f.id));            // forget those that are gone
   if (!rows.length) return [];
   const saints = [...new Set(rows.map(aboutOf))].filter(id => S[id]).map(id => S[id]);
-  const ids = saints.filter(s => s.qid), kinds = new Set(rows.map(f => ["life_event", "relationship"].includes(f.kind) ? f.kind + f.says.split(" · ")[0] : f.kind));
+  const ids = saints.filter(s => s.qid), kinds = new Set(rows.map(f => ["life_event", "link"].includes(f.kind) ? f.kind + f.says.split(" · ")[0] : f.kind));
   const noJoin = saints.length < 2 ? "Pick facts of two or more saints to join them." : ids.length > 1 ? `Can't join: ${ids.map(s => s.name).join(" and ")} each have a Wikidata id, so they are different people there.` : "";
   const noCombine = saints.length > 1 ? "To combine facts, pick them from one saint; join the saints first if they are one." : rows.length < 2 ? "Pick two or more facts to combine them."
-    : rows.some(f => !["name", "life_event", "veneration", "classification", "relationship"].includes(f.kind)) ? "Calendar entries and lives can't be combined." : kinds.size > 1 ? "Only facts of one kind can be combined."
+    : rows.some(f => !["name", "life_event", "veneration", "classification", "link"].includes(f.kind)) ? "Calendar entries and lives can't be combined." : kinds.size > 1 ? "Only facts of one kind can be combined."
     : rows.some(f => f.status === "rejected") ? "A rejected fact can't be combined." : "";
   return [h("div.foot", {}, h("div.row", {}, h("b", {}, `${n(rows.length)} ${rows.length === 1 ? "fact" : "facts"} of ${saints.length === 1 ? saints[0].name : n(saints.length) + " saints"}`),
     h("button.main", { disabled: !!noJoin, onclick: () => joinSaints(saints, ids[0]?.id), title: noJoin }, "Same saint: join…"), h("button.main", { disabled: !!noCombine, onclick: () => combineFacts(rows), title: noCombine }, "Same fact: combine…"),
@@ -439,6 +439,9 @@ function moveFact(f, s) {
     v => chosen.length === 1 ? save({ fact: f.id, to: v.to }, `Moved to ${nameOf("saint", v.to)}`, "/move") : (toast("Pick one saint", true), false),
     `Only this fact moves; ${s.name} stays a saint of their own. It still has to be checked under the other one, where “Move back” reverses this.` + (only ? ` This is the only feast of ${s.name}: without another they may drop out of the release.` : ""));
 }
+// "Macrina is a sibling of Basil"
+const TIE = { parent: "is a parent of", spouse: "is the spouse of", sibling: "is a sibling of", companion: "is a companion of" };
+const tie = kind => TIE[kind] ?? (kind.endsWith("_by") ? "was " : "") + words(kind);
 const ADD = {
   life_event: ["Life event", () => [{ id: "kind", label: "What happened", node: select(L.life_event) }, { id: "date", label: "Date", optional: true, hint: "1533-08-30, 1533, 0304~ (about), 03XX (4th century), [..0787] (before)" },
     { id: "calendar", label: "Calendar of the date", optional: true, node: select(["julian", "gregorian"], "", "Unknown") }, { id: "place", label: "Place", optional: true, list: "places", hint: "A town; new ones are added" },
@@ -447,7 +450,7 @@ const ADD = {
     { id: "title", label: "Title that church uses", optional: true, node: select(L.type, "", "None") }, { id: "glorified", label: "Date it glorified them", optional: true, hint: "1970-08-09" }]],
   classification: ["Type of saint", () => [{ id: "type", label: "Type", node: select(L.type, "martyr") }]],
   name: ["Other name", () => [{ id: "text", label: "Name" }, { id: "kind", label: "Kind", node: select(L.name_kind) }, { id: "language", label: "Language code", optional: true, hint: "en, el, ru, sr…" }]],
-  relationship: ["Relationship", () => [{ id: "kind", label: "This saint is the", node: select(["parent", "spouse", "sibling", "teacher", "companion"]) }, { id: "other_person", label: "of", list: "people", hint: "Type a name, then pick" }]],
+  link: ["Link to somebody", () => [{ id: "kind", label: "This person…", node: choose(L.link.map(k => [k, tie(k)])) }, { id: "other_person", label: "…whom", list: "people", hint: "Type a name, then pick" }]],
   text: ["Text", () => [{ id: "kind", label: "Kind", node: select(["life", "summary"]) }, { id: "language", label: "Language code", value: "en" }, { id: "body", label: "Text", node: area() },
     { id: "license", label: "License", hint: "CC-BY-SA-4.0; only texts you may pass on" }, { id: "attribution", label: "Credit to show" }]],
 };
@@ -456,7 +459,7 @@ function addFact(sid, record, preset = {}) {
   const list = fields(); for (const f of list) if (preset[f.id] && f.node) f.node.value = preset[f.id];
   document.querySelectorAll("datalist").forEach(x => x.remove());
   document.body.append(h("datalist", { id: "places" }, D.places.map(p => h("option", { value: p.name }))),
-    h("datalist", { id: "people" }, record === "relationship" && D.saints.map(s => h("option", { value: `${s.name} (${s.id})` }))));
+    h("datalist", { id: "people" }, record === "link" && D.saints.map(s => h("option", { value: `${s.name} (${s.id})` }))));
   ask(`Add: ${title}`, [...list, { id: "source", label: "Source", hint: "oca.org, orthodoxwiki…" }, { id: "locator", label: "Exact page or book and page", hint: "https://…" }, { id: "retrieved", label: "Read on", type: "date", value: today() }], v => {
     const { source, locator, retrieved, ...said } = v, decisions = {};
     const r = { record, person: sid, evidence: [{ source, locator, retrieved }] };
@@ -483,7 +486,7 @@ async function saint(id) {
   const evidence = f => h("p.soft.small", {}, f.evidence.map((e, i) => [i ? " · " : "", e.supports === false ? "against: " : "", out(e.locator, e.source), ` ${e.retrieved}`]));
   const about = f => [f.note && h("p.small", {}, "Note: ", linked(f.note)), f.arrived.map(a => h("p.small", {}, "Moved here from ", linked(a.saint)))];
   const whose = f => f.arrived.length ? f.arrived.map(a => h("button.quiet", { onclick: () => undo(a.key, a.undo) }, "Move back"))
-    : f.person && f.status !== "rejected" && !f.evidence.some(e => e.locator.startsWith("feast:")) && h("button.quiet", { onclick: () => moveFact(f, s) }, "Someone else’s…");
+    : f.person === s.id && f.status !== "rejected" && !f.evidence.some(e => e.locator.startsWith("feast:")) && h("button.quiet", { onclick: () => moveFact(f, s) }, "Someone else’s…");
   const actions = f => h("div.row", {}, f.status !== "accepted" && chip(f.status), f.status === "accepted" && chip("accepted", "checked"), whose(f),
     f.by_hand ? h("button.quiet", { onclick: () => undo(f.decided) }, "Remove") : f.decided ? h("button.quiet", { onclick: () => undo(f.decided, f.undo) }, "Undo")
       : [h("button.quiet", { onclick: () => rule(f, "disputed") }, "Dispute"), h("button.quiet", { onclick: () => rule(f, "rejected") }, "Reject")]);
@@ -517,7 +520,8 @@ async function saint(id) {
         section("Churches", "veneration", of("veneration").map(f => fact(f, [cap(f.church), words(f.veneration), words(f.title), f.glorified].filter(Boolean).join(" · "))), s.churches.length ? "Only through the feasts: " + s.churches.map(cap).join(", ") : "None known."),
         section("Type", "classification", of("classification").map(f => fact(f, cap(f.type))), "Unknown."),
         section("Other names", "name", of("name").map(f => fact(f, [f.text, f.kind !== "variant" && f.kind, f.language].filter(Boolean).join(" · "))), "None."),
-        section("Relationships", "relationship", of("relationship").map(f => fact(f, [`${cap(f.kind)} of `, h("a", { href: "#/saint/" + f.other_person }, S[f.other_person]?.name ?? f.other_person)])), "None."),
+        section("Links", "link", of("link").map(f => { const who = id => id === s.id ? s.name : h("a", { href: "#/saint/" + id }, S[id]?.name ?? id);
+          return fact(f, [who(f.person), ` ${tie(f.kind)} `, who(f.other_person)]); }), "None."),
         s.joined.length > 0 && h("section.card", {}, h("h2", {}, "Names joined to this saint"), h("div", {}, s.joined.map(name => h("div.fact", {}, h("div", {}, name),
           h("button.quiet", { onclick: async () => { if (await save({ main: s.id, name }, `${name} is a saint of their own again`, "/separate")) show(); } }, "Separate"))))),
         ids.length > 0 && h("section.card", {}, h("h2", {}, "Former ids"), ids.map(i => h("p.small", {}, `${i}: ${s.ids[i].join("; ")}`))))),

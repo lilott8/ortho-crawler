@@ -283,7 +283,8 @@ def build(saints: List[dict], claims: List[dict], bios: List[dict],
             if written[f"fact:{about}"] != key:
                 continue
             if all(r[f] in ids for f in ("person", "other_person") if f in r) and \
-                    r.get("commemoration") in listed | {None}:
+                    r.get("commemoration") in listed | {None} and \
+                    (r["record"] != "link" or r["person"] != r["other_person"]):      # joined since
                 used.add(key)
                 facts[about] = {"status": "accepted", **r, "evidence": list(r["evidence"])}
         elif kind == "entry" and about in pages:

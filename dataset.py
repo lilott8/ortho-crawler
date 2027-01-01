@@ -19,12 +19,14 @@ with open(os.path.join(HERE, "lists.json"), encoding="utf-8") as _fh:
 _LISTED = {("name", "kind"): "name_kind", ("life_event", "kind"): "life_event",
            ("veneration", "church"): "church", ("veneration", "title"): "type",
            ("observance", "church"): "church", ("observance", "occasion"): "occasion",
-           ("classification", "type"): "type"}
+           ("classification", "type"): "type", ("link", "kind"): "link"}
+# Links that say the same in both directions.
+UNDIRECTED = ("met", "companion", "spouse", "sibling")
 # What makes each kind of fact itself. Two that agree on these are one fact.
 FACTS = {"name": ("person", "text"), "life_event": ("person", "kind", "date"),
              "veneration": ("person", "church"), "commemoration_saint": ("commemoration", "person"),
              "observance": ("commemoration", "church", "day"), "classification": ("person", "type"),
-             "relationship": ("person", "kind", "other_person"), "text": ("person", "kind", "language")}
+             "link": ("person", "kind", "other_person"), "text": ("person", "kind", "language")}
 _PLAIN = ("source", "place", "person", "included_for", "group_member", "external_id", "commemoration")
 
 # The parts of EDTF used here: year, year-month, day, 03XX, 0304~, [..0787], [0283,0284], [0330..0333].
@@ -75,13 +77,13 @@ def fact_key(record: dict) -> str:
 
 # Facts that can turn out to be the same one, said differently. Not texts, whose evidence is
 # where the words were copied from, nor calendar entries, which are what a calendar says.
-COMBINABLE = ("name", "life_event", "veneration", "classification", "relationship")
+COMBINABLE = ("name", "life_event", "veneration", "classification", "link")
 
 
 def combinable(a: str, b: str) -> bool:
     """Whether two facts, by id, are of one kind and about one saint (and one event)."""
     x, y = a.split(":"), b.split(":")
-    same = 3 if x[0] in ("life_event", "relationship") else 2
+    same = 3 if x[0] in ("life_event", "link") else 2
     return a != b and x[0] in COMBINABLE and x[:same] == y[:same]
 
 
@@ -217,5 +219,10 @@ def check(conn: sqlite3.Connection) -> None:
                   "SELECT id, name, sainthood, EXISTS (SELECT 1 FROM included_for WHERE person = id "
                   "AND reason = 'venerated') FROM person WHERE merged_into IS NULL")
               if (sainthood == "confirmed") != venerated]
+    wrong += [f"{a} {kind} {b}: said twice, once from each side; reject one" for a, kind, b in conn.execute(
+        f"""SELECT x.person, x.kind, x.other_person FROM link x JOIN fact f ON f.id = x.fact
+            JOIN link y ON y.person = x.other_person AND y.other_person = x.person AND y.kind = x.kind
+            JOIN fact g ON g.id = y.fact WHERE x.person < y.person AND x.kind IN {UNDIRECTED}
+            AND f.status NOT IN ('rejected', 'suggested') AND g.status NOT IN ('rejected', 'suggested')""")]
     if wrong:
         raise ValueError("\n".join(wrong))
