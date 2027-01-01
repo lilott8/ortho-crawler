@@ -12,23 +12,6 @@ redistribute content with proper attribution.
 
 It talks to the **MediaWiki API** (`api.php`), never scraped HTML.
 
-## Searching this repo (qmd)
-
-This repo is indexed in **qmd** as the `ortho_scraper` collection (path
-`/Users/jason/code/ortho_scraper`, pattern `**/*.{md,py,sql,txt,conf}` — all the
-Python, SQL, config, and docs). **Do not use `grep` or `find` (via Bash) to
-search this repo — use qmd instead.** `mcp__qmd__query`/`get`/`multi_get` are
-the required search/retrieval path:
-
-- Search: `mcp__qmd__query` with `collections: ["ortho_scraper"]`. Combine a
-  `lex` sub-query (exact symbols like `store_page`, `redistribution_level`) with
-  a `vec` sub-query (concepts like "how are deleted pages reconciled") for recall.
-- Retrieve: `mcp__qmd__get` for a single file (supports `path:line` offsets) and
-  `mcp__qmd__multi_get` for a glob (e.g. `storage*.py`).
-- Check freshness with `mcp__qmd__status`; the index is rebuilt out-of-band, so
-  after editing a file, read it directly to confirm current contents rather than
-  trusting a possibly-stale snippet.
-
 ## Running it
 
 ```sh
@@ -116,15 +99,22 @@ Flat module layout; the crawl pipeline lives in `scraper.py`.
 - `export.py` — `export` subcommand: approved items only, on top of the license gate
   (`Storage.export_*`), into a small SQLite file plus WebP images in `published/icons`.
   Every entry carries a credit. Self-check: `test_curation.py`.
-- `dataset.py` + `dataset_build.py` + `dataset_release.py` + `saint_ids.py`: the `dataset`
-  subcommand, a curated data set built from scratch into `build/dataset` (design:
-  `docs/superpowers/specs/2026-12-30-saint-dataset-design.md`). `dataset/schema.sql` has the
+- `dataset.py` + `dataset_build.py` + `dataset_sources.py` + `dataset_release.py` + `saint_ids.py`: the `dataset`
+  subcommand, a curated data set built from scratch into `build/dataset` (designs:
+  `docs/superpowers/specs/2026-12-30-saint-dataset-design.md`, `2026-12-31-people-graph-design.md`). `dataset/schema.sql` has the
   tables, `lists.json` the allowed values, `fields.json` a description of every column (a test
   needs it). Ids in `dataset/saint_ids.jsonl` and fact ids (`dataset.fact_key`) are permanent:
   never change how they are made. A saint is `confirmed`, and so released, only when an
   Eastern Orthodox church keeps them; decisions can't set that, only add the fact behind it.
   `dataset/released.txt` (committed) lists the last
   release: a saint missing without a join or a decision stops the next one.
+  Everybody is a `person`; `sainthood` is a status and `included_for` the reason they are here
+  (`commemoration_saint` keeps its name: fact ids contain it). `s`/`p` in an id says how
+  somebody came in, never what they are; places have `g`. `link` runs from who gave to who received.
+  `dataset/sources.json` has each source's terms, `source:` decisions overrule it. Evidence of
+  unknown license is flagged, not hidden: `_public` leaves out only what is held or refused, and a
+  release stops while a source it uses is `unsettled`. New crawlers write only to
+  `source_record` (`Storage.replace_source_records`), never to `saint_claims`.
   Never write a release into `published/`, which is public. Self-checks: `test_dataset*.py`,
   `test_saint_ids.py`.
 

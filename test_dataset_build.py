@@ -10,6 +10,7 @@ import os
 import tempfile
 
 import dataset
+import dataset_sources
 import saint_ids
 from config import DatabaseConfig
 from dataset_build import build, names_one_person, occasion_of
@@ -125,12 +126,15 @@ def load(records):
 def test_build():
     built = build(*example(), [])
     conn = load(built.records)
-    got = conn.execute("SELECT name, kind, scope FROM saint ORDER BY id").fetchall()
+    got = conn.execute("SELECT name, kind, sainthood FROM person ORDER BY id").fetchall()
     assert got == [("Nicholas of Myra", "person", "confirmed"), ("Boris and Gleb", "group", "confirmed"),
                    ("Michael (archangel)", "angel", "confirmed"), ("Undecided", "person", "candidate"),
                    ("Pionius", "person", "confirmed")], got
     assert [x["id"] for x in built.new_ids] == [f"s{n:06d}" for n in range(1, 6)]
     assert built.new_ids[0]["keys"][0] == "Q1" and "Saint Nicholas" in built.new_ids[0]["keys"]
+
+    assert {r["person"] for r in built.records if r["record"] == "included_for"} == {
+        "s000001", "s000002", "s000003", "s000005"}, "everybody confirmed, and not the candidate"
 
     nicholas = dataset.flat(conn, "s000001")
     assert [(f["day"], f["kept_by"], f["occasion"]) for f in nicholas["feasts"]] == [
@@ -138,7 +142,7 @@ def test_build():
         ("12-06", "greek_tradition, slavic_tradition", "unspecified")], nicholas["feasts"]
     assert {n["text"] for n in nicholas["names"]} == {
         "Nikolaos", "Saint Nicholas", "Nicholas the Wonderworker, Abp. of Myra in Lycia"}
-    assert conn.execute("SELECT scheme, value FROM external_id WHERE saint = 's000001' ORDER BY 1"
+    assert conn.execute("SELECT scheme, value FROM external_id WHERE person = 's000001' ORDER BY 1"
                         ).fetchall() == [("app", "saint:Q1"), ("wikidata", "Q1")]
 
     def evidence(fact):
@@ -152,7 +156,7 @@ def test_build():
     ruled, = conn.execute("SELECT o.fact, status FROM observance o JOIN fact ON fact.id = o.fact "
                           "WHERE church = 'eastern_orthodox'").fetchall()
     assert ruled[1] == "accepted" and evidence(ruled[0]) == {("decisions", "feast:Q1", "2026-12-20")}
-    text, = conn.execute("SELECT fact, saint, body, license, attribution FROM text").fetchall()
+    text, = conn.execute("SELECT fact, person, body, license, attribution FROM text").fetchall()
     assert text[0] == "text:s000001:life:en:wikipedia_en" and text[4] == WIKI
     assert evidence(text[0]) == {("wikipedia_en", "https://en.wikipedia.org/wiki/Saint_Nicholas", "2026-12-20")}
 
@@ -160,6 +164,20 @@ def test_build():
     assert built.report["unlinked"] == ["A Town", "Nativity of Christ", "Paul of Thebes and John Calabytes"]
     assert conn.execute("SELECT count(*) FROM commemoration WHERE title = 'Nativity of Christ'").fetchone()[0]
     assert built.report["no_church"] == ["Undecided: 02-02"], built.report["no_church"]
+
+
+def test_ids_and_digests_never_change():
+    """People's sign-offs are stored with these."""
+    records = build(*example(), []).records
+    said = {dataset.fact_key(r): dataset.digest(r) for r in records if r["record"] in dataset.FACTS}
+    said.update((r["id"], dataset.digest(r)) for r in records if r["record"] == "person")
+    for key, digest in {
+            "s000001": "e9c5c432726b", "s000004": "f85d20a36b49",
+            "commemoration_saint:c-6bd6c20d0e2b:s000001": "2bb4ab95e4c6",
+            "name:s000001:Nikolaos": "1f802cef4bb7",
+            "observance:c-6bd6c20d0e2b:greek_tradition:12-06": "f6fd9f48eaae",
+            "text:s000001:life:en:wikipedia_en": "0d326f358c20"}.items():
+        assert said[key] == digest, key
 
 
 def test_build_again():
@@ -181,7 +199,7 @@ def test_build_again():
     next(c for c in claims if c["value"] == "03-11")["saint_id"] = 51
     third = build(saints, claims, bios, decisions, first.new_ids)
     conn = load(third.records)
-    assert conn.execute("SELECT merged_into FROM saint WHERE id = 's000005'").fetchall() == [("s000001",)]
+    assert conn.execute("SELECT merged_into FROM person WHERE id = 's000005'").fetchall() == [("s000001",)]
     assert len(dataset.flat(conn, "s000001")["feasts"]) == 3
 
 
@@ -197,39 +215,39 @@ def test_decisions():
         assert not built.new_ids
         return built, load(built.records)
 
-    def scope(conn, sid):
-        return conn.execute("SELECT scope, scope_note FROM saint WHERE id = ?", (sid,)).fetchone()
+    def sainthood(conn, sid):
+        return conn.execute("SELECT sainthood, sainthood_note FROM person WHERE id = ?", (sid,)).fetchone()
 
     def link(conn, sid):
         return conn.execute("SELECT c.title, f.status, f.note FROM commemoration_saint cs JOIN fact f ON "
                             "f.id = cs.fact JOIN commemoration c ON c.id = cs.commemoration "
-                            "WHERE saint = ? ORDER BY 1", (sid,)).fetchall()
+                            "WHERE person = ? ORDER BY 1", (sid,)).fetchall()
 
     # An entry of several people, or of an event, is linked to whom it is about.
     several = "Paul of Thebes and John Calabytes"
     built, conn = ruled(**{f"entry:{several}": {"saints": [undecided, pionius], "occasion": "synaxis"},
                            "entry:Nativity of Christ": {"saints": []}})
     assert (several, "accepted", None) in link(conn, undecided) and (several, "accepted", None) in link(conn, pionius)
-    assert scope(conn, undecided)[0] == "confirmed", "a calendar entry confirms"
+    assert sainthood(conn, undecided)[0] == "confirmed", "a calendar entry confirms"
     assert conn.execute("SELECT occasion FROM observance JOIN commemoration c ON c.id = commemoration "
                         "WHERE title = ?", (several,)).fetchone() == ("synaxis",)
     assert built.report["unlinked"] == ["A Town"], "a decided entry needs no more attention"
     # It replaces the automatic link, and an entry given away makes no saint of its own.
     built, conn = ruled(**{"entry:Boris and Gleb": {"saints": [nicholas]}})
-    assert not link(conn, boris) and scope(conn, boris)[0] == "candidate"
+    assert not link(conn, boris) and sainthood(conn, boris)[0] == "candidate"
 
-    built, conn = ruled(**{f"scope:{pionius}": {"scope": "out_of_scope", "note": "A heretic."}})
-    assert scope(conn, pionius) == ("out_of_scope", "A heretic.")
+    built, conn = ruled(**{f"sainthood:{pionius}": {"sainthood": "not_a_saint", "note": "A heretic."}})
+    assert sainthood(conn, pionius) == ("not_a_saint", "A heretic.")
     assert link(conn, pionius) == [("Holy Martyr Pionius (250)", "rejected", "A heretic.")]
 
-    veneration = {"record": "veneration", "saint": undecided, "church": "serbia",
+    veneration = {"record": "veneration", "person": undecided, "church": "serbia",
                   "veneration": "venerated", "evidence": seen}
     built, conn = ruled(**{f"fact:veneration:{undecided}:serbia": {"record": veneration}})
-    assert scope(conn, undecided)[0] == "confirmed"
+    assert sainthood(conn, undecided)[0] == "confirmed"
     built, conn = ruled(**{f"fact:veneration:{undecided}:coptic": {"record": {**veneration, "church": "coptic"}}})
-    assert scope(conn, undecided)[0] == "candidate", "not an Eastern Orthodox church"
+    assert sainthood(conn, undecided)[0] == "candidate", "not an Eastern Orthodox church"
 
-    repose = {"record": "life_event", "saint": nicholas, "kind": "repose", "date": "0343-12-06", "evidence": seen}
+    repose = {"record": "life_event", "person": nicholas, "kind": "repose", "date": "0343-12-06", "evidence": seen}
     built, conn = ruled(**{
         "fact:name:s000001:Nikolaos": {"status": "rejected", "note": "Greek, not English."},
         "fact:life_event:s000001:repose:0343-12-06": {"record": repose},
@@ -238,13 +256,13 @@ def test_decisions():
         "rejected", "Greek, not English.")
     assert conn.execute("SELECT status, locator FROM fact JOIN evidence e ON e.fact = fact.id "
                         "WHERE id LIKE 'life_event:%'").fetchall() == [("accepted", "https://x")]
-    assert scope(conn, pionius)[0] == "candidate", "a disputed link confirms nobody"
+    assert sainthood(conn, pionius)[0] == "candidate", "a disputed link confirms nobody"
     assert not built.report["unused"]
 
     stale = {"entry:Gone": {"saints": [nicholas]}, "entry:Nativity of Christ": {"saints": ["s000099"]},
-             "scope:s000098": {"scope": "candidate", "note": "x"},
+             "sainthood:s000098": {"sainthood": "candidate", "note": "x"},
              "fact:name:s000001:Gone": {"status": "rejected", "note": "x"},
-             "fact:name:s000097:New": {"record": {"record": "name", "saint": "s000097", "text": "New",
+             "fact:name:s000097:New": {"record": {"record": "name", "person": "s000097", "text": "New",
                                                   "kind": "variant", "evidence": seen}}}
     built, conn = ruled(**stale)
     assert built.report["unused"] == sorted(stale), built.report["unused"]
@@ -258,7 +276,7 @@ def test_entry_of_its_own_saint():
     own = {"entry:Holy Martyr Pionius (250)": {"saints": [pionius], "occasion": "repose"}}
     built = build(saints, claims, bios, {**decisions, **own}, known)
     conn = load(built.records)
-    assert conn.execute("SELECT scope, name FROM saint WHERE id = ?", (pionius,)).fetchone() == (
+    assert conn.execute("SELECT sainthood, name FROM person WHERE id = ?", (pionius,)).fetchone() == (
         "confirmed", "Pionius")
     assert conn.execute("SELECT occasion FROM observance o JOIN commemoration c ON c.id = o.commemoration "
                         "WHERE title LIKE '%Pionius%'").fetchone() == ("repose",)
@@ -284,24 +302,31 @@ def test_decisions_follow_a_merge():
         built = build(saints, claims, bios, {**decisions, **more}, known)
         return built, load(built.records)
 
-    built, conn = ruled(**{f"scope:{pionius}": {"scope": "out_of_scope", "note": "x"}})
-    assert conn.execute("SELECT scope FROM saint WHERE id = ?", (nicholas,)).fetchone() == ("out_of_scope",)
+    built, conn = ruled(**{f"sainthood:{pionius}": {"sainthood": "not_a_saint", "note": "x"}})
+    assert conn.execute("SELECT sainthood FROM person WHERE id = ?", (nicholas,)).fetchone() == ("not_a_saint",)
 
     seen = [{"source": "oca.org", "locator": "https://x", "retrieved": "2026-12-30"}]
     built, conn = ruled(**{
         f"fact:commemoration_saint:{entry}:{pionius}": {"status": "rejected", "note": "x"},
         f"fact:veneration:{pionius}:serbia": {"record": {
-            "record": "veneration", "saint": pionius, "church": "serbia", "veneration": "venerated",
+            "record": "veneration", "person": pionius, "church": "serbia", "veneration": "venerated",
             "evidence": seen}}})
     assert conn.execute("SELECT status FROM fact WHERE id = ?", (
         f"commemoration_saint:{entry}:{nicholas}",)).fetchone() == ("rejected",)
-    assert conn.execute("SELECT saint FROM veneration").fetchall() == [(nicholas,)]
+    assert conn.execute("SELECT person FROM veneration").fetchall() == [(nicholas,)]
     assert not built.report["unused"], built.report["unused"]
 
+    # Two linked people who turn out to be one: nobody is linked to themselves.
+    tie = f"fact:link:{nicholas}:sibling:{pionius}"
+    built, conn = ruled(**{tie: {"record": {"record": "link", "person": nicholas, "kind": "sibling",
+                                            "other_person": pionius, "evidence": seen}}})
+    assert not [r for r in built.records if r["record"] == "link"]
+    assert built.report["unused"] == [tie]
+
     # Two decisions that disagree: the one about the id still in use wins, the other is reported.
-    old, new = f"scope:{pionius}", f"scope:{nicholas}"
-    built, conn = ruled(**{old: {"scope": "out_of_scope", "note": "x"}, new: {"scope": "candidate", "note": "y"}})
-    assert conn.execute("SELECT scope_note FROM saint WHERE id = ?", (nicholas,)).fetchone() == ("y",)
+    old, new = f"sainthood:{pionius}", f"sainthood:{nicholas}"
+    built, conn = ruled(**{old: {"sainthood": "not_a_saint", "note": "x"}, new: {"sainthood": "candidate", "note": "y"}})
+    assert conn.execute("SELECT sainthood_note FROM person WHERE id = ?", (nicholas,)).fetchone() == ("y",)
     assert built.report["unused"] == [old]
 
 
@@ -314,7 +339,7 @@ def test_sign_off():
         return build(saints, claims, bios, {**decisions, **more}, known)
 
     def mine(b):
-        return {dataset.fact_key(r): r for r in b.records if r.get("saint") == nicholas and "status" in r}
+        return {dataset.fact_key(r): r for r in b.records if r.get("person") == nicholas and "status" in r}
     before = mine(built())
     check = {f"checked:{nicholas}": {"facts": {k: dataset.digest(r) for k, r in before.items()}}}
     b = built(**check)
@@ -343,15 +368,55 @@ def test_name_and_place():
     saints, claims, bios, decisions = example()
     known = build(saints, claims, bios, decisions, []).new_ids
     pionius = next(x["id"] for x in known if x["keys"][0].startswith("Holy Martyr Pionius"))
-    born = {"record": "life_event", "saint": pionius, "kind": "birth", "date": "0200~", "place": "p000001",
+    born = {"record": "life_event", "person": pionius, "kind": "birth", "date": "0200~", "place": "g000001",
             "evidence": [{"source": "x", "locator": "y", "retrieved": "2026-12-30"}]}
     b = build(saints, claims, bios, {
         **decisions, f"name:{pionius}": {"name": "Pionius of Smyrna"},
-        "place:p000001": {"name": "Smyrna", "modern_country": "Turkey"},
+        "place:g000001": {"name": "Smyrna", "modern_country": "Turkey"},
         "fact:" + dataset.fact_key(born): {"record": born}}, known)
     doc = dataset.flat(load(b.records), pionius)
     assert doc["name"] == "Pionius of Smyrna" and doc["life"][0]["place"] == "Smyrna"
     assert not b.report["unused"]
+
+
+def test_every_source_is_judged():
+    def built(**decisions):
+        saints, claims, bios, given = example()
+        return build(saints, claims, bios, {**given, **decisions}, [])
+    records = built().records
+    sources = {r["id"]: r for r in records if r["record"] == "source"}
+    cited = [(e, sources[e["source"]]) for r in records for e in r.get("evidence", ())]
+    assert cited and all(e["license"] and e["attribution"] for e, _ in cited)
+    for e, s in cited:
+        want = "undecided" if s["id"] == "orthocal.info" else "yes"
+        assert dataset_sources.standing(e, s) == want, e
+    text = next(r for r in records if r["record"] == "text")
+    assert (text["evidence"][0]["license"], text["evidence"][0]["attribution"]) == ("CC-BY-SA-4.0", WIKI)
+
+    # A book nobody registered is taken in and flagged; what was decided isn't written to.
+    mine = {"record": "name", "person": "s000001", "text": "Nicolas", "kind": "variant",
+            "evidence": [{"source": "Some Book", "locator": "p. 3", "retrieved": "2026-12-31"}]}
+    b = built(**{"fact:name:s000001:Nicolas": {"record": mine}})
+    book = next(r for r in b.records if r["record"] == "source" and r["id"] == "Some Book")
+    assert (book["license"], book["may_release"]) == ("unknown", "unknown")
+    assert "license" not in mine["evidence"][0], "the decision itself stays as written"
+
+    yes = {"may_release": "yes", "license": "CC-BY-4.0", "terms": "By mail.", "by": "The author", "on": "2027-01-05"}
+    b = built(**{"source:orthocal.info": yes, "source:patristic.io": {"may_release": "no", "terms": "x", "on": "2027-01-05"},
+                 "source:typo": yes})
+    s = next(r for r in b.records if r["record"] == "source" and r["id"] == "orthocal.info")
+    assert (s["may_release"], s["license"], s["checked"]) == ("yes", "CC-BY-4.0", "2027-01-05") and "by" not in s
+    assert b.report["unused"] == ["source:typo"], "an answer may come before the crawler"
+
+
+def test_standing():
+    def of(license="X", **source):
+        return dataset_sources.standing({"license": license}, source)
+    assert of(may_release="yes") == "yes" and of(may_release="no", show=True) == "no"
+    assert of(may_release="unknown") == "undecided"
+    assert (of(may_release="unknown", show=True), of(may_release="unknown", show=False)) == ("shown", "held")
+    assert of("unknown", may_release="yes") == "undecided", "this page says nothing, whatever the site says"
+    assert dataset_sources.standing({}, {"may_release": "yes"}) == "undecided"
 
 
 def test_claims_query():

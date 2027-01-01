@@ -112,8 +112,8 @@ def test_run():
     with tempfile.TemporaryDirectory() as tmp:
         rows = asyncio.run(go(tmp))
     built = build(*rows, {}, [])
-    mark = next(r for r in built.records if r["record"] == "saint" and "Mark" in r["name"])
-    assert mark["scope"] == "confirmed"
+    mark = next(r for r in built.records if r["record"] == "person" and "Mark" in r["name"])
+    assert mark["sainthood"] == "confirmed"
     kept = next(r for r in built.records if r["record"] == "observance" and r["day"] == "01-19")
     assert kept["church"] == "oca" and kept["evidence"][0]["source"] == "oca.org"
     assert kept["evidence"][0]["locator"].startswith("https://www.oca.org/saints/lives/")

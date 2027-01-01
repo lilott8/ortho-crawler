@@ -17,6 +17,7 @@ from typing import Dict, Iterable, List, Optional, Tuple
 
 import curation
 import dataset_release
+import dataset_sources
 import saint_ids
 from dataset import FACTS, combinable, digest, fact_key, moved
 from dataset_build import Built, _follow_merges, build, passed
@@ -24,10 +25,11 @@ from dataset_build import Built, _follow_merges, build, passed
 log = logging.getLogger("ortho_scraper.audit")
 
 LIVE = ("imported", "accepted")
+SAID = (*LIVE, "disputed")              # what a release would say; not what is only suggested
 # Where a calendar is only known as a tradition, no church is named.
 _NO_CHURCH = {"eastern_orthodox", "slavic_tradition", "greek_tradition"}
 # What this page may write. App approvals and pairs go through the approval page.
-_MAY_SAVE = {"entry", "scope", "fact", "name", "place", "checked", "feast"}
+_MAY_SAVE = {"entry", "sainthood", "fact", "name", "place", "checked", "feast", "source"}
 
 
 # --- Icons: signed off like saints, though they aren't in the data set yet ---
@@ -65,7 +67,7 @@ def _says(r: dict, places: Dict[str, dict]) -> str:
     fields = {"name": ("text", "kind"), "life_event": ("kind", "date", "place", "manner"),
               "veneration": ("church", "veneration", "title", "glorified"),
               "observance": ("day", "church", "occasion"), "classification": ("type",),
-              "relationship": ("kind", "other_saint")}[kind]
+              "link": ("kind", "other_person")}[kind]
     return " · ".join(places[r[f]]["name"] if f == "place" and r[f] in places else str(r[f])
                       for f in fields if r.get(f))
 
@@ -77,6 +79,10 @@ class Model:
                  claims: List[dict], icons: List[dict], released: Dict[str, str]):
         self.built, self.decisions, self.known, self.icons = built, decisions, known, icons
         self.released = released
+        # Who and what a release would have: confirmed, and not resting on a source held back.
+        self.next = {r["id"]: r["name"] for r in dataset_release._public(built)
+                     if r["record"] == "person" and not r.get("merged_into")}
+        self.unsettled = dataset_release.unsettled(built)
         self.written = _follow_merges(decisions, known)
         self.passed = passed(decisions, known)
         self.arrived = defaultdict(list)    # fact id -> the ids it had under other saints
@@ -87,12 +93,11 @@ class Model:
                 new = moved(old, saint_ids.final(known, to))
                 if new != old:
                     self.arrived[new].append(old)
-        self.signed = {saint_ids.final(known, k[len("checked:"):])
-                       for k in decisions if k.startswith("checked:s")}
+        self.signed = {saint_ids.final(known, sid) for sid in map(curation.checked_person, decisions) if sid}
         self.by = defaultdict(list)
         for r in built.records:
             self.by[r["record"]].append(r)
-        self.people = {p["id"]: p for p in self.by["saint"] if not p.get("merged_into")}
+        self.people = {p["id"]: p for p in self.by["person"] if not p.get("merged_into")}
         self.title = {c["id"]: c["title"] for c in self.by["commemoration"]}
         self.place = {p["id"]: p for p in self.by["place"]}
         self.own, self.kept, self.who = defaultdict(list), defaultdict(list), defaultdict(list)
@@ -101,10 +106,12 @@ class Model:
                 if kind == "observance":
                     self.kept[f["commemoration"]].append(f)
                 else:
-                    self.own[f["saint"]].append(f)
+                    self.own[f["person"]].append(f)
+                if kind == "link":              # what it says is about both
+                    self.own[f["other_person"]].append(f)
                 if kind == "commemoration_saint":
                     self.who[f["commemoration"]].append(f)
-        self.qid = {x["saint"]: x["value"] for x in self.by["external_id"] if x["scheme"] == "wikidata"}
+        self.qid = {x["person"]: x["value"] for x in self.by["external_id"] if x["scheme"] == "wikidata"}
         self.read = {}                      # source -> when we last read it
         for c in claims:
             self.read[c["source"]] = max(self.read.get(c["source"], ""), str(c["observed_at"])[:10])
@@ -122,12 +129,12 @@ class Model:
     def check_of(self, sid: str) -> Dict[str, str]:
         """What signing this saint off says was seen: {fact id: digest}."""
         return {f"saint:{sid}": digest(self.people[sid]),
-                **{fact_key(f): digest(f) for f in self.facts_of(sid) if f["status"] != "rejected"}}
+                **{fact_key(f): digest(f) for f in self.facts_of(sid) if f["status"] in SAID}}
 
     def _row(self, p: dict) -> dict:
         sid, facts = p["id"], self.facts_of(p["id"])
         live = [f for f in facts if f["status"] in LIVE]
-        said = [f for f in facts if f["status"] != "rejected"]      # disputed ones are released too
+        said = [f for f in facts if f["status"] in SAID]
         kinds = {(f["record"], f.get("kind")) for f in said}
         feasts = [f for f in live if f["record"] == "observance"]
         churches = {f["church"] for f in feasts} | {
@@ -143,7 +150,7 @@ class Model:
                "place": any(f.get("place") for f in said if f["record"] == "life_event"),
                "type": any(k == "classification" for k, _ in kinds),
                "icon": bool(qid) and curation.saint_key(qid) in self.pictured}
-        return {"id": sid, "name": p["name"], "kind": p["kind"], "scope": p["scope"], "qid": qid,
+        return {"id": sid, "name": p["name"], "kind": p["kind"], "sainthood": p["sainthood"], "qid": qid,
                 "state": "checked" if not unchecked else "changed" if sid in self.signed else "unchecked",
                 "unchecked": unchecked, "facts": len(facts),
                 "disputed": sum(f["status"] == "disputed" for f in facts),
@@ -163,7 +170,7 @@ class Model:
             out.append({"id": id_, "title": title, "days": sorted({o["day"] for o in kept}),
                         "churches": sorted({o["church"] for o in kept}),
                         "occasion": kept[0]["occasion"] if kept else "",
-                        "saints": [f["saint"] for f in self.who[id_] if f["status"] in LIVE],
+                        "saints": [f["person"] for f in self.who[id_] if f["status"] in LIVE],
                         "ruled": f"entry:{title}" in self.decisions, "unlinked": title in nobody})
         return out
 
@@ -182,18 +189,26 @@ class Model:
         return out
 
     def fact_rows(self) -> List[dict]:
-        return [{"id": fact_key(f), "kind": k, "saint": f.get("saint"), "entry": f.get("commemoration"),
+        return [{"id": fact_key(f), "kind": k, "saint": f.get("person"), "entry": f.get("commemoration"),
                  "says": _says(f, self.place), "status": f["status"], "note": f.get("note"),
                  "sources": sorted({e["source"] for e in f["evidence"]})}
                 for k in FACTS for f in self.by[k]]
 
+    def sources(self) -> List[dict]:
+        """Every source, on what terms we have it, and how much rests on it."""
+        facts = Counter(id_ for k in FACTS for f in self.by[k] if f["status"] != "rejected"
+                        for id_ in {e["source"] for e in f["evidence"]})
+        rows = [{**s, "facts": facts[s["id"]], "decision": self.decisions.get(f"source:{s['id']}"),
+                 "state": dataset_sources.standing({"license": s["license"]}, s)} for s in self.by["source"]]
+        return sorted(rows, key=lambda r: (r["id"] not in self.unsettled, -r["facts"], r["id"]))
+
     def queues(self, entries: List[dict], icons: List[dict], pairs: int) -> List[dict]:
         """What to do, most serious first. ``kind`` says what the items are."""
         saints = self.saints.values()
-        confirmed = [s for s in saints if s["scope"] == "confirmed"]
-        lost = dataset_release.disappeared(self.released, {s["id"]: s for s in confirmed},
-                                           self.known, self.decisions)
-        lost = [re.search(r"\((s\d{6})\)$", x)[1] for x in lost]
+        confirmed = [s for s in saints if s["sainthood"] == "confirmed"]
+        lost = dataset_release.disappeared(self.released, self.next,
+                                           self.known, self.decisions, {s["id"] for s in confirmed})
+        lost = [re.search(r"\(([sp]\d{6})\)$", x)[1] for x in lost]
 
         def q(id_, level, kind, title, why, items):
             return {"id": id_, "level": level, "kind": kind, "title": title, "why": why, "items": items}
@@ -202,15 +217,18 @@ class Model:
             return [s["id"] for s in confirmed if field in s["missing"]]
         found = [
             q("lost", "critical", "saint", "Would disappear from the next release",
-              "Released before, but no church is known to keep them now. This stops a release. If many "
+              "Released before, but no church is known to keep them now, or only a source you hold back. This stops a release. If many "
               "are listed, the calendar import is probably out of date.", lost),
+            q("licenses", "critical", "source", "Sources without a known license",
+              "Their facts are used and flagged. A release waits until you choose to show or hold each one.",
+              list(self.unsettled)),
             q("unused", "critical", "decision", "Decisions that match nothing any more",
               "What they were about was renamed or is gone, so they do nothing.", self.built.report["unused"]),
             q("disputed", "serious", "saint", "Disputed facts",
               "Sources or people disagree; released as disputed.", [s["id"] for s in saints if s["disputed"]]),
             q("changed", "serious", "saint", "Changed since you checked them",
               "Something was imported or edited after the sign-off.",
-              [s["id"] for s in saints if s["state"] == "changed" and s["scope"] != "out_of_scope"]),
+              [s["id"] for s in saints if s["state"] == "changed" and s["sainthood"] != "not_a_saint"]),
             q("icons-changed", "serious", "icon", "Icons changed since you checked them",
               "Title, license, credit or image is no longer what you approved.",
               [i["key"] for i in icons if i["state"] == "changed"]),
@@ -225,8 +243,8 @@ class Model:
               [e["id"] for e in entries if e["unlinked"]]),
             q("candidates", "warning", "saint", "Candidates",
               "No Eastern Orthodox church is known to keep them, so they aren't released. Add the church "
-              "that does, or rule them out.", [s["id"] for s in saints if s["scope"] == "candidate"
-                                               and f"scope:{s['id']}" not in self.written]),
+              "that does, or rule them out.", [s["id"] for s in saints if s["sainthood"] == "candidate"
+                                               and f"sainthood:{s['id']}" not in self.written]),
             q("no-church", "warning", "text", "Feast days left out",
               "The source gives a day but names no church.", self.built.report["no_church"]),
             q("app-undecided", "warning", "approve", "Saints undecided for the app",
@@ -251,16 +269,16 @@ class Model:
 
     def overview(self, icons: List[dict]) -> dict:
         saints = list(self.saints.values())
-        confirmed = [s for s in saints if s["scope"] == "confirmed"]
+        confirmed = [s for s in saints if s["sainthood"] == "confirmed"]
         facts = [f for k in FACTS for f in self.by[k]]
-        now = {s["id"]: s["name"] for s in confirmed}
+        now = self.next
         titles = {"feast": "Feast day", "names": "Other names", "text": "Life", "wikidata": "Wikidata id",
                   "icon": "Approved icon", "church": "A named church", "repose": "Date of repose",
                   "birth": "Date of birth", "place": "Place", "type": "Type of saint"}
         kept_by = Counter(("slavic_tradition" in s["churches"], "greek_tradition" in s["churches"])
                           for s in confirmed)
         return {
-            "scope": Counter(s["scope"] for s in saints),
+            "sainthood": Counter(s["sainthood"] for s in saints),
             "state": Counter(s["state"] for s in confirmed),
             "fields": [{"id": f, "title": t, "have": sum(f not in s["missing"] for s in confirmed)}
                        for f, t in titles.items()],
@@ -299,7 +317,7 @@ class Model:
             written = self.written.get(f"fact:{key}")
             ruling = self.decisions.get(written, {})
             return {**f, "id": key, "undo": self.without_move(written), "arrived": [
-                        {"saint": re.search(r"(?<=:)s\d{6}", old)[0], "key": self.written[f"fact:{old}"],
+                        {"saint": re.search(r"(?<=:)[sp]\d{6}", old)[0], "key": self.written[f"fact:{old}"],
                          "undo": self.without_move(self.written[f"fact:{old}"])} for old in self.arrived.get(key, ())],
                     "says": _says(f, self.place), "decided": written,
                     "by_hand": "record" in ruling and not {"same_as", "moved_to"} & ruling.keys(),
@@ -307,13 +325,13 @@ class Model:
         lines = {line["id"]: line["keys"] for line in self.known
                  if saint_ids.final(self.known, line["id"]) == sid}
         qid = self.qid.get(sid)
-        about = {"name": self.written.get(f"name:{sid}"), "scope": self.written.get(f"scope:{sid}"),
+        about = {"name": self.written.get(f"name:{sid}"), "sainthood": self.written.get(f"sainthood:{sid}"),
                  "feast": f"feast:{qid}" if f"feast:{qid}" in self.decisions else None}
-        return {**self.saints[sid], "scope_note": self.people[sid].get("scope_note"),
+        return {**self.saints[sid], "sainthood_note": self.people[sid].get("sainthood_note"),
                 "facts": [shown(f) for f in self.facts_of(sid)], "ids": lines,
                 "decided": {k: {"key": key, **self.decisions[key]} for k, key in about.items() if key},
-                "on": max((d.get("on") or "" for k, d in self.decisions.items() if k.startswith("checked:s")
-                           and saint_ids.final(self.known, k[len("checked:"):]) == sid), default=""),
+                "on": max((d.get("on") or "" for k, d in self.decisions.items() if curation.checked_person(k)
+                           and saint_ids.final(self.known, curation.checked_person(k)) == sid), default=""),
                 "check": self.check_of(sid)}
 
 
@@ -446,7 +464,7 @@ class Site:
             f, own = facts.get(id_), facts.get(moved(id_, to))
             if f is None or f["status"] == "rejected":
                 raise ValueError("this fact is gone or rejected; reload and look again")
-            if to not in m.people or to in (f.get("saint"), f.get("other_saint")):
+            if to not in m.people or to in (f.get("person"), f.get("other_person")):
                 raise ValueError("pick another saint")
             if id_ in m.arrived:
                 raise ValueError("this fact was moved here; move it back first")
@@ -518,6 +536,6 @@ class Site:
         with self.lock:
             m = self.current()
             entries, icons = m.entries(), m.icon_rows()
-            return {"saints": list(m.saints.values()), "entries": entries, "icons": icons,
+            return {"saints": list(m.saints.values()), "entries": entries, "icons": icons, "sources": m.sources(),
                     "places": list(m.place.values()), "queues": m.queues(entries, icons, pairs),
                     "overview": m.overview(icons), "error": self.error}

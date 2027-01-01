@@ -15,7 +15,7 @@ import json
 import os
 import re
 from datetime import date
-from typing import Dict, List, Tuple
+from typing import Dict, List, Optional, Tuple
 
 from config import Corrections
 from dataset import COMBINABLE, FACTS, LISTS, fact_key
@@ -113,11 +113,11 @@ def _check_entry(ident: str, d: dict) -> None:
         raise ValueError(f"unknown occasion: {d['occasion']!r}")
 
 
-def _check_scope(ident: str, d: dict) -> None:
+def _check_sainthood(ident: str, d: dict) -> None:
     if not _is_saint_id(ident):
-        raise ValueError("a scope needs a saint id, like s000001")
-    if d.get("scope") not in ("candidate", "out_of_scope") or not d.get("note"):
-        raise ValueError("scope must be candidate or out_of_scope, with a note; to confirm a "
+        raise ValueError("sainthood needs a saint id, like s000001")
+    if d.get("sainthood") not in ("candidate", "not_a_saint") or not d.get("note"):
+        raise ValueError("sainthood must be candidate or not_a_saint, with a note; to confirm a "
                          "saint, add the fact that a church venerates them")
 
 
@@ -150,12 +150,29 @@ def _check_name(ident: str, d: dict) -> None:
 
 
 def _check_place(ident: str, d: dict) -> None:
-    if not re.fullmatch(r"p\d{6}", ident):
-        raise ValueError("a place needs an id like p000001")
+    if not re.fullmatch(r"g\d{6}", ident):
+        raise ValueError("a place needs an id like g000001")
     if not (isinstance(d.get("name"), str) and d["name"].strip()):
         raise ValueError("a place needs a name")
     if d.get("wikidata") and not _QID.fullmatch(str(d["wikidata"])):
         raise ValueError(f"not a Wikidata id: {d['wikidata']!r}")
+
+
+def _check_source(ident: str, d: dict) -> None:
+    """What we may do with a source's facts, and who said so."""
+    may = d.get("may_release")
+    needed = {"yes": ("license", "terms", "by"), "no": ("terms",), "unknown": ()}.get(may)
+    if needed is None:
+        raise ValueError("may_release must be yes, no or unknown")
+    if not all(isinstance(d.get(f), str) and d[f].strip() for f in needed) or (
+            may == "yes" and d["license"] == "unknown"):
+        raise ValueError(f"may_release {may} needs {', '.join(needed)}")
+    if may == "unknown" and not isinstance(d.get("show"), bool):
+        raise ValueError("while the license is unknown, show must be true or false")
+    try:
+        date.fromisoformat(d.get("on"))
+    except (TypeError, ValueError):
+        raise ValueError("on must be the day this was settled, like 2027-01-05") from None
 
 
 def _check_checked(ident: str, d: dict) -> None:
@@ -167,16 +184,22 @@ def _check_checked(ident: str, d: dict) -> None:
         raise ValueError("checked needs its facts, each with the digest of what it said")
 
 
+def checked_person(key: str) -> Optional[str]:
+    """Whom a ``checked:`` decision signs off; None for icons and for other decisions."""
+    kind, _, ident = key.partition(":")
+    return ident if kind == "checked" and _is_saint_id(ident) else None
+
+
 def _is_saint_id(value) -> bool:
-    return isinstance(value, str) and bool(re.fullmatch(r"s\d{6}", value))
+    return isinstance(value, str) and bool(re.fullmatch(r"[sp]\d{6}", value))
 
 
 _QID = re.compile(r"Q[1-9]\d*")
 # What each kind of decision must say. The key is "<kind>:<what it is about>".
 _KINDS = {"saint": _check_item, "icon": _check_icon, "pair": _check_pair, "feast": _check_feast,
           "qid": _check_qid(), "owiki": _check_qid("none"), "orthocal": _check_qid(),
-          "entry": _check_entry, "scope": _check_scope, "fact": _check_fact,
-          "name": _check_name, "place": _check_place, "checked": _check_checked}
+          "entry": _check_entry, "sainthood": _check_sainthood, "fact": _check_fact,
+          "name": _check_name, "place": _check_place, "source": _check_source, "checked": _check_checked}
 
 
 def check(key, decision) -> None:

@@ -228,6 +228,9 @@ The `media` table has one row per downloaded file (the bytes stay on disk),
 including a `redistribution` enum column (`public`/`free`/`restricted`/`prohibited`)
 so you can query files by how freely they may be shared.
 
+The `source_record` table is for crawlers still to come: each row is one fact as one page of
+one source states it, with its license and credit. Nothing fills it yet.
+
 ## Licensing & attribution
 
 OrthodoxWiki text is **dual-licensed GFDL + Creative Commons Attribution-ShareAlike
@@ -580,6 +583,8 @@ list behind it. Everything can be searched, filtered and sorted.
 - **A fact filed under the wrong saint**: "Someone else's" beside it, then pick whose it is.
   Only that fact moves, and it waits to be checked there; "Move back" reverses it. Moving a
   calendar entry takes its feast days along, so the saint it leaves may become a candidate.
+- **Sources** lists where everything comes from and on what terms. "Settle…" records what a
+  source answered, or whether to show or hold its facts until it does.
 - **Every edit is a line in `decisions.jsonl`**; only joining and separating also change the
   database, at once. A save that
   would break a release is refused. "History" shows every line, and which aren't committed.
@@ -626,14 +631,15 @@ decision per line, is read at the start of every run, and Git keeps its history:
 | `qid:<display name>` | `qid` | Gives a needs-review saint a QID; its Wikidata facts load on the same run. |
 | `owiki:<page title>` | `qid`, or `"none"` | Maps an OrthodoxWiki page to a saint, or to nobody. |
 | `orthocal:<commemoration>` | `qid` | Says a calendar entry *is* a saint you already have. It becomes another name of that saint. |
-| `entry:<commemoration>` | `saints`: ids like `s000001`, may be empty; `occasion` | Data set only: whom a calendar entry is about, when it names several people or an event. |
-| `scope:<saint id>` | `scope`: `candidate` or `out_of_scope`, `note` | Data set only: keeps a saint out, whatever the calendars say. |
+| `entry:<commemoration>` | `saints`: ids like `s000001` or `p000001`, may be empty; `occasion` | Data set only: whom a calendar entry is about, when it names several people or an event. |
+| `sainthood:<person id>` | `sainthood`: `candidate` or `not_a_saint`, `note` | Data set only: this person isn't a saint, whatever the calendars say. |
+| `source:<source id>` | `may_release`: `yes` (with `license`, `terms`, `by`), `no` (with `terms`) or `unknown` (with `show`: true or false); `on`; `credit` | On what terms we have everything from this source. Made in `curate`, under Sources. |
 | `fact:<id of the fact>` | `status`: `accepted`, `disputed` or `rejected`, `note` | Data set only: rules on one fact, such as `fact:name:s000001:Amos`. |
 | `fact:<id of the fact>` | `moved_to`: a saint id | Data set only: the fact is about that saint. It stays rejected under the wrong one. |
 | `fact:<id of the fact>` | `same_as`: the id of another fact of that saint | Data set only: the same fact in other words. The other one gets its evidence. |
 | `fact:<id of the fact>` | `record`: the whole fact, with its `evidence` | Data set only: adds a fact no source gives us. `test_dataset.jsonl` has examples of every kind. |
 | `name:<saint id>` | `name` | Data set only: the name to show. |
-| `place:<place id>` | `name`; `modern_country`, `wikidata` | A place that life events point to, such as `p000001`. |
+| `place:<place id>` | `name`; `modern_country`, `wikidata` | A place that life events point to, such as `g000001`. |
 | `checked:<saint id>`, `checked:<icon key>` | `facts`: each with a hash of what it said; `on` | Signed off by a person. Made in `curate`, not by hand. |
 
 `{"key": "...", "undo": true}` withdraws what was decided for a key.
@@ -670,13 +676,28 @@ Commit the files that can't be made again: `decisions.jsonl` and
 **`dataset/saint_ids.jsonl`**, the permanent ids. An id is never changed or reused; when two
 saints turn out to be one, the later id points to the other.
 
+Everybody is one record, a saint or not: `person`, with `sainthood` as a status and
+`included_for` saying why they are here. Saints have ids like `s000001`. Who came in as
+somebody else has one like `p000001`, and keeps it if they turn out to be a saint.
+
+**Every source is settled before a release.** Evidence carries its license, and `unknown`
+where there is none: such facts are flagged, not hidden. While the release would use a source
+nobody settled, it stops and names it. Settle it under Sources in `curate`:
+
+- **shown**: its facts are released, labeled `unknown`;
+- **held back**: what rests on it alone stays out of the release, and in our database. So does
+  somebody whose only name is in its words, until you give them one with a `name:` decision;
+- **refused**: the same, and the app's next export leaves out the feast days and names that
+  only this source gives.
+
 If a saint of the last release disappears and nobody joined them to another or decided it,
 nothing is released and they are named. Usually the calendar renamed an entry: join the two
 names. If the loss is right, add `--allow-losses`. The comparison uses
 `dataset/released.txt`, a list the command writes; commit it too.
 
-**Don't pass a release on yet.** The feast days come from orthocal.info, whose author should
-be asked first. Don't write it into `published/` either: pushing that folder makes it public.
+**Both calendars still need an answer**: orthocal.info and oca.org haven't said whether their
+dates and titles may be passed on, so a release waits for your choice on each. Never write a
+release into `published/`: pushing that folder makes it public.
 
 ### Compare with another list
 
@@ -710,8 +731,9 @@ the quick answer to "what do we actually have, and where are the gaps."
 | [`export.py`](export.py) | Writes the approved catalog and its images for the Android app. |
 | [`dataset.py`](dataset.py), [`dataset/`](dataset) | The data set's tables, fixed lists, field descriptions and permanent ids. |
 | [`dataset_build.py`](dataset_build.py) | Turns saints, claims and decisions into the data set's records. |
+| [`dataset_sources.py`](dataset_sources.py) | The data set's sources and the terms of each. |
 | [`dataset_release.py`](dataset_release.py) | Checks the data set and writes a release. |
-| [`saint_ids.py`](saint_ids.py) | Hands out permanent saint ids. |
+| [`saint_ids.py`](saint_ids.py) | Hands out the permanent ids of people. |
 | [`config.py`](config.py) | HOCON loading + duration parsing into typed dataclasses. |
 | [`mediawiki.py`](mediawiki.py) | Async MediaWiki API client (category enumeration, content fetch). |
 | [`ratelimit.py`](ratelimit.py) | Token-bucket + concurrency limiter. |
