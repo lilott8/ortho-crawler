@@ -41,7 +41,8 @@ ITEMS = {
     "Q40": item("Sermones", ("P50", "Q8018"), ("P629", "Q41"), types=()),
     "Q42": item(None, ("P50", "Q8018"), types=("Q7725634",)),
     "Q43": {**item(None, ("P50", "Q8018"), types=("Q60797",)), "labels": {"de": {"value": "Predigt"}, "la": {"value": "Sermo"}}},
-    "Q44": {**item(None, ("P50", "Q8018"), types=("Q60797",)), "labels": {"ru": {"value": "Мысли"}, "de": {"value": "Gedanken"}}}}
+    "Q44": {**item(None, ("P50", "Q8018"), types=("Q60797",)), "labels": {"ru": {"value": "Мысли"}, "de": {"value": "Gedanken"}}},
+    "Q45": {**item(None, ("P50", "Q8018"), types=("Q60797",)), "labels": {"pl": {"value": "całość"}}}}
 LABELS = {"Q7725634": "literary work", "Q47461344": "written work", "Q3331189": "version, edition or translation", "Q179461": "religious text",
           "Q29154430": "book of the Bible", "Q602446": "lyrics", "Q11611056": "Biblical commentary", "Q12345": "gizmo", "Q13442814": "scholarly article",
           "Q8261": "novel", "Q149537": "novella", "Q116953130": "hymn text", "Q3779692": "prophetic books", "Q124761": "epitome", "Q384515": "treatise",
@@ -72,6 +73,7 @@ def test_wikidata():
     assert got["Q43"]["title"] == "Sermo" and got["Q43"]["names"] == [], "no English title"
     assert got["Q44"]["title"] == "Gedanken" and got["Q44"]["names"] == [], "any title rather than none"
     assert "Q42" not in got, "no title at all"
+    assert "Q45" not in made()[0], "no title"
     assert "Q37" not in made(labels={k: v for k, v in LABELS.items() if k != "Q11611056"})[0], "what its type is wasn't answered"
 
 

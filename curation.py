@@ -160,6 +160,9 @@ def _check_fact(ident: str, d: dict) -> None:
             raise ValueError("a new fact needs its kind of record and its evidence")
         if fact_key(r) != ident:
             raise ValueError(f"the key of this fact is fact:{fact_key(r)}")
+        if r["record"] in ("work_topic", "work_level") and not r.get("note") and \
+                {e.get("source") for e in r["evidence"]} == {"decisions"}:
+            raise ValueError("what a book is about needs a source, or a remark that says why")
     elif ("status" in d or not {"same_as", "moved_to"} & d.keys()) and (
             d.get("status") not in ("accepted", "disputed", "rejected") or not d.get("note")):
         raise ValueError("status must be accepted, disputed or rejected, with a note")

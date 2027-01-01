@@ -122,10 +122,9 @@ def _names(built: Built, facts: List[dict], gone: Set[str]) -> Dict[str, Optiona
             for r in built.records if r["record"] == "person"}
 
 
-def unsettled(built: Built) -> Dict[str, int]:
+def unsettled(public: List[dict]) -> Dict[str, int]:
     """Sources a release would use although nobody knows their license or chose to show or
-    hold them, with the number of facts, most first."""
-    public = _public(built)
+    hold them, with the number of facts, most first. ``public``: what ``_public`` gives."""
     sources = {r["id"]: r for r in public if r["record"] == "source"}
     return dict(Counter(id_ for r in public for id_ in {
         id_ for id_, e in ([(r["source"], r)] if r["record"] == "icon" else
@@ -276,7 +275,7 @@ async def run_dataset(db, out_dir: str, decisions_path: str, ids_path: str, vers
                   await db.export_saints(), decisions, known, await db.audit_icons(),
                   await db.source_records() if records is None else records, saint_ids.load(works_path, "w"), topics.load())
     load(built.records, ":memory:").close()            # the hidden ones must be right too
-    flagged = unsettled(built)
+    flagged = unsettled(_public(built))
     if flagged:
         raise ValueError(
             "nobody knows yet whether we may pass these sources on; nothing was released. Settle each on "

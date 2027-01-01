@@ -107,10 +107,15 @@ def _by_title(topics: Iterable[dict]) -> List[Tuple[str, str]]:
     return [(f" {library.plain(w)} ", t["id"]) for t in topics for w in (t["name"], *t["title_words"])]
 
 
+def _find_title(title: str, words: List[Tuple[str, str]]) -> List[str]:
+    said = f" {library.plain(title)} "
+    return sorted({id_ for word, id_ in words if word in said})
+
+
 def of_title(titles: Iterable[str], topics: Iterable[dict]) -> List[str]:
     """Topics whose name or title words stand in one of the titles, as whole words."""
-    said, words = [f" {library.plain(x)} " for x in titles], _by_title(topics)
-    return sorted({id_ for word, id_ in words if any(word in x for x in said)})
+    words = _by_title(topics)
+    return sorted({id_ for x in titles for id_ in _find_title(x, words)})
 
 
 def about(books: library.Works, lines: List[dict], here: List[dict]) -> Tuple[List[tuple], List[str]]:
@@ -124,14 +129,14 @@ def about(books: library.Works, lines: List[dict], here: List[dict]) -> Tuple[Li
                 facts.append(("work_topic", e, "imported", {"work": work, "topic": topic}))
             elif not topic and scheme == "lcsh":
                 left[value.strip(" .")] += 1
-    kinds = {}
+    kinds, words = {}, _by_title(here)
     for kind, _, _, fields in books.facts:
         if kind == "work_kind":
             kinds.setdefault(fields["work"], set()).add(fields["kind"])
     for work, names in sorted(books.titles.items()):
         if kinds.get(work) != {"other"}:        # the title of a novel says little
             facts += [("work_topic", e, "suggested", {"work": work, "topic": topic})
-                      for title, e in names for topic in of_title([title], here)]
+                      for title, e in names for topic in _find_title(title, words)]
     return facts, [f"{heading}: {n}" for heading, n in sorted(left.items(), key=lambda x: (-x[1], x[0]))]
 
 

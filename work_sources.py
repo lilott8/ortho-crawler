@@ -99,7 +99,7 @@ def wikidata_works(entities: Dict[str, dict], labels: Dict[str, str]) -> Tuple[B
             value = saint_life.value_in(s)
             names += [[value["text"], value["language"]]] if value else []
         names = names or [[item["labels"][code]["value"], code] for code in _ELSE if code in (item.get("labels") or {})][:1]
-        if not names:
+        if not names or names[0][0] == "całość":        # Polish for "all of it": a volume, no title
             continue
         title = names[0][0]
         kinds = list(dict.fromkeys(_KIND[t] for t in (*types, *genres[0], *genres[1]) if t in _KIND))

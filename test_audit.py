@@ -19,6 +19,8 @@ from dataset import digest, fact_key
 from dataset_build import _entry_id
 from test_dataset_build import example
 from test_people import OW, PIO, person, rec, tie
+from test_topics import topic
+from test_works import holding, page as text_page, work
 
 ICON = {"uri": "http://x/a", "title": "Icon", "description": None, "license": "PD", "attribution": "Museum",
         "crawl_status": "approved", "quarantine_reason": None, "local_path": "/nowhere/ab12.jpg", "source": "met_api"}
@@ -435,6 +437,147 @@ def test_ties():
         assert next(t for t in s.summary(0)["ties"] if t["id"] == first[0])["status"] == "rejected"
         s.save({f"fact:{first[0]}": {"undo": True}})
         assert queue(s, f"ties:{PIO}") == [first[0], *first[20:]]
+
+
+NICK = "wikidata:Q1"
+FAST = topic(1, "Fasting", "why we fast", headings=["lcsh:Fasting"], title_words=["ieiunio"])
+MAN = topic(2, "Incarnation", "God become a man", headings=["wikidata:Q5"], title_words=["incarnatione"])
+
+
+def books(folder, lines=(FAST, MAN), **decisions):
+    """Two books of Nicholas with one title, one about fasting, a page, and a book by somebody we lack."""
+    records = [work(7, "On the Incarnation", NICK, subjects=["wikidata:Q5"]), work(8, "De incarnatione", NICK, names=[["On the Incarnation", "en"]]), work(9, "On Fasting", NICK),
+               work(10, "Poems", "wikidata:Q555"), text_page(3, "The Way of a Pilgrim"), text_page(4, "Devil"),
+               holding(1, "De ieiunio", "wikidata:Q100", "n5", "Fasting"), holding(2, "Letters", "wikidata:Q100", "n5"),
+               person("wikidata:Q100", "Arius", roles=[{"role": "writer"}]), person("orthodoxwiki:9", "Vladimir", roles=[{"role": "writer"}])]
+    s = site(folder, records=records, **decisions)
+    s.topics_path = os.path.join(folder, "topics.jsonl")
+    write_topics(s, lines)
+    return s
+
+
+def write_topics(s, lines):
+    with open(s.topics_path, "w", encoding="utf-8") as fh:
+        fh.writelines(json.dumps(t) + "\n" for t in lines)
+
+
+def approve(*lines):
+    return {f"topic:{t['id']}": {"status": "approved", "says": digest(t)} for t in lines}
+
+
+def work_id(s, title):
+    return next(w["id"] for w in s.summary(0)["works"] if w["title"] == title)
+
+
+def topics_of(s, title):
+    return {t["topic"]: (t["status"], t["depth"]) for w in s.summary(0)["works"] if w["title"] == title for t in w["topics"]}
+
+
+def test_topics():
+    with tempfile.TemporaryDirectory() as d:
+        s = books(d)
+        assert queue(s, "topics") == ["t000001", "t000002"] and not queue(s, "work_topics")
+        rows = {t["id"]: t for t in s.summary(0)["topics"]}
+        assert (rows["t000001"]["state"], rows["t000001"]["books"], rows["t000001"]["suggested"]) == ("undecided", 1, 1), "before anybody approves it"
+        assert rows["t000001"]["wordings"] == ["why we fast"] and rows["t000001"]["says"] == digest(FAST)
+        refused(s, {"topic:t000001": {"status": "approved", "says": "0" * 12}}, "changed since you opened")
+        refused(s, {"topic:t000099": {"status": "approved", "says": "0" * 12}}, "changed since you opened")
+        s.save({**approve(FAST), "topic:t000002": {"status": "rejected", "says": digest(MAN)}})
+        assert not queue(s, "topics") and topics_of(s, "On Fasting") == {"t000001": ("suggested", None)}
+        assert not topics_of(s, "On the Incarnation")
+        write_topics(s, [{**FAST, "wordings": ["keep a fast"]}, MAN])
+        assert queue(s, "topics") == ["t000001"] and not topics_of(s, "On Fasting"), "changed, so asked again"
+        assert next(t for t in s.summary(0)["topics"] if t["id"] == "t000001")["state"] == "changed"
+
+
+def test_what_a_book_is_about():
+    with tempfile.TemporaryDirectory() as d:
+        s = books(d, **approve(FAST, MAN))
+        fast, man = work_id(s, "On Fasting"), work_id(s, "De incarnatione")
+        # Topics a question is about come first.
+        assert queue(s, "work_topics") == [f"work_topic:{fast}:t000001", f"work_topic:{man}:t000002"]
+        key = f"fact:work_topic:{fast}:t000001"
+
+        def by_hand(work, topic, depth=None, **more):
+            r = {"record": "work_topic", "work": work, "topic": topic, "evidence": [
+                {"source": "decisions", "locator": f"fact:work_topic:{work}:{topic}", "retrieved": "2027-01-01"}], **more}
+            return {**r, "depth": depth} if depth else r
+        for depth in ("main", "part"):
+            s.save({key: {"record": by_hand(fast, "t000001", depth, note="Checked")}})
+            assert topics_of(s, "On Fasting") == {"t000001": ("accepted", depth)} and key[5:] not in queue(s, "work_topics")
+        s.save({key: {"undo": True}})
+        assert key[5:] in queue(s, "work_topics")
+        s.save({key: {"status": "rejected", "note": "Checked: not about this"}})
+        assert topics_of(s, "On Fasting")["t000001"][0] == "rejected" and key[5:] not in queue(s, "work_topics")
+        # By hand: with a source, or saying why.
+        try:
+            s.save({}, [by_hand(fast, "t000002")])
+        except ValueError as exc:
+            assert "remark" in str(exc)
+        else:
+            raise AssertionError("no source and no remark")
+        s.save({}, [by_hand(fast, "t000002", note="Its second half.")])
+        assert topics_of(s, "On Fasting")["t000002"] == ("accepted", None)
+        s.save({}, [{"record": "work_level", "work": fast, "level": "first", "note": "Short and plain.", "evidence": by_hand(fast, "t000002")["evidence"]}])
+        assert next(w for w in s.summary(0)["works"] if w["id"] == fast)["level"] == "first"
+        page = s.work(fast)
+        assert {(f["record"], f["says"]) for f in page["facts"]} >= {
+            ("authorship", "On Fasting · author"), ("work_topic", "Incarnation"), ("work_topic", "Fasting"), ("work_level", "first")}
+        assert page["id"] == fast and s.work("w000999") is None
+        # What was said of a book goes with it when it is joined to another.
+        s.save({f"fact:work_topic:{man}:t000001": {"record": by_hand(man, "t000001", "main", note="A chapter.")}})
+        other = work_id(s, "On the Incarnation")
+        s.save({"work:wikidata:Q8": {"is": other}})
+        assert topics_of(s, "On the Incarnation")["t000001"] == ("accepted", "main") and not queue(s, "unused")
+        assert s.work(man)["id"] == other, "the old address still leads there"
+
+
+def test_which_books():
+    with tempfile.TemporaryDirectory() as d:
+        s = books(d)
+        a, b = work_id(s, "On the Incarnation"), work_id(s, "De incarnatione")
+        assert queue(s, "works") == [f"{a}={b}", "orthodoxwiki:4", "wikidata:Q10", "orthodoxwiki:3"], queue(s, "works")
+        rows = {x["id"]: x for x in s.summary(0)["shelf"]}
+        assert rows[f"{a}={b}"]["key"] == "work:wikidata:Q8" and rows["wikidata:Q10"]["stranger"]
+        s.save({"work:orthodoxwiki:3": {"new": True}, "work:orthodoxwiki:4": {"nobook": True}, "work:wikidata:Q10": {"nobook": True}})
+        assert queue(s, "works") == [f"{a}={b}"] and work_id(s, "The Way of a Pilgrim")
+        rows = {x["id"]: x for x in s.summary(0)["shelf"]}
+        assert rows["orthodoxwiki:4"]["decision"] == {"nobook": True}, "still there to undo"
+        s.save({"work:orthodoxwiki:4": {"undo": True}})
+        assert "orthodoxwiki:4" in queue(s, "works")
+        s.save({"work:wikidata:Q8": {"new": True}})
+        assert f"{a}={b}" not in queue(s, "works") and work_id(s, "De incarnatione") == b, "two books"
+        s.save({"work:wikidata:Q8": {"is": a}})
+        assert [w["title"] for w in s.summary(0)["works"]].count("De incarnatione") == 0
+        s.save({"work:wikidata:Q8": {"undo": True}})
+        assert work_id(s, "De incarnatione") == b and f"{a}={b}" in queue(s, "works")
+        refused(s, {"work:wikidata:Q999": {"nobook": True}}, "matches nothing")
+
+
+def test_writers():
+    with tempfile.TemporaryDirectory() as d:
+        s = books(d)
+        arius = id_of(s, "Arius")
+        s.save({"person:orthodoxwiki:9": {"new": True}})
+        vladimir = id_of(s, "Vladimir")
+        assert queue(s, "writers") == [vladimir], "Arius has an item and a book"
+        assert {w["title"] for w in s.summary(0)["works"] if arius in [a["person"] for a in w["by"]]} == {"De ieiunio", "Letters"}
+        s.save({"person:orthodoxwiki:9": {"new": True, "wikidata": "Q777"}})
+        assert s.current().qid[id_of(s, "Vladimir")] == "Q777"
+        o = s.summary(0)["overview"]["books"]
+        assert (o["works"], o["authors"][0][1], o["score"]["of"], o["score"]["passed"], o["score"]["approved"]) == (5, 3, 25, 0, 0)
+        assert o["gender"] == {"unknown": 2} and o["without"] == ["t000001", "t000002"] and o["held_out"]["of"] == 0
+
+
+def test_sample_of_books():
+    with tempfile.TemporaryDirectory() as d:
+        s = books(d, **approve(FAST, MAN))
+        fast = f"authorship:{work_id(s, 'On Fasting')}:{id_of(s, 'Nicholas')}"
+        assert len(queue(s, "works:wikidata")) == 3 and len(queue(s, "works:loc.gov")) == 2
+        s.save({f"fact:{fast}": {"status": "accepted", "note": "Checked: theirs"}})
+        assert fast not in queue(s, "works:wikidata")
+        said = next(x for x in s.summary(0)["overview"]["books"]["samples"] if x["source"] == "wikidata")
+        assert said == {"source": "wikidata", "all": 3, "sample": 3, "checked": 1, "right": 1}
 
 
 def test_without_a_feast_day():
