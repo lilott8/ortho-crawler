@@ -321,6 +321,19 @@ def test_source_records():
         assert b"patristic.io" in files["records/source.jsonl"], "named, for its id"
 
 
+def test_the_ids_of_works_are_written_down():
+    with tempfile.TemporaryDirectory() as d:
+        place = Place(d)
+        place.db.records = [{"source": "wikidata", "locator": "https://w/Q7", "kind": "work", "license": "CC0-1.0", "attribution": "Wikidata",
+                             "observed_at": "2027-01-01 10:00:00", "value": {"ref": "wikidata:Q7", "title": "On Giving", "is": "work",
+                                                                             "by": [["wikidata:Q1", "author"]]}}]
+        assert b"On Giving" in place.release()["records/work.jsonl"] and b"On Giving" in place.files()["saints.jsonl"]
+        path = os.path.join(d, "work_ids.jsonl")
+        assert saint_ids.load(path, "w") == [{"id": "w000001", "keys": ["Q7"]}]
+        place.release("0.1.1")
+        assert len(saint_ids.load(path, "w")) == 1
+
+
 def test_icons():
     def records(files, name):
         return [json.loads(x) for x in files[f"records/{name}.jsonl"].splitlines()]

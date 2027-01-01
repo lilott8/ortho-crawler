@@ -69,7 +69,9 @@ def _says(r: dict, places: Dict[str, dict]) -> str:
     fields = {"name": ("text", "kind"), "life_event": ("kind", "date", "place", "manner"),
               "veneration": ("church", "veneration", "title", "glorified"),
               "observance": ("day", "church", "occasion"), "classification": ("type",),
-              "link": ("kind", "other_person"), "role": ("role", "office", "since", "until"), "gender": ("value",), "depicts": ("icon",)}[kind]
+              "link": ("kind", "other_person"), "role": ("role", "office", "since", "until"), "gender": ("value",), "depicts": ("icon",),
+              "authorship": ("work", "role"), "work_name": ("text",), "work_date": ("date",), "work_language": ("language",),
+              "work_kind": ("kind",), "work_topic": ("topic", "depth"), "work_level": ("level",)}[kind]
     return " · ".join(places[r[f]]["name"] if f == "place" and r[f] in places else str(r[f])
                       for f in fields if r.get(f))
 
@@ -109,7 +111,7 @@ class Model:
             for f in self.by[kind]:
                 if kind == "observance":
                     self.kept[f["commemoration"]].append(f)
-                elif kind != "depicts":         # about the icon, and signed off with it
+                elif kind != "depicts" and "person" in f:       # about the icon, and signed off with it
                     self.own[f["person"]].append(f)
                 if kind == "link":              # what it says is about both
                     self.own[f["other_person"]].append(f)
@@ -474,7 +476,7 @@ class Site:
     """The current model, rebuilt when the decisions file changes, whoever changed it."""
 
     def __init__(self, decisions_path: str, ids_path: str):
-        self.decisions_path, self.ids_path = decisions_path, ids_path
+        self.decisions_path, self.ids_path, self.works_path = decisions_path, ids_path, saint_ids.works_path(ids_path)
         self.released_path = os.path.join(os.path.dirname(os.path.abspath(ids_path)), "released.txt")
         self.lock = threading.RLock()       # also held for every write to the decisions file
         self.data, self.model, self.error, self._built_from = None, None, None, None
@@ -488,19 +490,20 @@ class Site:
     def _files(self) -> tuple:
         def stamp(path):
             return (os.stat(path).st_mtime_ns, os.stat(path).st_size) if os.path.exists(path) else None
-        return stamp(self.decisions_path), stamp(self.ids_path), stamp(self.released_path)
+        return tuple(map(stamp, (self.decisions_path, self.ids_path, self.works_path, self.released_path)))
 
-    def _try(self, decisions: Dict[str, dict], more_ids: Iterable[dict] = ()) -> tuple:
+    def _try(self, decisions: Dict[str, dict], more_ids: Iterable[dict] = (), more_works: Iterable[dict] = ()) -> tuple:
         """(model, why it can't be released or None)"""
         saints, claims, bios, icons, records = self.data
         known = saint_ids.load(self.ids_path) + list(more_ids)
-        built = build(saints, claims, bios, decisions, known, icons, records)
+        works = saint_ids.load(self.works_path, "w") + list(more_works)
+        built = build(saints, claims, bios, decisions, known, icons, records, works)
         error = None
         try:
             dataset_release.load(built.records, ":memory:").close()
         except ValueError as exc:
             error = str(exc)
-        return Model(built, decisions, known + built.new_ids, claims, icons,
+        return Model(built, decisions, known + built.new_ids + works + built.new_works, claims, icons,
                      dataset_release.read_released(self.released_path), saints, records), error
 
     def current(self) -> Model:
@@ -546,15 +549,17 @@ class Site:
             decisions = {**before.decisions, **entries}
             decisions = {k: d for k, d in decisions.items() if not d.get("undo")}
             # An id must be written down before anything names it, or it could go to somebody else.
-            first = before.built.new_ids if any(line["id"] in json.dumps(entries) for line in before.built.new_ids) else []
-            after, error = self._try(decisions, first)
+            named = set(re.findall(r"\b[spw]\d{6}\b", json.dumps(entries)))
+            first, works = ([] if named.isdisjoint(line["id"] for line in new) else new
+                            for new in (before.built.new_ids, before.built.new_works))
+            after, error = self._try(decisions, first, works)
             nothing = set(after.built.report["unused"]) & set(entries)
             if nothing:
                 raise ValueError(f"matches nothing in the data set: {', '.join(sorted(nothing))}")
             if error and not self.error:
                 raise ValueError(error)
-            if first:
-                saint_ids.append(self.ids_path, first)
+            saint_ids.append(self.ids_path, first)
+            saint_ids.append(self.works_path, works)
             curation.append(self.decisions_path, entries)
             self.model, self.error, self._built_from = after, error, self._files()
 

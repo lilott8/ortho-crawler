@@ -1,0 +1,229 @@
+"""Self-check for turning source records into works. Offline. Run: ./.venv/bin/python test_works.py"""
+
+from __future__ import annotations
+
+import random
+
+import curation
+import works
+from dataset import fact_key
+from dataset_build import build
+from test_dataset import refuse
+from test_dataset_build import example, load
+from test_people import LIBANIUS, person, rec
+
+NICHOLAS, EPHREM = "wikidata:Q1", person("wikidata:Q90", "Ephrem", saint=True)      # s000001 and s000006
+
+
+def work(n, title, *by, **more):
+    """An item of Wikidata, n its number."""
+    return rec("wikidata", "work", {"ref": f"wikidata:Q{n}", "title": title, "by": [[b, "author"] for b in by], "is": "work", **more},
+               f"https://www.wikidata.org/wiki/Q{n}")
+
+
+def page(n, title, *same):
+    """A page of OrthodoxWiki's Texts."""
+    return rec("orthodoxwiki", "work", {"ref": f"orthodoxwiki:{n}", "title": title, "by": [], "same": list(same), "is": "work"},
+               f"https://orthodoxwiki.org/{n}")
+
+
+def holding(n, title, by, library_id="n1", *headings):
+    return rec("loc.gov", "holding", {"ref": f"id.loc.gov:{n}", "title": title, "by": by, "author": library_id,
+                                      "headings": list(headings)}, f"https://id.loc.gov/authorities/names/{library_id}")
+
+
+def made(records, known=(), people=(), **decisions):
+    saints, claims, bios, given = example()
+    b = build(saints, claims, bios, {**given, **decisions}, list(people), (), records, known_works=list(known))
+    load(b.records)
+    return b
+
+
+def titles(b):
+    return {r["title"]: r["id"] for r in b.records if r["record"] == "work" and not r.get("merged_into")}
+
+
+def facts(b, *kinds):
+    return {fact_key(r): r for r in b.records if r["record"] in (kinds or (
+        "authorship", "work_name", "work_date", "work_language", "work_kind"))}
+
+
+def ids(b, work_id):
+    return {(r["scheme"], r["value"]) for r in b.records if r["record"] == "work_external_id" and r["work"] == work_id}
+
+
+def test_a_work():
+    b = made([work(7, "The Ladder", NICHOLAS, names=[["Scala paradisi", "la"], ["The Ladder", "en"]], date="06XX", language="grc",
+                   kinds=["treatise", "rule"])])
+    assert titles(b) == {"The Ladder": "w000001"} and ids(b, "w000001") == {("wikidata", "Q7")}
+    assert set(facts(b)) == {"authorship:w000001:s000001", "work_name:w000001:Scala paradisi", "work_date:w000001:06XX",
+                             "work_language:w000001:grc", "work_kind:w000001:treatise", "work_kind:w000001:rule"}
+    (e,), = (f["evidence"] for f in facts(b, "work_date").values())
+    assert (e["source"], e["locator"], e["license"]) == ("wikidata", "https://www.wikidata.org/wiki/Q7", "CC0-1.0")
+    assert b.new_works == [{"id": "w000001", "keys": ["Q7"]}] and not [x for x in b.new_ids if x["id"][0] == "w"]
+    assert ("s000001", "wrote") in {(r["person"], r["reason"]) for r in b.records if r["record"] == "included_for"}
+
+
+def test_plain_title():
+    for a, b in (("The Ladder of Divine Ascent", "ladder of divine ascent."), ("De Incarnatione Verbi", "Incarnatione uerbi"),
+                 ("On the Incarnation : being a treatise", "Incarnation"), ("Praktikós", "PRAKTIKOS"), ("An Apology", "Apology"),
+                 ("De jejunio", "De ieiunio"), ("Who's rich?", "Whos rich")):
+        assert works.plain_title(a) == works.plain_title(b) != "", (a, b)
+    assert works.plain_title("Anabasis") != works.plain_title("Basis")
+    assert works.plain_title("On") and works.plain_title("Лествица")
+
+
+def test_two_of_one_title():
+    """Review focus: Ephrem's two De paenitentia."""
+    one, book = work(7, "De paenitentia", EPHREM["value"]["ref"]), holding(5, "De poenitentia", "wikidata:Q90", "n9", "Repentance")
+    book["value"]["title"] = "De paenitentia."
+    b = made([EPHREM, one, book])
+    assert titles(b) == {"De paenitentia": "w000001"} and ("loc.gov", "5") in ids(b, "w000001")
+    assert [(s, v, e["locator"]) for s, v, e in b.works.headings["w000001"]] == [
+        ("lcsh", "Repentance", "https://id.loc.gov/resources/works/5")]
+    b = made([EPHREM, one, work(8, "De paenitentia", "wikidata:Q90"), book])
+    assert len([r for r in b.records if r["record"] == "work"]) == 2 and not b.works.headings
+    assert len(b.report["two_titles"]) == 1 and "De paenitentia" in b.report["two_titles"][0]
+    b = made([EPHREM, one, work(8, "De paenitentia", "wikidata:Q90"), book], b.new_works,
+             **{"work:id.loc.gov:n9 paenitentia": {"is": "w000002"}})
+    assert b.works.headings.keys() == {"w000002"} and not b.report["two_titles"] and not b.report["unused"], "somebody settled it"
+    # Another author's book of that title says nothing about this one.
+    b = made([EPHREM, one, holding(5, "De paenitentia", NICHOLAS)])
+    assert len([r for r in b.records if r["record"] == "work"]) == 2
+
+
+def test_twice_in_wikidata():
+    a = work(42191419, "On the Incarnation", NICHOLAS, date="0330~", subjects=["wikidata:Q5"])
+    b_ = work(107379798, "On the Incarnation", NICHOLAS, language="grc", names=[["De incarnatione", "la"]])
+    b = made([a, b_])
+    assert sorted(ids(b, "w000001") | ids(b, "w000002")) == [("wikidata", "Q107379798"), ("wikidata", "Q42191419")]
+    known = b.new_works
+    ruling = {"fact:work_name:w000002:De incarnatione": {"status": "rejected", "note": "Another book's."},
+              "fact:work_level:w000002:first": {"record": {"record": "work_level", "work": "w000002", "level": "first", "evidence": [
+                  {"source": "decisions", "locator": "x", "retrieved": "2027-01-01"}]}}}
+    for joining in ({"work:wikidata:Q107379798": {"is": "w000001"}}, {"work:wikidata:Q42191419": {"is": "w000002"}}):
+        b = made([a, b_], known, **joining, **ruling)
+        assert titles(b) == {"On the Incarnation": "w000001"} and len(ids(b, "w000001")) == 2
+        found = facts(b, "work_date", "work_language", "work_name", "work_level")
+        assert set(found) == {"work_date:w000001:0330~", "work_language:w000001:grc", "work_name:w000001:De incarnatione",
+                              "work_level:w000001:first"}
+        assert found["work_name:w000001:De incarnatione"]["status"] == "rejected"
+        assert found["work_level:w000001:first"]["status"] == "accepted" and not b.report["unused"]
+        assert next(r for r in b.records if r.get("id") == "w000002")["merged_into"] == "w000001"
+        assert b.works.work_of["wikidata:Q107379798"] == "w000001" == b.works.work_of["wikidata:Q42191419"]
+        assert not made([a, b_], known + b.new_works, **joining).new_works, "and it settles"
+        apart = made([a, b_], known + b.new_works)
+        assert ids(apart, "w000002") == {("wikidata", "Q107379798")}, "taken back, each has its own id again"
+
+
+def test_parts():
+    whole, part, piece = work(7, "Library", NICHOLAS), work(8, "Library, book 1", NICHOLAS, part_of="wikidata:Q7"), work(
+        9, "Book 1, chapter 1", NICHOLAS, part_of="wikidata:Q8")
+    b = made([whole, part, piece])
+    assert titles(b).keys() == {"Library"} and b.report["left_out"] == ["part: 2"]
+    b = made([whole, part], **{"work:wikidata:Q8": {"new": True}})
+    assert titles(b).keys() == {"Library", "Library, book 1"} and not b.report["unused"]
+    assert titles(made([part])).keys() == {"Library, book 1"}, "we don't have the whole"
+    assert titles(made([whole, part], **{"work:wikidata:Q7": {"nobook": True}})).keys() == {"Library, book 1"}
+    assert titles(made([work(7, "Library", NICHOLAS, part_of="wikidata:Q8"), part])), "a circle takes nobody with it"
+
+
+def test_what_is_no_book():
+    b = made([work(n, f"T{n}", NICHOLAS, **{"is": what}) for n, what in enumerate(("edition", "edition", "bible", "song", "no_book"), 10)]
+             + [work(20, "Commentary on John", NICHOLAS, kinds=["commentary"], subjects=["wikidata:Q36766"])])
+    assert titles(b).keys() == {"Commentary on John"}
+    assert b.report["left_out"] == ["bible: 1", "edition: 2", "no_book: 1", "song: 1"]
+    assert [(s, v) for s, v, _ in b.works.headings[titles(b)["Commentary on John"]]] == [("wikidata", "Q36766")]
+    b = made([work(7, "Letter", NICHOLAS)], **{"work:wikidata:Q7": {"nobook": True}})
+    assert not titles(b) and b.report["left_out"] == ["a person said so: 1"] and not b.report["unused"]
+
+
+def test_unknown_author():
+    b = made([work(7, "Poems", "wikidata:Q555"), work(8, "Both", "wikidata:Q555", NICHOLAS)])
+    assert titles(b).keys() == {"Both"} and b.report["no_author"] == ["Poems (wikidata:Q7)"]
+    assert set(facts(b, "authorship")) == {f"authorship:{titles(b)['Both']}:s000001"}
+    assert titles(made([LIBANIUS, work(7, "Poems", "wikidata:Q100")])).keys() == {"Poems"}, "a teacher, by another source"
+
+
+def test_doubted():
+    b = made([rec("wikidata", "work", {"ref": "wikidata:Q7", "title": "Divine Names", "by": [[NICHOLAS, "attributed"]], "is": "work"})])
+    assert [f["role"] for f in facts(b, "authorship").values()] == ["attributed"]
+
+
+def test_only_the_library_has_them():
+    books = [holding(1, "For the Life of the World", "wikidata:Q100", "n5", "Sacraments"), holding(2, "Great Lent", "wikidata:Q100", "n5"),
+             holding(3, "For the life of the world : sacraments and Orthodoxy", "wikidata:Q100", "n5", "Liturgics")]
+    b = made([LIBANIUS, *books])
+    assert titles(b).keys() == {"For the Life of the World", "Great Lent"}
+    world = titles(b)["For the Life of the World"]
+    assert ids(b, world) == {("loc.gov", "1"), ("loc.gov", "3")} and [v for _, v, _ in b.works.headings[world]] == ["Sacraments", "Liturgics"]
+    assert {k for line in b.new_works for k in line["keys"]} == {"id.loc.gov:n5 for the life of the world", "id.loc.gov:n5 great lent"}
+    one = work(7, "Great Lent", "wikidata:Q100")
+    assert titles(made([LIBANIUS, one, *books])).keys() == {"Great Lent"}, "Wikidata has some of theirs, and may have these"
+    # Once they have an id they stay, also when Wikidata gets its first work of that writer.
+    later = made([LIBANIUS, one, *books], b.new_works)
+    assert titles(later) == titles(b) and ("wikidata", "Q7") in ids(later, titles(b)["Great Lent"])
+    extra = made([LIBANIUS, one, *books], **{"work:id.loc.gov:n5 for the life of the world": {"new": True}})
+    assert len(titles(extra)) == 2 and not extra.report["unused"]
+    gone = made([LIBANIUS, *books], **{"work:id.loc.gov:n5 great lent": {"nobook": True}})
+    assert titles(gone).keys() == {"For the Life of the World"}
+
+
+def test_pages_of_texts():
+    b = made([page(3, "The Way of a Pilgrim"), page(4, "Didache", "wikidata:Q50"), work(50, "Didache", names=[["Doctrina", "la"]]),
+              page(5, "Festal Letters", "wikidata:Q7"), work(7, "Festal Letters", NICHOLAS)])
+    assert titles(b).keys() == {"Festal Letters"} and [u["ref"] for u in b.works.undecided] == ["orthodoxwiki:4", "orthodoxwiki:3"]
+    assert ids(b, "w000001") == {("wikidata", "Q7"), ("orthodoxwiki", "5")}
+    said = {"work:orthodoxwiki:3": {"new": True}, "work:orthodoxwiki:4": {"nobook": True}}
+    b = made([page(3, "The Way of a Pilgrim"), page(4, "Didache", "wikidata:Q50"), work(50, "Didache")], **said)
+    assert titles(b).keys() == {"The Way of a Pilgrim"} and not b.works.undecided and not b.report["unused"]
+    b = made([page(3, "Festal Letters of Nicholas"), work(7, "Festal Letters", NICHOLAS)], [{"id": "w000001", "keys": ["Q7"]}],
+             **{"work:orthodoxwiki:3": {"is": "w000001"}})
+    assert titles(b) == {"Festal Letters": "w000001"} and "work_name:w000001:Festal Letters of Nicholas" in facts(b)
+
+
+def test_a_decision_beats_an_id():
+    known = [{"id": "w000001", "keys": ["Q7"]}, {"id": "w000002", "keys": ["Q8"]}]
+    records = [work(7, "One", NICHOLAS), work(8, "Two", NICHOLAS), page(5, "The Second", "wikidata:Q7")]
+    b = made(records, known, **{"work:orthodoxwiki:5": {"is": "w000002"}})
+    assert titles(b) == {"One": "w000001", "Two": "w000002"} and ("orthodoxwiki", "5") in ids(b, "w000002")
+
+
+def test_nobook_outlives_a_join():
+    records = [work(7, "One", NICHOLAS), work(8, "One again", NICHOLAS)]
+    known = made(records).new_works
+    b = made(records, known, **{"work:wikidata:Q7": {"nobook": True}, "work:wikidata:Q8": {"is": "w000001"}})
+    assert not titles(b) and not b.report["unused"]
+
+
+def test_two_people_with_one_library_id():
+    """Wikidata has such mistakes. They mustn't stop the build."""
+    b = made([LIBANIUS, EPHREM, holding(1, "Homilies", "wikidata:Q100", "n5"), holding(2, "Homilies", "wikidata:Q90", "n5")])
+    assert len(titles(b)) == 1 and len(facts(b, "authorship")) == 2
+
+
+def test_order_is_free():
+    records = [LIBANIUS, EPHREM, work(70, "A", NICHOLAS), work(8, "B", "wikidata:Q90"), work(9, "B", "wikidata:Q90", names=[["C", "la"]]),
+               holding(1, "X", "wikidata:Q100", "n5"), holding(2, "X : y", "wikidata:Q100", "n5"), holding(3, "C", "wikidata:Q90", "n9", "H"),
+               page(5, "A page", "wikidata:Q70")]
+    first = made(records)
+    for seed in range(5):
+        random.Random(seed).shuffle(records)
+        again = made(records)
+        assert again.records == first.records and again.new_works == first.new_works
+
+
+def test_decisions_are_checked():
+    for good in ({"is": "w000001"}, {"new": True}, {"nobook": True}):
+        curation.check("work:wikidata:Q1", good)
+    curation.check("work:id.loc.gov:n5 great lent", {"new": True})
+    for bad in ({}, {"is": "s000001"}, {"new": False}, {"is": "w000001", "new": True}, {"nobook": 1}):
+        refuse(lambda: curation.check("work:wikidata:Q1", bad), str(bad))
+    refuse(lambda: curation.check("work:ladder", {"new": True}), "no source")
+
+
+if __name__ == "__main__":
+    for name, test in list(globals().items()):
+        if name.startswith("test_"):
+            test()
+    print("works self-check OK")

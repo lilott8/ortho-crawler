@@ -185,6 +185,15 @@ def _check_person(ident: str, d: dict) -> None:
         raise ValueError("say who they are (is: an id like s000001), or new: true, or nobody: true")
 
 
+def _check_work(ident: str, d: dict) -> None:
+    """Which book something in a source is."""
+    if not re.fullmatch(r"[a-z.]+:\S.*", ident):
+        raise ValueError("a work needs a source and its id, like wikidata:Q1")
+    if len({"is", "new", "nobook"} & d.keys()) != 1 or d.get("new", True) is not True or \
+            d.get("nobook", True) is not True or "is" in d and not re.fullmatch(r"w\d{6}", str(d["is"])):
+        raise ValueError("say which book it is (is: an id like w000001), or new: true, or nobook: true")
+
+
 def _check_name(ident: str, d: dict) -> None:
     if not _is_saint_id(ident):
         raise ValueError("a name needs a saint id, like s000001")
@@ -242,7 +251,8 @@ _QID = re.compile(r"Q[1-9]\d*")
 _KINDS = {"saint": _check_item, "icon": _check_icon, "pair": _check_pair, "feast": _check_feast, "nofeast": _check_nofeast,
           "qid": _check_qid(), "owiki": _check_owiki, "orthocal": _check_qid(),
           "entry": _check_entry, "sainthood": _check_sainthood, "fact": _check_fact,
-          "name": _check_name, "person": _check_person, "place": _check_place, "source": _check_source, "checked": _check_checked}
+          "name": _check_name, "person": _check_person, "work": _check_work,
+          "place": _check_place, "source": _check_source, "checked": _check_checked}
 
 
 def check(key, decision) -> None:

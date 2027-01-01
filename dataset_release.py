@@ -270,9 +270,10 @@ async def run_dataset(db, out_dir: str, decisions_path: str, ids_path: str, vers
             os.path.join(out_dir, "datapackage.json")):
         raise ValueError(f"{out_dir} is not a release; it would be replaced")
     decisions, known = curation.load(decisions_path), saint_ids.load(ids_path)
+    works_path = saint_ids.works_path(ids_path)
     built = build(await db.all_saint_names(include_merged=True), await db.dataset_claims(),
                   await db.export_saints(), decisions, known, await db.audit_icons(),
-                  await db.source_records() if records is None else records)
+                  await db.source_records() if records is None else records, saint_ids.load(works_path, "w"))
     load(built.records, ":memory:").close()            # the hidden ones must be right too
     flagged = unsettled(built)
     if flagged:
@@ -300,6 +301,7 @@ async def run_dataset(db, out_dir: str, decisions_path: str, ids_path: str, vers
             fh.write(_changes(old, flat, merged, version))
         # The ids first: a release with ids that nobody wrote down would be worse than none.
         saint_ids.append(ids_path, built.new_ids)
+        saint_ids.append(works_path, built.new_works)
         old_dir = out_dir + ".old"
         shutil.rmtree(old_dir, ignore_errors=True)
         if os.path.exists(out_dir):
@@ -321,4 +323,4 @@ async def run_dataset(db, out_dir: str, decisions_path: str, ids_path: str, vers
         fh.write(_review(built))
     log.info("[dataset] %s: %d saint(s) released in %s; %d new id(s) in %s, commit them; "
              "%d calendar entries without a saint, see %s", version, len(flat), out_dir,
-             len(built.new_ids), os.path.dirname(os.path.abspath(ids_path)), len(built.report["unlinked"]), review)
+             len(built.new_ids) + len(built.new_works), os.path.dirname(os.path.abspath(ids_path)), len(built.report["unlinked"]), review)

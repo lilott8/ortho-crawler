@@ -39,6 +39,11 @@ def load(path: str, letters: str = "sp") -> List[dict]:
     return lines
 
 
+def works_path(ids_path: str) -> str:
+    """The works' ids are kept beside the people's."""
+    return os.path.join(os.path.dirname(os.path.abspath(ids_path)), "work_ids.jsonl")
+
+
 def append(path: str, lines: List[dict]) -> None:
     append_lines(path, lines)
 
