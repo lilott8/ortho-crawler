@@ -1,0 +1,36 @@
+<!doctype html><html lang=en><meta charset=utf-8><meta name=viewport content="width=device-width">
+<title>Origen pilot: review</title>
+<style>
+:root{color-scheme:light dark;--line:light-dark(#d8d3c8,#444);--soft:light-dark(#f6f3ec,#26241f);--dim:light-dark(#625c50,#b3ab9b)}
+body{font:17px/1.5 Georgia,serif;max-width:46rem;margin:0 auto;padding:1rem;background:light-dark(#fffdf8,#191814)}
+header{position:sticky;top:0;background:inherit;border-bottom:1px solid var(--line);padding:.6rem 0;display:flex;gap:1rem;align-items:center;flex-wrap:wrap}
+h1{font-size:1.2rem;margin:0}h2{font-size:1.1rem;margin:0}
+button,input,label,legend,.tags,figcaption,header{font-family:system-ui,sans-serif;font-size:.9rem}
+article{border-bottom:1px solid var(--line);padding:1.6rem 0}article.done{opacity:.6}
+.tags b{font-weight:500;border:1px solid var(--line);border-radius:1rem;padding:.1rem .6rem;margin-right:.4rem}
+figure{margin:.8rem 0}figcaption,.doubt{color:var(--dim)}blockquote{margin:.2rem 0;padding:.6rem .9rem;background:var(--soft)}
+fieldset{border:0;padding:0;display:flex;gap:1rem;flex-wrap:wrap;align-items:center}legend{margin-bottom:.3rem}
+.note{flex:1;min-width:10rem;padding:.3rem}textarea{width:100%;height:8rem}
+</style>
+<header><h1>Origen pilot: the soul's pre-existence and fall</h1><span id=count role=status></span><button id=copy>Copy my decisions</button></header>
+<p>Each card makes one claim. Read the passage, then say whether it shows that. “Not sure” is a good answer.
+<strong>Copy your decisions and paste them to Claude before you close this page:</strong> it may not remember them. You can do part of the list.</p>
+<!--CARDS-->
+<textarea id=out hidden readonly aria-label="Your decisions"></textarea>
+<script>
+const KEY='origen-pilot-1', cards=[...document.querySelectorAll('article:has(fieldset)')];
+let got=JSON.parse(localStorage.getItem(KEY)||'{}'), last=Date.now();
+// Time since the previous choice; a break of over 15 minutes isn't counted as reading.
+const save=()=>{localStorage.setItem(KEY,JSON.stringify(got));show()};
+function show(){let n=0;for(const c of cards){const g=got[c.dataset.id];c.classList.toggle('done',!!g?.status);if(g?.status)n++}
+ count.textContent=`${n} of ${cards.length} decided`}
+for(const c of cards){const id=c.dataset.id,note=c.querySelector('.note'),g=got[id];
+ if(g){note.value=g.note||'';if(g.status)c.querySelector(`[value=${g.status}]`).checked=true}
+ c.addEventListener('change',e=>{const d=got[id]??={};
+  if(e.target===note)d.note=note.value;
+  else{d.status=e.target.value;const s=Math.round((Date.now()-last)/1000);if(d.seconds===undefined&&s<900)d.seconds=s;last=Date.now()}
+  save()})}
+copy.onclick=async()=>{out.value=Object.entries(got).map(([id,d])=>JSON.stringify({id,...d})).join('\n');
+ try{await navigator.clipboard.writeText(out.value);copy.textContent='Copied'}catch{out.hidden=false;out.select();out.scrollIntoView()}};
+show();
+</script>
