@@ -783,12 +783,17 @@ class Site:
         if gone:
             raise ValueError(f"{gone} is gone from the database; reload and look again")
         why = "that would join two Wikidata ids" if d["status"] == curation.SAME else "they would still be one saint"
+
+        def named(o):                       # a pair needn't have a name
+            return o.get("name") or " = ".join(o["pair"])
         if key not in said:
-            raise ValueError(f"this goes against the answer {d['name']}: with both, {why}")
+            raise ValueError(f"this goes against the answer {named(d)}: with both, {why}")
+        # In the way: a ``same`` answer without which this one would hold.
         theirs = {main(x) for x in d["pair"]}
-        other = next((o["name"] for k, o in new.items() if k != key and k in held | said
-                      and theirs & {main(x) for x in o["pair"]}), None)
-        raise ValueError(f"{d['name']} can't be: {why}" + (f" (see the answer {other})" if other else ""))
+        other = next((named(o) for k, o in new.items() if k != key and k in held | said
+                      and o["status"] == curation.SAME and theirs & {main(x) for x in o["pair"]}
+                      and _holds(self._mains({j: v for j, v in new.items() if j != k}), d)), None)
+        raise ValueError(f"{named(d)} can't be: {why}" + (f" (see the answer {other})" if other else ""))
 
     def _mains(self, decisions: Dict[str, dict]):
         """Name or Wikidata id -> the row id of its main saint once ``decisions`` are carried

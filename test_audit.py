@@ -255,6 +255,32 @@ def test_pairs_are_quiet():
             logging.getLogger("ortho_scraper").removeHandler(handler)
 
 
+def test_pairs_without_a_name():
+    """As the approval page's older lines are. The refusal names the answer that is in the way."""
+    def bare(a, b, status="same"):
+        return {curation.pair_key(a, b): {"status": status, "pair": [a, b]}}
+    pionius = "Holy Martyr Pionius (250)"
+    with tempfile.TemporaryDirectory() as d:
+        s = site(d)
+        s.save(bare("Q1", "miracle", "different"))        # about Q1 too, and in nobody's way
+        s.save(bare("Q1", pionius))
+        refused(s, bare(pionius, "Q5"), f"(see the answer Q1 = {pionius})")
+        refused(s, bare(pionius, "miracle"), "against the answer Q1 = miracle")
+
+    with tempfile.TemporaryDirectory() as d:
+        s = site(d)
+        s.save(bare("Q1", pionius, "different"))
+        s.save(bare(pionius, "Q5"))
+        refused(s, bare("Q1", pionius), f"against the answer {pionius} = Q5")
+
+    with tempfile.TemporaryDirectory() as d:
+        s = site(d)
+        s.save(bare("Q1", "Nativity of Christ", "different"))
+        s.save(bare("Q1", pionius))
+        s.save(bare(pionius, "miracle"))
+        refused(s, bare("miracle", "Q1", "different"), f"(see the answer Q1 = {pionius})")
+
+
 def test_pairs_from_the_page():
     with tempfile.TemporaryDirectory() as d:
         s = site(d)
