@@ -195,13 +195,19 @@ async def _wikidata(config, db, http: Http, _) -> None:
     for i in range(0, len(people), PEOPLE_AT_ONCE):
         wanted |= await items_with(http, "|".join(f"P50={q}" for q in people[i:i + PEOPLE_AT_ONCE]))
         log.info("[books] asked for the works of %d/%d people.", min(i + PEOPLE_AT_ONCE, len(people)), len(people))
+    # A search may answer and leave some out. So what we have is read again, and the item itself says whose it is.
+    unfound = {r["value"]["ref"].split(":")[1] for r in await _rows(db, "wikidata")} - wanted
+    wanted |= unfound
     entities = await saint_life.fetch_entities(http, wanted, "claims|labels", "books", "|".join((*_LANGUAGES, *_ELSE)))
     named = await saint_life.fetch_entities(http, {t for e in entities.values() for t in _named(e)}, "labels", "books")
     pages, unknown = wikidata_works(entities, {q: ((e.get("labels") or {}).get("en") or {}).get("value", q) for q, e in named.items()})
     source = await db.upsert_source(name="wikidata", base_license=saint_life.LICENSE, attribution_template=None,
                                     requires_per_item_check=False, notes="Wikidata: lives, offices, ties and books.")
     # What wasn't answered keeps what we had.
-    await _store(db, "wikidata", source.source_id, pages, "CC0-1.0", {}, "Wikidata", {_wikidata_page(q) for q in wanted} - pages.keys())
+    keep = {_wikidata_page(q) for q in wanted} - pages.keys()
+    for where in (_wikidata_page(q) for q in unfound if not set(people) & set(saint_life.ids_of(entities.get(q, {}), "P50"))):
+        pages.pop(where, None)
+    await _store(db, "wikidata", source.source_id, pages, "CC0-1.0", {}, "Wikidata", keep)
     said = Counter(v["is"] for them in pages.values() for _, v in them)
     log.info("[books] Wikidata: %d of %d items read: %s. Types we don't know: %s.", len(pages), len(wanted),
              ", ".join(f"{n} {what}" for what, n in said.most_common()), ", ".join(f"{t} ({n})" for t, n in unknown.most_common(20)) or "none")

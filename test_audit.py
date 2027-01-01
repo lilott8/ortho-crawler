@@ -453,6 +453,10 @@ def books(folder, lines=(FAST, MAN), **decisions):
     s = site(folder, records=records, **decisions)
     s.topics_path = os.path.join(folder, "topics.jsonl")
     write_topics(s, lines)
+    s.questions_path = os.path.join(folder, "questions.jsonl")
+    with open(s.questions_path, "w", encoding="utf-8") as fh:
+        fh.writelines(json.dumps({"question": q, "topics": [t], "books": [b], "approved": False, "held_out": held}) + "\n" for q, t, b, held in (
+            ("Why we fast?", "Fasting", "wikidata:Q9", False), ("A secret?", "Incarnation", "wikidata:Q7", True)))
     return s
 
 
@@ -565,8 +569,28 @@ def test_writers():
         s.save({"person:orthodoxwiki:9": {"new": True, "wikidata": "Q777"}})
         assert s.current().qid[id_of(s, "Vladimir")] == "Q777"
         o = s.summary(0)["overview"]["books"]
-        assert (o["works"], o["authors"][0][1], o["score"]["of"], o["score"]["passed"], o["score"]["approved"]) == (5, 3, 25, 0, 0)
-        assert o["gender"] == {"unknown": 2} and o["without"] == ["t000001", "t000002"] and o["held_out"]["of"] == 0
+        assert (o["works"], o["authors"][0][1], o["score"]["of"], o["score"]["passed"], o["score"]["approved"]) == (5, 3, 1, 0, 0)
+        assert o["gender"] == {"unknown": 2} and o["without"] == ["t000001", "t000002"] and o["held_out"] == {"passed": 0, "of": 1}
+        assert "A secret?" not in json.dumps(s.summary(0))
+
+
+def test_damaged_questions():
+    """They say so on the front page, and everything else goes on."""
+    with tempfile.TemporaryDirectory() as d:
+        s = books(d, **approve(FAST, MAN))
+        assert s.summary(0)["overview"]["books"]["damaged"] is None
+        with open(s.questions_path, "a", encoding="utf-8") as fh:
+            fh.write('{"question": "Half a li')
+        got = s.summary(0)
+        assert "questions.jsonl, line 3: " in got["overview"]["books"]["damaged"] and queue(s, "work_topics") and not got["error"]
+        s.save({f"topic:{FAST['id']}": {"undo": True}})
+        with open(s.questions_path, encoding="utf-8") as fh:
+            whole = fh.readlines()[:2]
+        with open(s.questions_path, "w", encoding="utf-8") as fh:
+            fh.writelines(whole)
+        assert s.summary(0)["overview"]["books"]["damaged"] is None
+        write_topics(s, [MAN])
+        assert "no topic 'Fasting'" in s.summary(0)["overview"]["books"]["damaged"]
 
 
 def test_sample_of_books():

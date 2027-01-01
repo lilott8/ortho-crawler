@@ -205,21 +205,28 @@ async def run_stats(config, db) -> None:
 
 async def _report_questions(config, db) -> None:
     """How many of the questions in dataset/questions.jsonl our topics and books answer."""
-    path, lines = config.saints.curation_path, topics.load()
+    try:
+        lines = topics.load()
+        asked = topics.questions(lines)
+    except ValueError as exc:
+        log.error("  Questions: not counted. %s", exc)
+        return
+    path = config.saints.curation_path
     decisions = curation.load(path) if path else {}
     built = build(await db.all_saint_names(include_merged=True), await db.dataset_claims(), await db.export_saints(), decisions,
                   saint_ids.load(config.people.ids_path), (), await people_sources.records(config, db),
                   saint_ids.load(saint_ids.works_path(config.people.ids_path), "w"), lines)
     here = topics.approved(lines, decisions)
-    got = topics.score(topics.questions(), here, built.records)
+    got = topics.score(asked, here, built.records)
     held = [r for r in got.rows if r["held_out"]]
     log.info("  Questions: %d of %d answered, with %d of %d topics approved.", got.passed, got.of, len(here), len(lines))
     log.info("    Held out: %s", f"{sum(r['passed'] for r in held)} of {len(held)} answered." if held
              else "none; the owner has to write them, without showing them to whoever drafts topics.")
-    waiting = sum(not r["approved"] for r in got.rows)
+    rows = [r for r in got.rows if not r["held_out"]]         # the others stay unseen: whoever drafts topics may read this
+    waiting = sum(not r["approved"] for r in rows)
     if waiting:
-        log.info("    %d of the %d questions aren't approved by the owner yet, so the score is provisional.", waiting, len(got.rows))
-    for r in got.rows:
+        log.info("    %d of the %d questions aren't approved by the owner yet, so the score is provisional.", waiting, len(rows))
+    for r in rows:
         log.info("    %s %s [%s; %s]", "yes" if r["passed"] else "no ", r["question"], ", ".join(r["found"]) or "no topic",
                  f"book {r['book']}" if r["book"] else "no book")
 

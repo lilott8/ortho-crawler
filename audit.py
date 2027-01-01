@@ -83,7 +83,8 @@ class Model:
 
     def __init__(self, built: Built, decisions: Dict[str, dict], known: List[dict],
                  claims: List[dict], icons: List[dict], released: Dict[str, str],
-                 rows: Iterable[dict] = (), records: Iterable[dict] = (), lines: Iterable[dict] = ()):
+                 rows: Iterable[dict] = (), records: Iterable[dict] = (), lines: Iterable[dict] = (),
+                 questions: str = topics.QUESTIONS):
         self.built, self.decisions, self.known, self.icons = built, decisions, known, icons
         self.released = released
         now = saint_ids.current(known)
@@ -110,6 +111,11 @@ class Model:
         self.title = {c["id"]: c["title"] for c in self.by["commemoration"]}
         self.place = {p["id"]: p for p in self.by["place"]}
         self.lines = list(lines)            # every topic, also those nobody approved
+        self.questions, self.damaged = [], None
+        try:
+            self.questions = topics.questions(self.lines, questions)
+        except ValueError as exc:           # they only measure: everything else goes on
+            self.damaged = str(exc)
         self.works = {w["id"]: w["title"] for w in self.by["work"] if not w.get("merged_into")}
         self.called = {**{id_: p["name"] for id_, p in self.place.items()}, **self.works, **{t["id"]: t["name"] for t in self.lines}}
         self.own, self.kept, self.who = defaultdict(list), defaultdict(list), defaultdict(list)
@@ -358,7 +364,7 @@ class Model:
     def _asked(self) -> Dict[str, int]:
         """{name of a topic a question is about: that question's place}"""
         out = {}
-        for n, q in enumerate(topics.questions()):
+        for n, q in enumerate(self.questions):
             for name in q["topics"] if not q["held_out"] else ():
                 out.setdefault(name, n)
         return out
@@ -384,10 +390,10 @@ class Model:
 
     def book_overview(self, works: List[dict], rows: List[dict], samples: List[dict]) -> dict:
         here = topics.approved(self.lines, self.decisions)
-        score = topics.score(topics.questions(), here, self.built.records)
+        score = topics.score(self.questions, here, self.built.records)
         held = [r for r in score.rows if r["held_out"]]
         authors, used = Counter(a["person"] for w in works for a in w["by"]), {t["topic"] for w in works for t in w["topics"] if t["status"] in LIVE}
-        return {"works": len(works), "about": sum(any(t["status"] in LIVE for t in w["topics"]) for w in works), "authors": authors.most_common(15), "writers": len(authors),
+        return {"damaged": self.damaged, "works": len(works), "about": sum(any(t["status"] in LIVE for t in w["topics"]) for w in works), "authors": authors.most_common(15), "writers": len(authors),
                 "gender": Counter(self.saints[p]["gender"] for p in authors), "topics": Counter(t["state"] for t in rows),
                 "without": [t["id"] for t in rows if t["id"] not in used],
                 "score": {"passed": score.passed, "of": score.of, "approved": sum(r["approved"] for r in score.rows if not r["held_out"]),
@@ -608,7 +614,7 @@ class Site:
 
     def __init__(self, decisions_path: str, ids_path: str):
         self.decisions_path, self.ids_path, self.works_path = decisions_path, ids_path, saint_ids.works_path(ids_path)
-        self.topics_path = topics.PATH
+        self.topics_path, self.questions_path = topics.PATH, topics.QUESTIONS
         self.released_path = os.path.join(os.path.dirname(os.path.abspath(ids_path)), "released.txt")
         self.lock = threading.RLock()       # also held for every write to the decisions file
         self.data, self.model, self.error, self._built_from = None, None, None, None
@@ -622,7 +628,8 @@ class Site:
     def _files(self) -> tuple:
         def stamp(path):
             return (os.stat(path).st_mtime_ns, os.stat(path).st_size) if os.path.exists(path) else None
-        return tuple(map(stamp, (self.decisions_path, self.ids_path, self.works_path, self.released_path, self.topics_path)))
+        return tuple(map(stamp, (self.decisions_path, self.ids_path, self.works_path, self.released_path, self.topics_path,
+                                 self.questions_path)))
 
     def _try(self, decisions: Dict[str, dict], more_ids: Iterable[dict] = (), more_works: Iterable[dict] = ()) -> tuple:
         """(model, why it can't be released or None)"""
@@ -637,7 +644,7 @@ class Site:
         except ValueError as exc:
             error = str(exc)
         return Model(built, decisions, known + built.new_ids + works + built.new_works, claims, icons,
-                     dataset_release.read_released(self.released_path), saints, records, lines), error
+                     dataset_release.read_released(self.released_path), saints, records, lines, self.questions_path), error
 
     def current(self) -> Model:
         with self.lock:

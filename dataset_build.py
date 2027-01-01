@@ -581,6 +581,7 @@ def build(saints: List[dict], claims: List[dict], bios: List[dict],
     # On what terms each piece of evidence was had. Copies: some of it is a decision's own.
     sources = {s["id"]: s for s in dataset_sources.records(
         decisions, {e["source"] for f in facts.values() for e in f["evidence"]}
+        | {e["source"] for them in shelved.titles.values() for _, e in them}
         | {r["source"] for r in plain if r["record"] == "icon"})}
     for f in facts.values():
         f["evidence"] = [dataset_sources.filled(e, sources[e["source"]], f) for e in f["evidence"]]

@@ -192,11 +192,30 @@ def test_a_decision_beats_an_id():
     assert titles(b) == {"One": "w000001", "Two": "w000002"} and ("orthodoxwiki", "5") in ids(b, "w000002")
 
 
-def test_nobook_outlives_a_join():
+def test_nobook_takes_only_itself():
     records = [work(7, "One", NICHOLAS), work(8, "One again", NICHOLAS)]
     known = made(records).new_works
     b = made(records, known, **{"work:wikidata:Q7": {"nobook": True}, "work:wikidata:Q8": {"is": "w000001"}})
-    assert not titles(b) and not b.report["unused"]
+    assert titles(b).keys() == {"One again"} and not b.report["unused"]
+    records = [page(5, "About One", "wikidata:Q7"), work(7, "One", NICHOLAS)]
+    b = made(records, **{"work:orthodoxwiki:5": {"nobook": True}})
+    assert ids(b, titles(b)["One"]) == {("wikidata", "Q7")} and not b.report["unused"], "the page goes, the work stays"
+    b = made(records, **{"work:wikidata:Q7": {"nobook": True}})
+    assert not titles(b) and [u["ref"] for u in b.works.undecided] == ["orthodoxwiki:5"]
+
+
+def test_new_undoes_what_a_source_joined():
+    records = [page(5, "Another One", "wikidata:Q7"), work(7, "One", NICHOLAS)]
+    known = made(records).new_works
+    b = made(records, known, **{"work:orthodoxwiki:5": {"new": True}})
+    assert titles(b) == {"One": "w000001", "Another One": "w000002"} and not b.report["unused"]
+    assert ids(b, "w000001") == {("wikidata", "Q7")} and ids(b, "w000002") == {("orthodoxwiki", "5")}
+    # "Two books" about two items of Wikidata says nothing about the page of one of them.
+    b = made([*records, work(8, "One", NICHOLAS)], **{"work:wikidata:Q7": {"new": True}})
+    assert len(titles(b)) == 1 and not b.works.undecided and len({b.works.work_of[x] for x in ("wikidata:Q7", "orthodoxwiki:5")}) == 1
+    # An item that is no work by itself, as nobody here wrote it, still tells about the page.
+    b = made([page(5, "Didache", "wikidata:Q50"), work(50, "Didache", language="grc")], **{"work:orthodoxwiki:5": {"new": True}})
+    assert ids(b, "w000001") == {("wikidata", "Q50"), ("orthodoxwiki", "5")} and "work_language:w000001:grc" in facts(b)
 
 
 def test_two_people_with_one_library_id():

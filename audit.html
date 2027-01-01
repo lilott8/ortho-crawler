@@ -202,6 +202,7 @@ function overview() {
       h("div.row", {}, h("h2", {}, blocked ? "✕ The next release is blocked" : "✓ The next release would pass its checks"),
         h("a.push", { href: "#/release" }, "What would change")),
       D.error && h("p", {}, D.error.split("\n")[0]),
+      o.books.damaged && h("p", {}, "The questions can't be read, which stops no release: " + o.books.damaged),
       lost && h("p", {}, `${n(lost.items.length)} saints of the last release would disappear. `, h("a", { href: "#/todo/lost" }, "See who")),
       flagged && h("p", {}, `Nobody knows the license of ${flagged.items.join(" and ")}. `, h("a", { href: "#/sources" }, "Choose to show or hold them")),
       h("p.soft.small", {}, `Last release ${n(r.last)} saints, next ${n(r.next)}.`)),
@@ -247,6 +248,7 @@ function bookCard(card, b) {
 }
 function questionCard(card, b) {
   const s = b.score;
+  if (b.damaged) return card("Questions the books answer", "", h("p", {}, chip("critical", "can't be read"), " " + b.damaged));
   return card("Questions the books answer", "Only topics you approved and facts nobody doubts count.", h("div.hero", {}, `${n(s.passed)} of ${n(s.of)}`),
     s.approved < s.of && h("p", {}, chip("warning", "provisional"), ` ${n(s.of - s.approved)} of the ${n(s.of)} questions aren't approved by you yet (dataset/questions.jsonl).`),
     h("p.soft.small", {}, b.held_out.of ? `Held out: ${n(b.held_out.passed)} of ${n(b.held_out.of)}.` : "No held-out questions yet: ten are for you to write, without showing them to whoever drafts topics."),
@@ -751,7 +753,7 @@ async function workPage(id) {
       h("div.stack", {}, section("Who wrote it", rows(of("authorship"), f => [h("a", { href: "#/saint/" + f.person }, S[f.person]?.name ?? f.person), f.role !== "author" && ` · ${words(f.role)}`], "Nobody named.")),
         section("Other titles", rows(of("work_name"), f => [f.text, f.language && ` · ${f.language}`], "None.")),
         section("Language, date, kind", rows(of("work_language", "work_date", "work_kind"), f => f.says, "Unknown.")),
-        section("The same book in the sources", h("div", {}, b.refs.map(r => h("div.fact", {}, h("div", {}, r.ref), r.decided ? h("button.quiet", { onclick: () => undo("work:" + r.ref) }, "Undo") : b.refs.length > 1 ? h("button.quiet", { onclick: () => decide({ ["work:" + r.ref]: { new: true } }, "A book of its own") }, "Another book")
+        section("The same book in the sources", h("div", {}, b.refs.map((r, i) => h("div.fact", {}, h("div", {}, r.ref), r.decided ? h("button.quiet", { onclick: () => undo("work:" + r.ref) }, "Undo") : i > 0 ? h("button.quiet", { onclick: () => decide({ ["work:" + r.ref]: { new: true } }, "A book of its own") }, "Another book")
           : null))), !b.refs[0].decided && h("button.quiet.push", { onclick: () => sameBook("work:" + b.refs[0].ref, b.title, b.id) }, "Same as…")))));
 }
 

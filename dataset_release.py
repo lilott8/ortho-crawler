@@ -12,7 +12,7 @@ import os
 import re
 import shutil
 import sqlite3
-from collections import Counter
+from collections import Counter, defaultdict
 from typing import Collection, Dict, List, Optional, Set
 
 import curation
@@ -86,7 +86,9 @@ def _public(built: Built) -> List[dict]:
              and not (r["record"] == "commemoration" and r["id"] in gone)
              and not (r["record"] == "icon" and dataset_sources.standing(r, sources[r["source"]]) in ("no", "held"))]
     icons = {r["id"] for r in plain if r["record"] == "icon"}
-    works = _works(built, plain + facts, ids) | {""}        # most records are about none
+    called = _titles(built, facts, sources)
+    plain = [{**r, "title": called[r["id"]]} if r["record"] == "work" else r for r in plain]
+    works = {w for w in _works(built, plain + facts, ids) if called.get(w)} | {""}        # most records are about none
     out = [r for r in plain + why + facts if all(r[f] in ids for f in about if f in r)
            and (r["record"] != "depicts" or r["icon"] in icons)
            and (r["record"] != "work" or (r.get("merged_into") or r["id"]) in works) and r.get("work", "") in works]
@@ -103,6 +105,23 @@ def _works(built: Built, left: List[dict], people: Collection[str]) -> Set[str]:
     by = {r["work"] for r in built.records if r["record"] == "authorship"}
     return {r["work"] for r in left if "work" in r and (
         r["work"] not in by or r["record"] == "authorship" and r["person"] in people and r["status"] in ("imported", "accepted"))}
+
+
+def _titles(built: Built, left: List[dict], sources: Dict[str, dict]) -> Dict[str, Optional[str]]:
+    """{work: the title to release}: like ``_names``, one in the words of a source that is left, or None."""
+    fine = defaultdict(set)
+    for f in left:
+        if f["record"] == "work_name":
+            fine[f["work"]].add(f["text"])
+    named = {(r["work"], r["text"]) for r in built.records if r["record"] == "work_name"}
+    given = built.works.titles if built.works else {}
+
+    def of(r: dict) -> Optional[str]:
+        id_ = r.get("merged_into") or r["id"]
+        may = [text for text, e in given.get(id_, ()) if (text in fine[id_] if (id_, text) in named else
+               dataset_sources.standing(e, sources[e["source"]]) not in ("no", "held"))]
+        return r["title"] if id_ not in given or r["title"] in may else next(iter(may), None)
+    return {r["id"]: of(r) for r in built.records if r["record"] == "work"}
 
 
 def _names(built: Built, facts: List[dict], gone: Set[str]) -> Dict[str, Optional[str]]:
@@ -162,7 +181,7 @@ def disappeared(released: Dict[str, str], flat: Dict[str, dict], known: List[dic
     now = saint_ids.current(known)
 
     def explained(id_: str) -> bool:
-        final = saint_ids.final(known, id_)
+        final = saint_ids.final(now, id_)
         if final in flat or final in saints:
             return final in flat
         return (f"sainthood:{id_}" in decisions

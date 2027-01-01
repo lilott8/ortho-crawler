@@ -11,7 +11,7 @@ import json
 import os
 import re
 from collections import Counter
-from typing import Dict, Iterable, List, NamedTuple, Optional, Tuple
+from typing import Collection, Dict, Iterable, List, NamedTuple, Optional, Tuple
 
 import dataset
 import works as library
@@ -24,10 +24,28 @@ _FIELDS = {"id", "name", "meaning", "wordings", "title_words", "headings", *LINK
 _MORE = {"early works to 1800", "history", "history of doctrines", "christianity", "orthodox eastern church", "biblical teaching", "sermons"}
 
 
+def _read(path: str, fields: Collection[str]) -> List[Tuple[str, dict]]:
+    """(where it is, what it says) for each line. ValueError if one doesn't have just these fields."""
+    try:
+        with open(path, encoding="utf-8") as fh:
+            lines = [(f"{path}, line {n}", x) for n, x in enumerate(fh, 1) if x.strip()]
+    except (OSError, UnicodeDecodeError) as exc:
+        raise ValueError(f"{path} can't be read: {exc}") from None
+    out = []
+    for where, x in lines:
+        try:
+            line = json.loads(x)
+        except ValueError as exc:
+            raise ValueError(f"{where}: not JSON: {exc}") from None
+        if not isinstance(line, dict) or line.keys() != set(fields):
+            raise ValueError(f"{where}: needs these fields: {', '.join(sorted(fields))}")
+        out.append((where, line))
+    return out
+
+
 def load(path: str = PATH) -> List[dict]:
     """Every topic. ValueError if one can't be right: the owner edits this file by hand."""
-    with open(path, encoding="utf-8") as fh:
-        lines = [json.loads(x) for x in fh if x.strip()]
+    lines = [t for _, t in _read(path, _FIELDS)]
     ids, said = [t["id"] for t in lines], {}
 
     def need(ok, t: dict, what: str) -> None:
@@ -38,7 +56,6 @@ def load(path: str = PATH) -> List[dict]:
         need(said.setdefault(text, t["id"]) == t["id"], t, f"{text!r} belongs to {said[text]} already")
     for n, t in enumerate(lines):
         need(re.fullmatch(r"t\d{6}", t["id"]) and (not n or ids[n - 1] < t["id"]), t, "ids must be unique and in order")
-        need(t.keys() == _FIELDS, t, f"needs these fields: {', '.join(sorted(_FIELDS))}")
         need(re.fullmatch(r"[^.?!]+\.", t["meaning"]), t, "the meaning must be one sentence")
         for x in {library.plain(w) for w in (t["name"], *t["wordings"])}:
             once(t, x)
@@ -178,9 +195,27 @@ class Score(NamedTuple):
     rows: List[dict]            # {question, approved, held_out, found, book, passed}
 
 
-def questions(path: str = QUESTIONS) -> List[dict]:
-    with open(path, encoding="utf-8") as fh:
-        return [json.loads(x) for x in fh if x.strip()]
+_BOOK = re.compile(r"(wikidata:Q|orthodoxwiki:|id\.loc\.gov:)\w+")
+
+
+def questions(lines: List[dict], path: str = QUESTIONS) -> List[dict]:
+    """``lines``: every topic. ValueError, with the line, if a question can't be right."""
+    names, out = {t["name"] for t in lines}, []
+    for where, q in _read(path, ("question", "topics", "books", "approved", "held_out")):
+        def need(ok, what: str) -> None:
+            if not ok:
+                raise ValueError(f"{where}: {what}")
+        need(isinstance(q["question"], str) and q["question"].strip(), "question must be a text")
+        for field in ("topics", "books"):
+            need(isinstance(q[field], list) and q[field] and all(isinstance(x, str) for x in q[field]), f"{field} must be a list of texts")
+        for field in ("approved", "held_out"):
+            need(isinstance(q[field], bool), f"{field} must be true or false")
+        for name in q["topics"]:
+            need(name in names, f"there is no topic {name!r}")
+        for ref in q["books"]:
+            need(_BOOK.fullmatch(ref), f"{ref!r} is no book: say wikidata:Q1, orthodoxwiki:1 or id.loc.gov:1")
+        out.append(q)
+    return out
 
 
 def score(asked: Iterable[dict], topics: List[dict], records: List[dict]) -> Score:

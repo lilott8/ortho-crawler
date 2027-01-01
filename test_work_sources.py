@@ -129,6 +129,7 @@ class Net:
         self.items = {**copy.deepcopy(ITEMS), **{q: item(label) for q, label in LABELS.items()}, "Q607715": item("Jacob's Ladder"),
                       "Q50": item("Didache", ("P7819", "3"), types=("Q7725634",)), "Q317072": item("John", ("P244", "n1")),
                       "Q8018": item("Augustine", ("P244", "n2"))}
+        self.silent = ()       # what a search leaves out
         self.fail, self.asked, self.answers = set(), [], {
             "n1": ("John, Climacus, active 6th century", {"count": 1, "hits": [
                 hit(7, "John, Climacus, active 6th century. Ladder of divine ascent", ["John, Climacus, active 6th century"], "Asceticism.")]}),
@@ -150,7 +151,7 @@ class Net:
             what = params["srsearch"]
             if "search" in self.fail:
                 raise HttpError("down")
-            return {"query": {"search": [{"title": q} for q, e in self.items.items() if (
+            return {"query": {"search": [{"title": q} for q, e in self.items.items() if not ("P50" in what and q in self.silent) and (
                 "P7819" in e["claims"] if what.endswith("P7819") else any(
                     f"P50={s['mainsnak']['datavalue']['value']['id']}" in what.split(":")[1].split("|") for s in e["claims"].get("P50", ())))]}}
         ids = params["ids"].split("|")
@@ -204,6 +205,20 @@ async def _run():
             there = {r["value"]["ref"]: r["value"].get("incomplete") for r in await db.source_records() if r["kind"] == "holding"}
             assert there == {"id.loc.gov:7": None, "id.loc.gov:8": None, "id.loc.gov:9": True, "id.loc.gov:10": True}, there
             net.answers["n2"] = full
+            await ws.run_books(cfg, db, net, net)
+            assert await stored() == first
+            # A search that answers, but with nothing: each item we have is asked itself.
+            for net.silent in ({"Q36"}, set(net.items)):
+                await ws.run_books(cfg, db, net, net)
+                assert await stored() == first, "nothing found isn't nothing there"
+            gone, net.items["Q38"]["claims"]["P50"] = net.items["Q38"]["claims"]["P50"], net.items["Q39"]["claims"]["P50"][:0]
+            net.fail = {"Q38"}
+            await ws.run_books(cfg, db, net, net)
+            assert await stored() == first, "not answered"
+            net.fail = set()
+            await ws.run_books(cfg, db, net, net)
+            assert len(await stored()) == len(first) - 1, "answered: nobody of ours wrote it"
+            net.silent, net.items["Q38"]["claims"]["P50"] = (), gone
             await ws.run_books(cfg, db, net, net)
             assert await stored() == first
             del net.items["Q38"]["claims"]["P50"]

@@ -360,29 +360,53 @@ Facts, with their ids:
 | Wikidata works the library has too | about 19% | 136 of 897, 15% |
 | Writers with books only from the library | 20 or more | 28 |
 | OrthodoxWiki pages in Texts | 88 | 88: 8 joined to a work, the others wait |
-| Questions answered by imported facts | 12 | 12 |
-| With every right suggestion accepted | 20 | 19; 21 when three waiting pages are let in too |
-| Works with a topic | | 300 from a heading, 202 more only from their title |
-| A save on the site | under 5 s | 5.2 s, of which books are about 1.3 s |
+| Questions answered by imported facts | 12 | 8 |
+| With every right suggestion accepted | 20 | 13; 14 when three waiting pages are let in too |
+| Works with a topic | | 293 from a heading, 198 more only from their title |
+| A save on the site | under 5 s | 5.1 s, of which books are about 1.3 s |
 
 - The library gives at most 250 records for a name, so 12 busy names are incomplete (Aristides of Athens, Augustine, Boethius,
   C. S. Lewis, Jerome, John Chrysostom and others). That is the likely reason for 15% instead of 19%.
-- Accepting every suggestion, right or wrong, answers only 14: wrong ones push the right books down.
+- The score was 12 and 19 (21 with the three pages) before the review. Some topics had wordings taken from the questions
+  themselves ("God become a man", "three and one", "where should I start"), and "Introductions" took every book about the
+  Orthodox Church. Both are gone, and bare "fast", "Mary" and "pope" with them. A wording of three or more words that
+  people do say stayed, though it stands in a question: "pray without ceasing", "become like God", "after we die" and "six
+  days of creation". All topics approved in memory only:
+
+  | | Imported only | Right suggestions | Every suggestion |
+  |---|---|---|---|
+  | As committed | 8 | 13 | 10 |
+  | and three waiting pages let in | 8 | 14 | 11 |
+  | Without any wording of three or more words that stands in a question | 8 | 12 | 9 |
+  | and three waiting pages let in | 8 | 12 | 9 |
+- Accepting every suggestion, right or wrong, answers fewer: wrong ones push the right books down.
 - Most works: Matta El-Meskeen 98, C. S. Lewis 61, Augustine 53, Solzhenitsyn and Pelikan 44, Ambrose 43. Women among
   the 227 authors: 2.
-- Questions that fail even with right suggestions: 1, 2, 6, 10, 14, 23. 2 and 23 wait for a decision on a page. In 1, 6 and 10
-  no heading or title says what the expected books are about; 14 asks for "rules" but finds only Monastic life.
+- Questions that fail even with right suggestions: 1, 2, 3, 4, 6, 8, 10, 14, 18, 22, 23, 25. In 1, 3, 4, 8, 14, 18, 22, 23 and 25
+  the question's own words find no right topic ("why we fast", "God become a man"). In 6 and 10 no heading or title says what
+  the expected books are about. 2 waits for a decision on a page.
 - Not tested: Postgres, and a full second run of the library part.
+
+Known and left:
+
+- One record of the library under two author ids stops the run with a UNIQUE error. Today's data has none.
+- Nothing stops a release in which a work of an earlier release is missing; for saints something does.
+- `enrich` skips the page "Three Holy Children", which is in a category about Scripture, until a decision names it.
+- A work whose item Wikidata deleted or joined to another stays, as "no such item" looks like "not answered".
 
 ## Rulings made while building
 
 1. `work` has `merged_into`, like `person`.
 2. An anonymous work known only from a held source isn't released; `_public` decides, as `dataset.check` can't know.
 3. Works the library alone has stay when Wikidata later gets its first work of that writer.
-4. `nobook` wins over a join. An `is` decision ignores what the source says is the same.
+4. `nobook` takes out only the reference it is about; a work joined to it stays. An `is` decision ignores what the source says
+   is the same, and so does `new`, on either side. One exception: when the other side is no work by itself (nobody here
+   wrote it, nobody decided it), `new` leaves the two together, as Wikidata's facts about the Didache would be lost with
+   the page's decision, and "Two books" on two items says nothing about the page of one. If wrong: a page can't be parted from such an item.
 5. A title suggests by a topic's name and title words, never by its wordings. Novels (kind `other`) get no suggestions.
 6. A decision about a topic nobody approved waits, and isn't reported as unused.
-7. Who wrote what is part of a person's sign-off: writers already checked come back once.
+7. Who wrote what is part of a person's sign-off: a writer already checked comes back
+   whenever a run adds a book or changes one, not only the first time.
 8. The library is also asked about everybody a source calls a writer: 232 people, not 185. Costs 5 minutes a run.
 9. Only pages directly in Texts count; its subcategories are about the Bible and saints.
 10. A work whose author we lack goes to the same list as the Texts pages.
@@ -391,9 +415,14 @@ Facts, with their ids:
     Without this, crawling Texts gave Jesus and seven books another life. If wrong: a few lives stay as they were.
 13. Wikidata's volumes with no name but the Polish "całość" are no books (15, all Augustine's).
 14. Some title words are there because such a title plausibly suggests the topic (De mysteriis: Eucharist, Baptism;
-    resurrection: Death; rich man: Almsgiving). Some of them help a question. They only suggest, and no wording was changed to pass one.
+    resurrection: Death; rich man: Almsgiving). Some of them help a question. They only suggest.
+    Wordings are another matter: whoever drafted them had seen the questions, and some were copied from them. Those nobody
+    would say by themselves were taken out after the review. So the score of these 25 is flattering; only the held-out ones measure.
 15. What a book is about needs a source or a remark only for topics and levels; other facts by hand keep their rule.
 16. "Changed" topics and pairs with one title are found by the program; two works that only sound alike are joined on a book's page.
+17. A damaged `questions.jsonl` is named on the front page and in `stats`, but stops neither saving nor a release: it only measures.
+    A damaged `topics.jsonl` still stops both.
+18. A work is released under a title from a source that may be shown, or not at all.
 
 ## What is left for the owner
 

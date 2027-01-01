@@ -9,11 +9,11 @@ from __future__ import annotations
 
 import os
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, fields
 from datetime import timedelta
 from typing import Dict, List, Optional, Set
 
-from pyhocon import ConfigFactory
+from pyhocon import ConfigFactory, ConfigTree
 
 from orthocal import is_leap_year
 
@@ -673,12 +673,24 @@ def _load_books(conf) -> BooksConfig:
     return BooksConfig(enabled=bool(node.get("enabled", False)), sources=sources)
 
 
+def _check_database(conf: ConfigTree) -> None:
+    """A misspelled key must not open another database than the one meant."""
+    said = conf.get_config("database", {})
+    unknown = sorted(said.keys() - {f.name for f in fields(DatabaseConfig)})
+    if unknown:
+        raise ValueError(f"unknown setting database.{unknown[0]}; there are: "
+                         + ", ".join(f"database.{f.name}" for f in fields(DatabaseConfig)))
+    if str(said.get("backend", "")).lower() == "sqlite" and not said.get("path", None):
+        raise ValueError("database.path is missing: with sqlite it says which file to open")
+
+
 def load_config(path: str, overrides: Optional[dict] = None) -> Config:
     """``overrides``: dotted key -> value, used instead of what the file says."""
     conf = ConfigFactory.parse_file(path)
     for key, value in (overrides or {}).items():
         conf.put(key, value)
     _refuse_corrections(conf)
+    _check_database(conf)
 
     rl = conf.get_config("scraper.rate_limit", {})
     http = conf.get_config("scraper.http", {})

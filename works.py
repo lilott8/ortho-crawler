@@ -13,6 +13,7 @@ import json
 import re
 import unicodedata
 from collections import Counter, defaultdict
+from functools import lru_cache
 from typing import Collection, Dict, List, NamedTuple, Optional, Tuple
 
 import curation
@@ -36,6 +37,7 @@ class Works(NamedTuple):
     report: Dict[str, List[str]]
 
 
+@lru_cache(maxsize=100_000)
 def plain(text: str) -> str:
     """Words without case, accents or punctuation. Latin's j and v are i and u."""
     text = "".join(c for c in unicodedata.normalize("NFKD", text.casefold()) if not unicodedata.combining(c))
@@ -101,12 +103,18 @@ def gather(records: List[dict], place_of: Dict[str, str], known: List[dict], dec
         keys_of[saint_ids.final(now, id_)] += line["keys"]
     ruling = {ref: decisions[f"work:{ref}"] for ref in {*said, *shelf} if f"work:{ref}" in decisions}
     used, groups = {f"work:{ref}" for ref in ruling}, _Groups()
+
+    def apart(a: str, b: str) -> bool:
+        """What a person said is stronger than a source's word that the two are one: whom they put
+        with another work isn't held, what is no book takes nothing along, and a book of its own
+        leaves a work that is one without it."""
+        one, other = ruling.get(a, {}), ruling.get(b, {})
+        return bool({"is", "nobook"} & {*one, *other}) or "new" in one and bool("new" in other or authors([b]))
     for ref in {*said, *shelf}:
         groups.top(ref)
         for r in said.get(ref, ()):
             for other in r["value"].get("same", ()):
-                # Whom somebody put with another work isn't held by what a source says.
-                if other in said and not any("is" in ruling.get(x, ()) for x in (ref, other)):
+                if other in said and not apart(ref, other) and not apart(other, ref):
                     groups.join(ref, other)
     for ref, d in ruling.items():
         if "is" in d:
@@ -114,7 +122,8 @@ def gather(records: List[dict], place_of: Dict[str, str], known: List[dict], dec
             if not there:
                 used.discard(f"work:{ref}")
             for other in there:
-                groups.join(ref, other)
+                if "nobook" not in ruling.get(other, ()):
+                    groups.join(ref, other)
     families = sorted((sorted(family, key=_order) for family in groups.all()), key=lambda f: _order(f[0]))
     ruled = {family[0]: {k for ref in family for k in ruling.get(ref, ())} for family in families}
 

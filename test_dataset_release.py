@@ -12,6 +12,7 @@ import tempfile
 import curation
 import saint_ids
 from dataset_build import Built, _entry_id
+import works as library
 from dataset_release import _public, run_dataset
 from test_dataset_build import example
 
@@ -156,6 +157,26 @@ def test_works_of_released_people_only():
     ids, public = released(["calendar"])
     assert ids == {"w000003", "w000007"} and not [r for r in public if r["record"] == "person"]
     assert "w000007" not in released(["orthodoxwiki"])[0], "only a held source knew of it"
+
+
+def test_a_work_is_not_named_in_held_words():
+    def build(held, *more, **decisions):
+        sources = [{"record": "source", "id": s, "may_release": "unknown" if s in held else "yes", "show": False, "license": "x"} for s in ("wikidata", "orthodoxwiki")]
+
+        def seen(source):
+            return {"source": source, "locator": source, "retrieved": "2026-12-30", "license": "x"}
+
+        def fact(record, source, **fields):
+            return {"record": record, "work": "w000001", **fields, "status": "imported", "evidence": [seen(source)]}
+        titles = [("Their words", seen("orthodoxwiki")), ("Not this", seen("wikidata")), ("Other words", seen("wikidata"))]
+        works = library.Works([], [], [], {}, {}, {"w000001": titles[:len(titles) if not more else 1]}, [], (), {})
+        records = [*sources, {"record": "work", "id": "w000001", "title": "Their words"}, {"record": "work", "id": "w000002", "title": "Their words", "merged_into": "w000001"},
+                   fact("work_date", "wikidata", date="0330"), {**fact("work_name", "wikidata", text="Not this"), "status": "rejected"},
+                   fact("work_name", "wikidata", text="Other words")]
+        return [r["title"] for r in _public(Built(records, [], {}, works=works)) if r["record"] == "work"]
+    assert build([]) == ["Their words"] * 2
+    assert build(["orthodoxwiki"]) == ["Other words"] * 2, "another title, and not one somebody refused"
+    assert build(["orthodoxwiki"], "no other title") == [], "no title left, no work"
 
 
 def test_a_flagged_source_stops_the_release():

@@ -209,7 +209,7 @@ All configuration lives in a HOCON `.conf` file. See
 | `scraper.http.*` | Per-request timeout, retry count, and backoff base. Also used by `saints`, `enrich`, `life`, `calendar`, `oca` and `people`. |
 | `people.enabled` / `people.sources` | Whether `people` runs, and what it reads: `patristic`, `orthodoxwiki`, `wikidata`. Its speed is `saints.rate_limit`. |
 | `database.backend` | `"postgres"` or `"sqlite"`. |
-| `database.path` | **DB storage path** — SQLite database file (SQLite backend). |
+| `database.path` | **DB storage path** — SQLite database file. Required with the SQLite backend; an unknown `database.` key is refused. |
 | `database.host`/`port`/`name`/`user`/`password`/`pool_*` | PostgreSQL connection and pool sizing. |
 | `scraper.media.download_dir` | **File storage path** — directory for downloaded media. |
 
@@ -696,7 +696,7 @@ decision per line, is read at the start of every run, and Git keeps its history:
 | `qid:<display name>` | `qid` | Gives a needs-review saint a QID; its Wikidata facts load on the same run. |
 | `owiki:<page title>` | one of `qid`, `name` (a saint without a QID), `new`: true, `nobody`: true | Whom an OrthodoxWiki page is about: a saint we have, one we lack, or no saint. |
 | `person:<source>:<their id>` | one of `is`: a person id, `new`: true, `nobody`: true | Data set only: who somebody in a source is, such as `person:patristic.io:origen`. With `new`, `wikidata` can give their item. |
-| `work:<source>:<their id>` | one of `is`: a work id like `w000001`, `new`: true, `nobook`: true | Data set only: which book something in a source is, such as `work:wikidata:Q42191419`. |
+| `work:<source>:<their id>` | one of `is`: a work id like `w000001`, `new`: true, `nobook`: true | Data set only: which book something in a source is, such as `work:wikidata:Q42191419`. `new` undoes what a source joined; `nobook` takes out only this one. |
 | `topic:<topic id>` | `status`: `approved` or `rejected`, `says`: the hash of its line | Data set only: whether a topic counts. Made in `curate`. |
 | `orthocal:<commemoration>` | `qid` | Says a calendar entry *is* a saint you already have. It becomes another name of that saint. |
 | `entry:<commemoration>` | `saints`: ids like `s000001` or `p000001`, may be empty; `occasion` | Data set only: whom a calendar entry is about, when it names several people or an event. |

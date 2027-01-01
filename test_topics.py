@@ -149,11 +149,37 @@ def test_score():
 
 
 def test_the_questions():
-    lines = topics.questions()
+    lines = topics.questions(topics.load())
     assert len([q for q in lines if not q["held_out"]]) == 25
-    for q in lines:
-        assert q.keys() == {"question", "topics", "books", "approved", "held_out"} and q["topics"] and q["books"], q
-        assert all(re.fullmatch(r"(wikidata:Q|orthodoxwiki:|id\.loc\.gov:)\w+", b) for b in q["books"]), q
+
+    def load(text):
+        with tempfile.NamedTemporaryFile("w", suffix=".jsonl") as fh:
+            fh.write(text)
+            fh.flush()
+            return topics.questions(ALL, fh.name)
+    good = {"question": "Why?", "topics": [GOD["name"]], "books": ["wikidata:Q1", "orthodoxwiki:2", "id.loc.gov:3"], "approved": False, "held_out": True}
+    assert load(json.dumps(good) + "\n\n") == [good]
+    for bad, why in (({"topics": ["Nothing like it"]}, "no topic 'Nothing like it'"), ({"books": ["Q1"]}, "'Q1'"), ({"books": "wikidata:Q1"}, "books"),
+                     ({"approved": "no"}, "approved"), ({"held_out": 0}, "held_out"), ({"question": " "}, "question"), ({"topics": []}, "topics"),
+                     ({"books": [1]}, "books"), ({"more": 1}, "fields")):
+        said = refuse(lambda: load(json.dumps(good) + "\n" + json.dumps({**good, **bad})), why)
+        assert ".jsonl, line 2: " in said and why in said, said
+    for text in ('{"question": ', "[1]", json.dumps({k: v for k, v in good.items() if k != "books"})):
+        assert ", line 1: " in refuse(lambda: load(text), text)
+    assert "nowhere.jsonl" in refuse(lambda: topics.questions(ALL, "/nowhere.jsonl"), "no file")
+    assert ", line 1: " in refuse(lambda: topics.load(topics.QUESTIONS), "no topics") and "nowhere" in refuse(lambda: topics.load("/nowhere"), "")
+
+
+def test_words_that_mean_something_else():
+    lines = topics.load()
+    names = {t["id"]: t["name"] for t in lines}
+    for question, want in (("How do I find peace?", []), ("Who was Mary of Egypt?", []), ("How does prayer work?", ["Prayer"]), ("What did Pope Leo write?", []),
+                           ("What is the work of a bishop?", ["Bishops"]), ("Who was Saint Sophia?", ["Saints"]), ("How fast can I read it?", []), ("Who was the Mother of God?", ["Theotokos", "God"])):
+        assert [names[t] for t in topics.find(question, lines)] == want, (question, [names[t] for t in topics.find(question, lines)])
+    for title in ("The Life of Mary of Egypt", "Pope Leo's letters", "Peace in our time", "His life and work", "Against Marcion", "Adversus Marcionem"):
+        assert not topics.of_title([title], lines), (title, topics.of_title([title], lines))
+    ids = {n: i for i, n in names.items()}
+    assert lines[int(ids["Apokatastasis"][1:]) - 1]["caution"]
 
 
 def test_decisions_are_checked():
@@ -167,7 +193,7 @@ def test_the_file():
     lines = topics.load(os.path.join(HERE, "topics.jsonl"))
     assert 100 <= len(lines) <= 150
     ids = {t["name"]: t["id"] for t in lines}
-    assert {name for q in topics.questions() for name in q["topics"]} <= ids.keys(), "every question has its topic"
+    assert {name for q in topics.questions(lines) for name in q["topics"]} <= ids.keys(), "every question has its topic"
     for name in ("Theoria", "Theosis"):
         assert ids["Prelest"] in lines[int(ids[name][1:]) - 1]["caution"], name
 
