@@ -219,10 +219,10 @@ def make_server(items: List[dict], decisions_path: str, port: int,
                 if self.path == "/move":
                     site.move(body["fact"], body["to"])
                     return self._json(200, {})
-                site.save(body.get("decisions", {}), body.get("add", []))
+                before = site.save(body.get("decisions", {}), body.get("add", []))
             except (ValueError, KeyError, TypeError, AttributeError) as exc:
                 return self._json(400, {"error": str(exc)})
-            self._json(200, {})
+            self._json(200, {"before": before})
 
         def _run(self) -> None:
             try:

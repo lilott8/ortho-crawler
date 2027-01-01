@@ -20,6 +20,7 @@ import curation
 import dataset_build
 import dataset_release
 import dataset_sources
+import dedupe
 import saint_ids
 import topics
 from dataset import FACTS, combinable, digest, fact_key, moved
@@ -32,9 +33,9 @@ LIVE = ("imported", "accepted")
 SAID = (*LIVE, "disputed")              # what a release would say; not what is only suggested
 # Where a calendar is only known as a tradition, no church is named.
 _NO_CHURCH = {"eastern_orthodox", "slavic_tradition", "greek_tradition"}
-# What this page may write. App approvals and pairs go through the approval page.
+# What this page may write. App approvals go through the approval page.
 _MAY_SAVE = {"owiki", "person", "entry", "sainthood", "fact", "name", "place", "checked", "feast", "nofeast", "source",
-             "work", "topic"}
+             "work", "topic", "pair"}
 
 
 # --- Icons: signed off like saints, each on its own page ---
@@ -538,6 +539,7 @@ class Model:
         kept_by = Counter(("slavic_tradition" in s["churches"], "greek_tradition" in s["churches"])
                           for s in confirmed)
         return {
+            "joins": sum(map(len, dedupe.decided(self.rows, self.decisions))),     # decided, database not changed yet
             "sainthood": Counter(s["sainthood"] for s in saints),
             "state": Counter(s["state"] for s in confirmed),
             "fields": [{"id": f, "title": t, "have": sum(f not in s["missing"] for s in confirmed)}
@@ -688,9 +690,10 @@ class Site:
         finally:
             self.lock.release()
 
-    def save(self, entries: Dict[str, dict], add: Iterable[dict] = ()) -> None:
+    def save(self, entries: Dict[str, dict], add: Iterable[dict] = ()) -> Dict[str, dict]:
         """Write decisions, and new facts (``add``), if a release could still be made with
-        them. ValueError if not."""
+        them. ValueError if not. Returns what each key said before (``{"undo": True}``: nothing);
+        saving that takes this save back."""
         with self.lock:
             before = self.current()
             entries = {k: dict(v) for k, v in entries.items()}
@@ -722,9 +725,11 @@ class Site:
                     sid = key[len("checked:"):]
                     if sid not in before.people or d["facts"] != before.check_of(sid):
                         raise ValueError("this saint changed since you opened the page; reload and look again")
-                    entries[key] = {"facts": d["facts"], "on": date.today().isoformat()}
+                    entries[key] = {"facts": d["facts"], "on": d.get("on") or date.today().isoformat()}
             decisions = {**before.decisions, **entries}
             decisions = {k: d for k, d in decisions.items() if not d.get("undo")}
+            self._joinable(decisions, [d["pair"] for k, d in entries.items()
+                                       if k.startswith("pair:") and d.get("status") == curation.SAME])
             # An id must be written down before anything names it, or it could go to somebody else.
             named = set(re.findall(r"\b[spw]\d{6}\b", json.dumps(entries)))
             first, works = ([] if named.isdisjoint(line["id"] for line in new) else new
@@ -739,6 +744,38 @@ class Site:
             saint_ids.append(self.works_path, works)
             curation.append(self.decisions_path, entries)
             self.model, self.error, self._built_from = after, error, self._files()
+            return {k: self._earlier(k, before.decisions.get(k), after) for k in entries}
+
+    @staticmethod
+    def _earlier(key: str, d: Optional[dict], after: Model) -> dict:
+        """What to save to get ``d`` back. A sign-off or topic answer about what has changed since
+        would be refused, so there is nothing to return to."""
+        kind, _, ident = key.partition(":")
+        stale = d is None \
+            or kind == "checked" and (ident not in after.people or d["facts"] != after.check_of(ident)) \
+            or kind == "topic" and d["says"] not in {digest(t) for t in after.lines if t["id"] == ident}
+        return {"undo": True} if stale else dict(d)
+
+    def _joinable(self, decisions: Dict[str, dict], same: List[List[str]]) -> None:
+        """ValueError unless the database could make each of these pairs one saint."""
+        if not same:
+            return
+        claims = [c for c in self.data[1] if c["field"] == "feast_day"]
+        rows = dedupe.carried_out(self.data[0], *dedupe.decided(self.data[0], decisions), claims)
+        by_id = {r["id"]: r for r in rows}
+        find = {k: r for r in rows for k in (r["qid"], r["canonical_name"]) if k}
+
+        def main(name):
+            if name not in find:
+                raise ValueError(f"{name} is gone from the database; reload and look again")
+            row = find[name]
+            while row["merged_into"]:
+                row = by_id[row["merged_into"]]
+            return row
+
+        for a, b in same:
+            if main(a) is not main(b):
+                raise ValueError(f"{a} and {b} can't be joined: that would join two Wikidata ids")
 
     def combine(self, keep: str, others: List[str]) -> None:
         """Say that ``others`` are the fact ``keep`` in other words."""

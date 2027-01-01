@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import http.client
 import json
+import logging
 import os
 import re
 import tempfile
@@ -29,6 +30,7 @@ ICON = {"uri": "http://x/a", "title": "Icon", "description": None, "license": "P
 
 def site(folder, released="", records=(), **decisions):
     saints, claims, bios, given = example()
+    saints = [{"alt_names": [], "feast_day": [], **r} for r in saints]      # as the database gives them
     path = os.path.join(folder, "d.jsonl")
     curation.append(path, {**given, **decisions})
     s = audit.Site(path, os.path.join(folder, "ids.jsonl"))
@@ -176,6 +178,92 @@ def test_blocked_release_can_be_edited():
         s.save({"name:s000001": {"name": "Still editable"}})
         s.save({"fact:name:s000001:X": {"undo": True}})
         assert s.summary(0)["error"] is None
+
+
+def test_before():
+    """A save says what it replaced, and saving that brings it back."""
+    with tempfile.TemporaryDirectory() as d:
+        s = site(d)
+        sid = id_of(s, "Nicholas")
+        name = f"name:{sid}"
+        assert s.save({name: {"name": "A"}}) == {name: {"undo": True}}
+        before = s.save({name: {"name": "B"}})
+        assert before == {name: {"name": "A"}}
+        s.save(before)
+        assert s.current().saints[sid]["name"] == "A"
+        s.save({name: {"undo": True}})
+        assert s.save({name: {"undo": True}}) == {name: {"undo": True}}, "nothing to take back is no error"
+
+        kept = {"record": "veneration", "person": sid, "church": "oca", "veneration": "venerated",
+                "evidence": [{"source": "oca.org", "locator": "https://x", "retrieved": "2026-12-30"}]}
+        key = f"fact:{fact_key(kept)}"
+        assert s.save({}, [kept]) == {key: {"undo": True}}
+        before = s.save({key: {"undo": True}})
+        assert before == {key: {"record": kept}}
+        s.save(before)
+        assert curation.load(s.decisions_path)[key] == {"record": kept}
+
+        # A sign-off comes back only while what it saw is still what is said.
+        mark = f"checked:{sid}"
+        curation.append(s.decisions_path, {mark: {"facts": s.current().check_of(sid), "on": "2026-12-01"}})
+        before = s.save({mark: {"undo": True}})
+        s.save(before)
+        assert curation.load(s.decisions_path)[mark] == before[mark], "with its day"
+        s.save({name: {"name": "C"}})
+        assert s.save({mark: {"facts": s.current().check_of(sid)}}) == {mark: {"undo": True}}
+
+        # An OrthodoxWiki page: said with our id, kept in the import's words.
+        s.feed(*s.data[:4], [rec(OW, "page", {"page": 7, "title": "Who", "class": "likely", "days": [],
+                                             "opening": "", "leads": []})])
+        page_key = "owiki:Who"
+        assert s.save({page_key: {"is": sid}}) == {page_key: {"undo": True}}
+        before = s.save({page_key: {"nobody": True}})
+        assert before == {page_key: {"qid": "Q1"}}
+        s.save(before)
+        assert curation.load(s.decisions_path)[page_key] == {"qid": "Q1"}
+
+    with tempfile.TemporaryDirectory() as d:
+        s = books(d)
+        line = s.current().lines[0]
+        key = f"topic:{line['id']}"
+        yes = {"status": "approved", "says": digest(line)}
+        assert s.save({key: yes}) == {key: {"undo": True}}
+        before = s.save({key: {**yes, "status": "rejected"}})
+        assert before == {key: yes}
+        s.save(before)
+        write_topics(s, [{**FAST, "name": "Fasts"}, MAN])
+        assert s.save({key: {"undo": True}}) == {key: {"undo": True}}, "the topic has changed since"
+
+
+def test_pairs_from_the_page():
+    def pair(a, b, status="same"):
+        return {curation.pair_key(a, b): {"status": status, "name": f"{a} = {b}", "pair": [a, b]}}
+
+    quiet = logging.getLogger("ortho_scraper.dedupe")      # it warns of the pairs refused here
+    level = quiet.level
+    quiet.setLevel(logging.ERROR)
+    with tempfile.TemporaryDirectory() as d:
+        s = site(d)
+        pionius = "Holy Martyr Pionius (250)"
+
+        def joins():
+            return s.summary(0)["overview"]["joins"]
+        assert joins() == 0
+        refused(s, pair("Q1", "Nobody"), "gone")
+        refused(s, pair("Q1", "Q5"), "two Wikidata ids")
+        first = pair("Q1", pionius)
+        before = s.save(first)
+        assert before == {k: {"undo": True} for k in first} and joins() == 1
+        refused(s, pair(pionius, "Q5"), "two Wikidata ids")
+
+        apart = s.save(pair("Q1", pionius, "different"))
+        assert apart == first and joins() == 0
+        s.save(apart)
+        assert joins() == 1
+        s.save(before)
+        assert joins() == 0 and not curation.load(s.decisions_path).keys() & first.keys()
+        s.save(pair("Q1", "Q5", "different"))
+    quiet.setLevel(level)
 
 
 def test_kept_between_saves():
@@ -775,7 +863,7 @@ def test_server():
         assert call("POST", "/save", name, Origin="http://evil.example")[0] == 403
         for bad in ({}, [], {"decisions": []}, {"decisions": {"name:x": 1}}):
             assert call("POST", "/save", bad)[0] == 400, bad
-        assert call("POST", "/save", name)[0] == 200
+        assert call("POST", "/save", name) == (200, {"before": {f"name:{sid}": {"undo": True}}})
         assert call("GET", f"/saint/{sid}")[1]["name"] == "Zoë <b>"
         assert call("GET", "/saint/s000500")[0] == 404
 
