@@ -66,6 +66,38 @@ Set `database.backend` to `"postgres"` or `"sqlite"`.
   psql orthodoxwiki -f schema.postgres.sql
   ```
 
+## Quick start
+
+After [setup](#setup), open the site:
+
+```sh
+./.venv/bin/python main.py curate      # http://127.0.0.1:8765, Ctrl-C to stop
+```
+
+1. **Runners**: press Start on a job, or on "Run all" for every job the config file has on.
+   Import people and books before you sign anything off.
+2. **Overview**: "Continue" opens the next thing to decide. Each answer button shows its key.
+3. **Approve for the app**: choose the saints and icons the app gets.
+4. Commit `decisions.jsonl` and `dataset/saint_ids.jsonl`: your answers can't be rebuilt.
+
+To run crawlers from a terminal or cron instead:
+
+```sh
+./.venv/bin/python main.py all                             # every enabled job, once
+./.venv/bin/python main.py wiki                            # only one
+./.venv/bin/python main.py saints --set saints.enabled=true
+./.venv/bin/python main.py all --loop 6h                   # again 6 hours after each pass
+```
+
+`scraper.conf` has every source but `wiki` off: set its `enabled` to `true`, or use `--set` as
+above for one run. A job's own Start on the Runners page does that for you; "Run all" skips what is
+off. Icons also need a source switched on under `icons.sources`. Don't run crawlers in both places
+at once, and restart the site after a terminal run.
+
+More: [every command](#usage), [the site](#audit-the-data-set-curate),
+[Runners](#run-everything-from-the-site-runners), [releasing the data set](#the-data-set-dataset),
+[exporting for the app](#choosing-and-exporting-the-apps-catalog).
+
 ## Usage
 
 Each thing the scraper can do is its own subcommand — `wiki`, `icons`,
