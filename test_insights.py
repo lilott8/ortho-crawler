@@ -147,6 +147,27 @@ def test_disputes():
         s.save(left)
         assert not queue(s, "disputed") and s.current().saints[john]["disputed"] == 2, "left as it is on purpose"
 
+    # A date and a more exact one can both be right.
+    with tempfile.TemporaryDirectory() as d:
+        s = with_saints(d, [BAPTIST], events=[("John the Baptist", f'{{"kind": "birth", "date": "{date}"}}') for date in ("0304", "0304-05-01", "0310")])
+        x, = asked_about(s).values()
+        year, exact, other = (next(f["id"] for f in x["facts"] if f["date"] == date) for date in ("0304", "0304-05-01", "0310"))
+        assert x["agree"] == {year: [exact], exact: [year], other: []} and not any(x["still"].values())
+        s.save({f"fact:{f}": {"status": status, "note": "x"} for f, status in ((year, "accepted"), (exact, "accepted"), (other, "rejected"))})
+        assert not queue(s, "disputed") and {fact_key(f): f["status"] for f in s.current().by["life_event"]}[exact] == "accepted"
+
+    # A year says nothing about two places: they are asked again.
+    with tempfile.TemporaryDirectory() as d:
+        places = [f'{{"kind": "birth", "place": {{"wikidata": "Q{n}", "name": "Town {n}"}}}}' for n in (90, 91)]
+        s = with_saints(d, [BAPTIST], events=[*events[:2], *(("John the Baptist", e) for e in places)])
+        x, = asked_about(s).values()
+        right, wrong = (next(f["id"] for f in x["facts"] if f.get("date") == date) for date in ("0304", "0310"))
+        towns = [f["id"] for f in x["facts"] if f.get("place")]
+        assert x["agree"][right] == [] and x["still"][right] == towns and len(towns) == 2
+        s.save({f"fact:{right}": {"status": "accepted", "note": "x"}, f"fact:{wrong}": {"status": "rejected", "note": "x"},
+                **{f"fact:{f}": {"undo": True} for f in towns}})
+        assert [f["id"] for f in asked_about(s)[x["id"]]["facts"]] == towns
+
     # One that somebody added, and that an import contradicts: both are asked, and it stays whole.
     with tempfile.TemporaryDirectory() as d:
         s = with_saints(d, [BAPTIST], events=events[:1])

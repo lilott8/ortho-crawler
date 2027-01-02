@@ -185,6 +185,7 @@ function answer(kind, id, decisions, said) {
   return true;
 }
 function sendBack(item, reason) {
+  sendBack.count = (sendBack.count ?? 0) + 1;
   const r = { item, reason }, here = show.question === `${item.kind} ${item.id}` && show.at === location.hash;
   refusals.set(`${item.kind} ${item.id}`, r);
   if (here) $("main").prepend(whyRefused(r)); else comeNext(item);
@@ -653,7 +654,7 @@ function addFact(sid, record, preset = {}) {
 const evidence = f => h("p.soft.small", {}, f.evidence.map((e, i) => [i ? " · " : "", e.supports === false ? "against: " : "", /^https?:\S* /.test(e.locator) ? cited(e) : out(e.locator, e.source), ` ${e.retrieved}`, e.license === "unknown" && [" ", chip("undecided", "license unknown")]]));
 const about = f => [f.note && h("p.small", {}, "Note: ", linked(f.note)), f.arrived.map(a => h("p.small", {}, "Moved here from ", linked(a.saint)))];
 const actions = (f, whose) => h("div.row", {}, f.status !== "accepted" && chip(f.status), f.status === "accepted" && chip("accepted", "checked"), whose?.(f),
-  f.by_hand ? h("button.quiet", { onclick: () => undo(f.decided) }, "Remove") : f.decided ? h("button.quiet", { onclick: () => undo(f.decided, f.undo) }, "Undo")
+  f.by_hand ? [f.unruled && h("button.quiet", { onclick: () => undo(f.decided, f.unruled) }, "Undo"), h("button.quiet", { onclick: () => undo(f.decided) }, "Remove")] : f.decided ? h("button.quiet", { onclick: () => undo(f.decided, f.undo) }, "Undo")
     : [f.status === "suggested" && f.record !== "work_topic" && h("button.quiet", { onclick: () => decide({ ["fact:" + f.id]: { status: "accepted", note: "Checked: the source says so" } }, "Right") }, "Right"), h("button.quiet", { onclick: () => rule(f, "disputed") }, "Dispute"), h("button.quiet", { onclick: () => rule(f, "rejected") }, "Reject")]);
 const drawFact = (f, says, whose) => h(`div.fact.${f.status}`, {}, h("div", {}, h("div.says", {}, says), about(f), evidence(f)), actions(f, whose));
 
@@ -932,8 +933,8 @@ async function past(args) {
   const find = h("input", { type: "search", placeholder: "Search", "aria-label": "Search", value: args.q ?? "", oninput: draw }), who = select(["by hand", "automatic"], "", "Everybody");
   who.addEventListener("input", draw);
   const label = x => { const id = x.key.match(/[sp]\d{6}/)?.[0]; const w = x.key.match(/w\d{6}/)?.[0], t = x.key.match(/t\d{6}/)?.[0]; return id && S[id] ? `${S[id].name}: ` : [W[w]?.title, TOPIC[t]?.name].filter(Boolean).map(y => y + ": ").join(""); };
-  const what = x => x.decision.undo ? "withdrawn" : x.decision.moved_to ? `moved to ${nameOf("saint", x.decision.moved_to)}` : x.decision.same_as ? `same as ${x.decision.same_as}` : x.decision.record ? "added" : x.decision.facts ? `${Object.keys(x.decision.facts).length} facts signed off`
-    : Object.entries(x.decision).filter(([k]) => k !== "auto").map(([k, v]) => `${k}: ${Array.isArray(v) ? v.join(", ") || "none" : v}`).join(" · ");
+  const what = x => x.decision.undo ? "withdrawn" : x.decision.moved_to ? `moved to ${nameOf("saint", x.decision.moved_to)}` : x.decision.same_as ? `same as ${x.decision.same_as}` : x.decision.record && !x.decision.status ? "added" : x.decision.facts ? `${Object.keys(x.decision.facts).length} facts signed off`
+    : Object.entries(x.decision).filter(([k]) => !["auto", "record"].includes(k)).map(([k, v]) => `${k}: ${Array.isArray(v) ? v.join(", ") || "none" : v}`).join(" · ");
   function draw() {
     const w = fold(find.value).split(/\s+/).filter(Boolean);
     const rows = lines.filter(x => (!who.value || !!x.decision.auto === (who.value === "automatic")) && w.every(t => fold(x.key + label(x) + JSON.stringify(x.decision)).includes(t)));

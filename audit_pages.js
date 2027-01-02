@@ -29,16 +29,20 @@ function joinCard() {
     waits > 0 && h("div.row", {}, h("span", {}, `${n(waits)} ${waits === 1 ? "name waits" : "names wait"} to be joined or separated in the database, as you decided.`), h("button.main", { onclick: joinNow }, JOIN)),
     waits > 0 && h("p.soft.small", {}, "This also joins names that are clearly one saint. “Separate” on a saint's page takes a join back; U doesn't."));
 }
+addEventListener("hashchange", () => { joinNow.said = null; });      // told once; before the next page is drawn
 async function joinNow() {
   if (busy) return;
   busy = true; document.body.style.cursor = "progress"; joinNow.said = null;
+  const refused = sendBack.count;
   let sent = false;
   try {
     toast("Working on the database…");
-    await outbox.settled(); sent = true;
-    joinNow.said = (await call("/apply", {})).message;
-    outbox.forget();
-    await readAgain().then(() => toast(joinNow.said), () => {});
+    await outbox.settled();
+    if (sendBack.count !== refused) return toast("Nothing was joined: an answer came back and needs another look. The “refused” link at the top leads to it. Then press this again.", true);
+    sent = true;
+    const { message } = await call("/apply", {});
+    joinNow.said = message; outbox.forget();
+    await readAgain().then(() => toast(message), () => {});
   } catch (e) {
     if (sent && !(e.status < 500)) outbox.forget();         // some of it may be done
     toast(e.status === 409 ? "A run is writing saints, so nothing was joined yet. Nothing is lost: your answers are saved. Press it again when the run is done."
@@ -53,13 +57,19 @@ function disputePage(id) {
   if (!d) return gone("dispute", id, "This isn't asked any more. ", h("a", { href: "#/saint/" + sid }, "Everything about " + nameOf("saint", sid)));
   const s = S[d.saint], told = f => words(f.says.split(" · ").slice(1).join(" · ")) || words(f.kind);
   // The whole question in one answer. What a decision says besides the ruling stays in it: of a fact added by hand, the fact.
-  const rule = (ruling, said) => answer("dispute", id, Object.fromEntries(d.facts.map(f => [f.decided ?? "fact:" + f.id, { ...d.rest[f.id], ...ruling(f) }])), said);
-  const pick = right => rule(f => f.id === right.id ? { status: "accepted", note: `Checked: the right one of ${d.facts.length}` } : { status: "rejected", note: `Checked: ${told(right)} is right` }, told(right) + " is right");
+  // Also where there is no ruling (null): an earlier one on that fact goes.
+  const rule = (ruling, said) => answer("dispute", id, Object.fromEntries(d.facts.map(f => { const e = { ...d.rest[f.id], ...ruling(f) }; return [f.decided ?? "fact:" + f.id, Object.keys(e).length ? e : { undo: true }]; })), said);
+  // "0304" and "0304-05-01" can both be right, so picking one doesn't reject the other.
+  const pick = right => rule(f => f.id === right.id ? { status: "accepted", note: `Checked: the right one of ${d.facts.length}` }
+    : d.agree[right.id].includes(f.id) ? { status: "accepted", note: `Checked: agrees with ${told(right)}` }
+    : d.still[right.id].includes(f.id) ? null : { status: "rejected", note: `Checked: ${told(right)} is right` }, told(right) + " is right");
+  const list = (text, ids) => ids.length > 0 && h("p.small", {}, `${text}: ${d.facts.filter(x => ids.includes(x.id)).map(told).join("; ")}`);
+  const along = f => [list("Accepted along with it, as it agrees", d.agree[f.id]), list("Asked again afterwards, as only one of them can be right", d.still[f.id])];
   return h("div.stack", {}, h("a", { href: "#/todo/disputed" }, "← To do"), h("h1", {}, `${s?.name ?? d.saint}: which ${words(d.kind)} is right?`),
     h("p", {}, h("a", { href: "#/saint/" + d.saint }, "Everything about them"), h("span.soft", {}, [s?.days.length > 0 && " · feast " + s.days.map(day).join(", "), s?.qid && " · " + s.qid])),
-    h("section.card", {}, h("div", {}, d.facts.map((f, i) => h("div.fact", {}, h("div", {}, h("div.says", {}, told(f), f.as_written && ` · “${f.as_written}”`, f.calendar && ` (${f.calendar})`), about(f), evidence(f)),
+    h("section.card", {}, h("div", {}, d.facts.map((f, i) => h("div.fact", {}, h("div", {}, h("div.says", {}, told(f), f.as_written && ` · “${f.as_written}”`, f.calendar && ` (${f.calendar})`), along(f), about(f), evidence(f)),
       h("div.row", {}, f.status === "accepted" && chip("accepted", "accepted before"), key(i < 9 ? String(i + 1) : null, "This one", () => pick(f))))))),
-    h("p.soft.small", {}, "The others are rejected, with a note that says which one is right. “~” means about, “X” an unknown digit."),
+    h("p.soft.small", {}, "Those that contradict the one you pick are rejected, with a note that says which one is right. “~” means about, “X” an unknown digit."),
     foot("dispute", id, key("l", "Leave it disputed", () => rule(() => ({ status: "disputed", note: "Checked: left as disputed" }), "Left as disputed"))));
 }
 

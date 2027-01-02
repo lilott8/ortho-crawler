@@ -437,7 +437,15 @@ def test_combine():
         s.combine(b, [c])
         assert facts()[c]["status"] == "rejected"
         s.save({facts()[c]["decided"]: facts()[c]["undo"]})
-        assert facts()[c]["status"] == "accepted" and facts()[c]["by_hand"]
+        assert facts()[c]["status"] == "accepted" and facts()[c]["by_hand"] and not facts()[c]["unruled"]
+        # And so does what was ruled on it, which can be taken back alone.
+        s.save({facts()[c]["decided"]: {"record": mine, "status": "disputed", "note": "x"}})
+        s.combine(b, [c])
+        assert (facts()[c]["status"], facts()[c]["note"]) == ("rejected", f"Same as {b}")
+        s.save({facts()[c]["decided"]: facts()[c]["undo"]})
+        assert (facts()[c]["status"], facts()[c]["note"]) == ("disputed", "x")
+        s.save({facts()[c]["decided"]: facts()[c]["unruled"]})
+        assert facts()[c]["status"] == "accepted" and s.current().decisions[f"fact:{c}"] == {"record": mine}
 
         entry = next(k for k in facts() if k.startswith("commemoration_saint:"))
         for keep, others in ((b, [entry]), (b, [a]), (b, [b]), (b, []), (b, ["name:s000099:X"])):

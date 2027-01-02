@@ -592,11 +592,13 @@ class Model:
         key = fact_key(f)
         written = self.written.get(f"fact:{key}")
         ruling = self.decisions.get(written, {})
+        by_hand = "record" in ruling and not {"same_as", "moved_to"} & ruling.keys()
         return {**f, "id": key, "undo": self.without_move(written), "arrived": [
                     {"saint": re.search(r"(?<=:)[sp]\d{6}", old)[0], "key": self.written[f"fact:{old}"],
                      "undo": self.without_move(self.written[f"fact:{old}"])} for old in self.arrived.get(key, ())],
                 "says": _says(f, self.called), "decided": written,
-                "by_hand": "record" in ruling and not {"same_as", "moved_to"} & ruling.keys(),
+                # ``unruled``: what to write to take back only the ruling on a fact added by hand.
+                "by_hand": by_hand, "unruled": {"record": ruling["record"]} if by_hand and "status" in ruling else None,
                 "entry_title": self.title.get(f.get("commemoration"))}
 
     def saint(self, sid: str) -> Optional[dict]:
@@ -838,7 +840,8 @@ class Site:
             for other in others:
                 key = m.written.get(f"fact:{other}", f"fact:{other}")
                 old = m.decisions.get(key, {})
-                entries[key] = {**({"record": old["record"]} if "record" in old else {}), "same_as": keep}
+                # A fact added by hand, and what was ruled on it: taking this back must return both.
+                entries[key] = {**({k: old[k] for k in ("record", "status", "note") if k in old} if "record" in old else {}), "same_as": keep}
             self.save(entries)
 
     def move(self, id_: str, to: str) -> None:
