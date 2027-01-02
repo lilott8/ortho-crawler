@@ -33,7 +33,6 @@ log = logging.getLogger("ortho_scraper.audit")
 TO_CHECK = 50               # ties of each source, and books, before it is trusted
 LIVE = ("imported", "accepted")
 SAID = (*LIVE, "disputed")              # what a release would say; not what is only suggested
-# Where a calendar is only known as a tradition, no church is named.
 # Which group of the front page a queue is in, by what answering does for the release; the order here is the
 # order shown. By queue id: "ties:" and "works:" are the lists per source ("works" itself is another one).
 GROUPS = {"licenses": 1, "lost": 1, "unused": 1,                                                      # blocks it
@@ -44,6 +43,7 @@ GROUPS = {"licenses": 1, "lost": 1, "unused": 1,                                
           "topics": 5, "work_topics": 5, "read": 5, "works": 5, "writers": 5,                         # books, topics
           "app-undecided": 6, "no-feast": 6, "icons-undecided": 6, "icons-nobody": 6,                 # the app
           "unlinked": 7, "candidates": 7, "no-church": 7, "icons-held": 7, "no-text": 7, "no-wikidata": 7}     # gaps
+# Where a calendar is only known as a tradition, no church is named.
 _NO_CHURCH = {"eastern_orthodox", "slavic_tradition", "greek_tradition"}
 # What this page may write. App approvals go through the approval page.
 _MAY_SAVE = {"owiki", "person", "entry", "sainthood", "fact", "name", "place", "checked", "feast", "nofeast", "source",
@@ -71,6 +71,20 @@ def icon_state(icon: dict, decisions: Dict[str, dict]) -> str:
     if not seen:
         return "unchecked"
     return "checked" if seen["facts"] == icon_facts(icon) else "changed"
+
+
+def check_expected(now: Dict[str, dict], entries: Dict[str, dict], expect: Dict[str, dict]) -> None:
+    """ValueError if a key of ``entries`` says something else by now than ``expect``: undo must not wipe out an
+    answer given elsewhere. What says already what undo wants is fine, as the reply to a first try may be lost."""
+    for key, d in entries.items():
+        if key in expect and now.get(key, {"undo": True}) not in (expect[key], d):
+            raise ValueError("this was answered again elsewhere since, and that answer stands")
+
+
+def unjoining(decisions: Dict[str, dict], entries: Dict[str, dict]) -> List[str]:
+    """The pair answers in ``decisions`` that ``entries`` withdraw, and "the same" ones they replace."""
+    return [k for k, d in entries.items() if k.startswith("pair:") and k in decisions
+            and (d.get("undo") or decisions[k]["status"] == curation.SAME != d.get("status"))]
 
 
 def _holds(main, pair: dict) -> bool:
@@ -750,11 +764,13 @@ class Site:
         finally:
             self.lock.release()
 
-    def save(self, entries: Dict[str, dict], add: Iterable[dict] = (), again: bool = False) -> Dict[str, Optional[dict]]:
+    def save(self, entries: Dict[str, dict], add: Iterable[dict] = (), again: bool = False,
+             expect: Optional[Dict[str, dict]] = None) -> Dict[str, Optional[dict]]:
         """Write decisions, and new facts (``add``), if a release could still be made with
         them. ValueError if not. Returns what each key said before (``{"undo": True}``: nothing);
         saving that takes this save back. ``again``: the page sent this before and got no reply. Then
-        None for a key that says so already: that may be the first try, and what was before is gone."""
+        None for a key that says so already: that may be the first try, and what was before is gone.
+        ``expect``: what undo takes back, as the answer wrote it (``check_expected``)."""
         with self.lock:
             before = self.current()
             entries = {k: dict(v) for k, v in entries.items()}
@@ -775,6 +791,7 @@ class Site:
                 entries[f"fact:{fact_key(r)}"] = {"record": r}
             if not entries:
                 raise ValueError("nothing to save")
+            check_expected(before.decisions, entries, expect or {})
             for key, d in entries.items():
                 curation.check(key, d)
                 if key.partition(":")[0] not in _MAY_SAVE or key.startswith("checked:icon:"):
@@ -823,14 +840,20 @@ class Site:
 
     def _check_pairs(self, old: Dict[str, dict], new: Dict[str, dict], entries: Dict[str, dict]) -> set:
         """ValueError unless every pair answer of ``entries``, and every one that held before it,
-        holds once carried out. Returns the keys that held before."""
+        holds once carried out, and none takes back a join that the database has already. Returns the
+        keys that held before."""
         said = {k for k in entries if k.startswith("pair:")}
         if not said:
             return set()
+        joined = self._mains()
+        for d in (old[k] for k in unjoining(old, entries)):
+            if d["status"] == curation.SAME and _holds(joined, d):
+                main = next(r["canonical_name"] for r in self.data[0] if r["id"] == joined(d["pair"][0]))
+                raise ValueError(f"the database has joined them already; “Separate” on the page of {main} takes that back")
         main = self._mains(old)
         held = {k for k, d in old.items() if k.startswith("pair:") and _holds(main, d)}
         said = {k for k in said if k in new}
-        if not said:                        # only taking back: always allowed
+        if not said:                        # only taking back: nothing else can break
             return held
         main = self._mains(new)
         broken = [k for k, d in new.items() if k in held | said and not _holds(main, d)]
@@ -854,11 +877,13 @@ class Site:
                       and _holds(self._mains({j: v for j, v in new.items() if j != k}), d)), None)
         raise ValueError(f"{named(d)} can't be: {why}" + (f" (see the answer {other})" if other else ""))
 
-    def _mains(self, decisions: Dict[str, dict]):
+    def _mains(self, decisions: Optional[Dict[str, dict]] = None):
         """Name or Wikidata id -> the row id of its main saint once ``decisions`` are carried
-        out, or None if the database has no such saint."""
-        claims = [c for c in self.data[1] if c["field"] == "feast_day"]
-        rows = dedupe.carried_out(self.data[0], *dedupe.decided(self.data[0], decisions, log.debug), claims)
+        out (without them: as the database is), or None if it has no such saint."""
+        rows = self.data[0]
+        if decisions is not None:
+            claims = [c for c in self.data[1] if c["field"] == "feast_day"]
+            rows = dedupe.carried_out(rows, *dedupe.decided(rows, decisions, log.debug), claims)
         by_id = {r["id"]: r for r in rows}
         find = {k: r for r in rows for k in (r["qid"], r["canonical_name"]) if k}
 
@@ -869,8 +894,8 @@ class Site:
             return row and row["id"]
         return main
 
-    def combine(self, keep: str, others: List[str]) -> None:
-        """Say that ``others`` are the fact ``keep`` in other words."""
+    def combine(self, keep: str, others: List[str]) -> Dict[str, Optional[dict]]:
+        """Say that ``others`` are the fact ``keep`` in other words. Returns what ``save`` does."""
         with self.lock:
             m = self.current()
             facts = {fact_key(f): f for kind in FACTS for f in m.by[kind]}
@@ -885,10 +910,10 @@ class Site:
                 old = m.decisions.get(key, {})
                 # A fact added by hand, and what was ruled on it: taking this back must return both.
                 entries[key] = {**({k: old[k] for k in ("record", "status", "note") if k in old} if "record" in old else {}), "same_as": keep}
-            self.save(entries)
+            return self.save(entries)
 
-    def move(self, id_: str, to: str) -> None:
-        """Say that a fact is about the saint ``to``. Only that fact moves."""
+    def move(self, id_: str, to: str) -> Dict[str, Optional[dict]]:
+        """Say that a fact is about the saint ``to``. Only that fact moves. Returns what ``save`` does."""
         with self.lock:
             m = self.current()
             facts = {fact_key(f): f for kind in FACTS for f in m.by[kind]}
@@ -906,7 +931,7 @@ class Site:
             if own and digest(own) != digest(f):
                 raise ValueError("that saint has such a fact already, and it says something else; settle that one first")
             key = m.written.get(f"fact:{id_}", f"fact:{id_}")
-            self.save({key: {**m.decisions.get(key, {}), "moved_to": to}})
+            return self.save({key: {**m.decisions.get(key, {}), "moved_to": to}})
 
     def _row_of(self, sid: str, m: Optional[Model] = None) -> dict:
         """The database's saint behind an id. Writers leave ``m`` out, for the current one."""

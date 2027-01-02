@@ -58,14 +58,15 @@ function disputePage(id) {
   if (!d) return gone("dispute", id, "This isn't asked any more. ", h("a", { href: "#/saint/" + sid }, "Everything about " + nameOf("saint", sid)));
   const s = S[d.saint], told = f => words(f.says.split(" · ").slice(1).join(" · ")) || words(f.kind);
   // The whole question in one answer. What a decision says besides the ruling stays in it: of a fact added by hand, the fact.
-  // Also where there is no ruling (null): an earlier one on that fact goes.
+  // Where there is no ruling (null) an earlier one on that fact goes, so that it is asked again.
   const rule = (ruling, said) => answer("dispute", id, Object.fromEntries(d.facts.map(f => { const e = { ...d.rest[f.id], ...ruling(f) }; return [f.decided ?? "fact:" + f.id, Object.keys(e).length ? e : { undo: true }]; })), said);
   // "0304" and "0304-05-01" can both be right, so picking one doesn't reject the other.
   const pick = right => rule(f => f.id === right.id ? { status: "accepted", note: `Checked: the right one of ${d.facts.length}` }
     : d.agree[right.id].includes(f.id) ? { status: "accepted", note: `Checked: agrees with ${told(right)}` }
-    : d.still[right.id].includes(f.id) ? null : { status: "rejected", note: `Checked: ${told(right)} is right` }, told(right) + " is right");
-  const list = (text, ids) => ids.length > 0 && h("p.small", {}, `${text}: ${d.facts.filter(x => ids.includes(x.id)).map(told).join("; ")}`);
-  const along = f => [list("Accepted along with it, as it agrees", d.agree[f.id]), list("Asked again afterwards, as only one of them can be right", d.still[f.id])];
+    : d.still[right.id].includes(f.id) ? null : d.stays[right.id].includes(f.id) ? d.earlier[f.id] : { status: "rejected", note: `Checked: ${told(right)} is right` }, told(right) + " is right");
+  const list = (text, ids, more = () => "") => ids.length > 0 && h("p.small", {}, `${text}: ${d.facts.filter(x => ids.includes(x.id)).map(x => told(x) + more(x)).join("; ")}`);
+  const along = f => [list("Accepted along with it, as it agrees", d.agree[f.id]), list("Asked again afterwards, as only one of them can be right", d.still[f.id]),
+    list("Added by hand and left as they are, though only one of them can be right", d.stays[f.id], x => ` (${x.status})`)];
   return h("div.stack", {}, h("a", { href: "#/todo/disputed" }, "← To do"), h("h1", {}, `${s?.name ?? d.saint}: which ${words(d.kind)} is right?`),
     h("p", {}, h("a", { href: "#/saint/" + d.saint }, "Everything about them"), h("span.soft", {}, [s?.days.length > 0 && " · feast " + s.days.map(day).join(", "), s?.qid && " · " + s.qid])),
     h("section.card", {}, h("div", {}, d.facts.map((f, i) => h("div.fact", {}, h("div", {}, h("div.says", {}, told(f), f.as_written && ` · “${f.as_written}”`, f.calendar && ` (${f.calendar})`), along(f), about(f), evidence(f)),
@@ -145,7 +146,7 @@ async function shortPage() {
       s.sainthood_note && h("p.small", {}, "Why: " + s.sainthood_note),
       h("div", {}, s.facts.filter(f => f.id in s.check).map(f => h("div.fact", {}, h("div", {},
         h("div.says", {}, h("span.soft", {}, `${KIND[f.record] ?? cap(f.record)}: `), factSays(f, s), f.record === "observance" && ` · ${f.entry_title}`),
-        f.body && h("p.life", {}, f.body), about(f), evidence(f)), chip(f.status, f.status === "accepted" ? "checked" : null)))));
+        f.body && [h("p.life", {}, f.body), h("p.soft.small", {}, `${f.license} · ${f.attribution}`)], about(f), evidence(f)), chip(f.status, f.status === "accepted" ? "checked" : null)))));
   };
   return h("div.stack", {}, head, h("p.soft", {}, `${n(open.length)} to go. Untick what looks wrong: it stays unchecked, for a closer look afterwards.`),
     h("div.grid", {}, saints.map(card)), foot("short", "", button, look));

@@ -649,8 +649,10 @@ says about how long the rest takes. The count and the times are kept in this bro
   reason.
 - **Undo** (U) takes back your last answer, and the one before if you press it again; a list you
   signed off goes back as a whole. It reaches back only until the page is reloaded, and no further
-  than a join, a separation, combining or moving facts, or an answer about an icon. Change those
-  on their own page; every answer is in "History".
+  than a join, a separation or the end of a run. It refuses, and says why, when it can't be true: two
+  names that the database has joined by now come apart with "Separate" on the saint's page, an answer
+  about a pair can't be taken back while a run is writing saints, and one you changed in another tab
+  since stays as it is there. Every answer is in "History".
 - **To check a saint**, open one (or press "Check the next one"), dispute or reject what is
   wrong, add what is missing with its source, then "Everything is right". Its facts become
   `accepted`. If anything about the saint changes later, only that is unchecked again, and
@@ -662,6 +664,7 @@ says about how long the rest takes. The count and the times are kept in this bro
   now" in "Who is who", which runs `dedupe`, so it also joins names that are clearly one saint.
 - **Disputed facts** asks once for each birth, repose and so on that sources disagree about: pick the right one, or leave it disputed.
   The others are rejected, except those that agree with it (a year and a day in that year), which are accepted too.
+  Dates you added yourself that fit the one you pick but not each other stay as you left them.
 - **Calendar entries with a likely saint** suggests whom a feast such as "Beheading of St John the Baptist" means. Without that link
   he stays a candidate. An entry that names several people has no number keys.
 - **Icons** work the same way: approving one signs off its title, license, credit and image.

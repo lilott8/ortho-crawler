@@ -93,7 +93,10 @@ Flat module layout; the crawl pipeline lives in `scraper.py`.
   `test_audit.py`.
 - `audit_queue.js` + `audit_pages.js` — loaded before the script in `audit.html`. Answers wait in
   `Outbox` and are saved behind the next question (ADR 0019); `Site.save` returns what each key
-  said before, which is what undo saves back. Two questions share all their decision keys or none.
+  said before, which is what undo saves back, with what its answer wrote as `expect`: `Site.save` refuses
+  if that isn't what the file says now, or if it takes back a pair already joined; `curate` refuses pair
+  withdrawals while a run holds the lock. Icons go through `/decide` both ways; an undo may approve one
+  only after every check of an approval. Two questions share all their decision keys or none.
   `GROUPS` (`audit.py`) needs every queue id; `ONE_KEY` lists the queues where one answer removes
   the item. Self-check: `test_outbox.py` (needs `node`).
 - `insights.py` — leads for pairs and calendar entries, disputes, the page Insights. Pure, and

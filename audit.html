@@ -148,15 +148,15 @@ async function read() {
 }
 // After a save. Throws, so that the waiting list knows that the page's data is still the old one.
 const readAgain = () => load().catch(e => { toast("Saved, but the data couldn't be read again: " + e.message, true); throw e; });
-// Saves, reads everything again and stays on this page. True when saved.
-async function save(body, said = "Saved", path = "/save") {
+// Saves, reads everything again and stays on this page. True when saved. `item`: the question it answers, for undo to lead back to.
+async function save(body, said = "Saved", path = "/save", item = {}) {
   if (busy) return false;
   busy = true; document.body.style.cursor = "progress";
   let sent = false;
   try {
     await outbox.settled(); sent = true;
-    const { before } = await call(path, body);
-    if (before) outbox.note({ said, decisions: before, at: location.hash }, before); else outbox.forget();
+    const { before, saved } = await call(path, body);
+    if (before) outbox.note(Object.assign(item, { said, decisions: saved, at: item.at ?? location.hash }), before, saved); else outbox.forget();
     await readAgain().then(() => toast(said), () => {}); return true;
   }
   catch (e) {
@@ -167,13 +167,14 @@ async function save(body, said = "Saved", path = "/save") {
 }
 
 // ---- answers: saved in the background while the next question is on screen ----
-async function post(decisions, again) {
+async function post(decisions, again, undo) {
+  const icon = undo && Object.keys(decisions).some(k => k.startsWith("icon:"));       // saved by themselves, so undone so too
   let r, reply;
-  try { r = await fetch("/save", { method: "POST", body: JSON.stringify({ decisions, again }) }); reply = await r.json(); }
+  try { r = await fetch(icon ? "/decide" : "/save", { method: "POST", body: JSON.stringify(icon ? { undo: decisions, expect: undo.expect, check: undo.items[0].check } : { decisions, again, expect: undo?.expect }) }); reply = await r.json(); }
   catch { throw new Error("the site can't be reached"); }
   if (r.status === 400) throw new Refused(reply.error);
   if (!r.ok) throw new Error(reply.error || `the site says ${r.status}`);
-  return reply.before;
+  return reply;
 }
 const outbox = new Outbox(post, { changed: tell, refused: sendBack, saved: readAgain });
 const refusals = new Map();                  // "kind id" -> {item, reason, seen}, until looked at
@@ -228,14 +229,14 @@ async function takeBack() {
     if (!items) return toast("Nothing more to take back here. Your decisions are in History.");
     for (const i of items) pace.gone(outbox, i);
     const [item] = items, mine = walk && walk.kind === item.kind, stand = items.stand?.length > 0,
-      said = "Taken back: " + called(items) + (stand ? `. Not taken back: ${items.stand.map(i => i.name).join(", ")}. The site went away while that was saved, so what was decided before isn't known; answer again instead` : "");
+      said = "Taken back: " + called(items) + (stand ? `. Not taken back: ${items.stand.map(i => i.name).join(", ")}. ${cap(items.why)}; to change that, answer again` : "");
     // Back to that question, unless somebody went on or began something else meanwhile.
     if (location.hash !== undoneAt || touched || $("dialog").open) { items.toReversed().forEach(comeNext); return toast(said + (mine ? ". It comes next" : ""), stand); }
     if (mine) { const at = walk.items.indexOf(item.id); if (at >= 0) walk.at = at; else walk.items.splice(walk.at, 0, item.id); }
     toast(said, stand);
     if (location.hash === item.at) show(); else location.hash = item.at;
     undoneAt = location.hash;                // the next undo in a row starts from here
-  } catch (e) { toast(e instanceof Refused ? `Not taken back, so this stands: ${called(e.stand)}. ${cap(e.message)}.` : `It isn't known whether that was taken back: ${e.message}. U tries again.`, true); }
+  } catch (e) { toast(e instanceof Refused ? `Not taken back: ${called(e.stand)}. ${cap(e.message)}.` : `It isn't known whether that was taken back: ${e.message}. U tries again.`, true); }
   finally { undoing--; }
 }
 // What the waiting list says, put in place: nothing else on the page is touched.
@@ -858,7 +859,11 @@ function icon(id) {
   const asked = !["checked", "rejected"].includes(i.state);     // saved again, say for the name shown, is no new answer
   const set = async status => {
     if (status === "approved" && !chosen.length && !feasts.length && !nobody.checked) return toast("Say who or which feast it shows, or that it shows nobody in particular.", true);
-    if (await save({ key: id, status, name: name.value, saints: chosen, feasts, nobody: nobody.checked, check: i.check }, "Saved", "/decide")) { if (asked) pace.count("icon", took()); walk?.kind === "icon" ? step(1) : show(); } };
+    const item = { kind: "icon", id, name: name.value.trim(), check: i.check, at: pageOf.icon(id), counted: {} };      // `check`: what was on screen, which undo needs too
+    if (await save({ key: id, status, name: name.value, saints: chosen, feasts, nobody: nobody.checked, check: i.check }, status === "approved" ? "Approved and signed off" : "Rejected", "/decide", item)) {
+      if (asked) item.counted.day = pace.count("icon", took());
+      walk?.kind === "icon" ? step(1) : show();
+    } };
   const line = (label, value) => h("tr", {}, h("th", {}, label), h("td", {}, value || h("span.soft", {}, "Blank")));
   return h("div.stack", {}, h("a", { href: "#/icons" }, "← Icons"), h("div.row", {}, h("h1", {}, i.name), chip(i.state), i.on && h("span.soft.small", {}, `signed off ${i.on}`)),
     i.held && h("p", {}, "Held back: " + words(i.held)),
@@ -914,8 +919,8 @@ async function readRunners() {
   const open = () => $("runners");
   try {
     R = await call("/runs");
-    const newest = R.runs.find(r => r.ended && !R.runners.some(c => c.last?.id === r.id && ["running", "stopping"].includes(c.state)))?.id;
-    if (lastRun !== undefined && newest !== lastRun) { const again = load(); again.catch(() => {}); ready = again; }       // show() waits for it
+    const newest = R.runs.find(r => r.ended && !R.runners.some(c => c.last?.id === r.id && ["running", "stopping"].includes(c.state)))?.id ?? null;      // null: none yet
+    if (lastRun !== undefined && newest !== lastRun) { outbox.forget(); const again = load(); again.catch(() => {}); ready = again; }       // show() waits for it
     lastRun = newest;
     if (open()) { $("runnersError").textContent = ""; drawRunners(); }
   } catch (e) { if (open()) $("runnersError").textContent = "Can't reach the site: " + e.message; }

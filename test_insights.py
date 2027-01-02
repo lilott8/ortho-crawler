@@ -166,7 +166,7 @@ def test_disputes():
         x, = asked_about(s).values()
         right, wrong = (next(f["id"] for f in x["facts"] if f.get("date") == date) for date in ("0304", "0310"))
         towns = [f["id"] for f in x["facts"] if f.get("place")]
-        assert x["agree"][right] == [] and x["still"][right] == towns and len(towns) == 2
+        assert x["agree"][right] == [] and x["still"][right] == towns and len(towns) == 2 and not x["stays"][right]
         s.save({f"fact:{right}": {"status": "accepted", "note": "x"}, f"fact:{wrong}": {"status": "rejected", "note": "x"},
                 **{f"fact:{f}": {"undo": True} for f in towns}})
         assert [f["id"] for f in asked_about(s)[x["id"]]["facts"]] == towns
@@ -190,6 +190,28 @@ def test_disputes():
             assert "status must be" in str(exc)
         else:
             raise AssertionError("no such status")
+
+
+def test_picking_keeps_what_was_left_disputed():
+    """Two dates added by hand that contradict each other, and a year that fits both: picking it says nothing about them."""
+    for ruled in (True, False):
+        with tempfile.TemporaryDirectory() as d:
+            s = with_saints(d, [BAPTIST], events=[("John the Baptist", f'{{"kind": "birth", "date": "{date}"}}') for date in ("1500", "1600")])
+            own = [{"record": "life_event", "person": id_of(s, "John the Baptist"), "kind": "birth", "date": date, "evidence": SEEN}
+                   for date in ("1500-02-02", "1500-05-01")]
+            ruling = {"status": "disputed", "note": "Checked: left as disputed"} if ruled else {}
+            written = {f"fact:{fact_key(r)}": {"record": r, **ruling} for r in own}
+            s.save(written)
+            x, = asked_about(s).values()
+            year, other = (next(f["id"] for f in x["facts"] if f["date"] == date) for date in ("1500", "1600"))
+            mine = [fact_key(r) for r in own]
+            assert not x["still"][year] and sorted(x["stays"][year]) == sorted(mine), x
+            assert all(x["earlier"][f] == ruling and x["rest"][f]["record"] for f in mine)
+            s.save({f"fact:{year}": {"status": "accepted", "note": "x"}, f"fact:{other}": {"status": "rejected", "note": "x"},
+                    **{f"fact:{f}": {**x["rest"][f], **x["earlier"][f]} for f in x["stays"][year]}})
+            now = {fact_key(f): f["status"] for f in s.current().by["life_event"]}
+            assert {now[f] for f in mine} == {"disputed" if ruled else "accepted"} and now[year] == "accepted", now
+            assert {k: s.current().decisions[k] for k in written} == written and not queue(s, "disputed")
 
 
 def found(s):

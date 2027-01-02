@@ -12,6 +12,9 @@ seconds, and each question waited for it. About 1,800 confirmed saints have no l
   While the site can't be reached answers wait, and closing the page asks first.
 - A save replies with what each key said before, and undo saves that back. Where that isn't known (the reply was lost) the
   answer stands, and the page says so.
+- Undo never claims what isn't so. It sends along what its answer wrote, and the site refuses if the file says something else
+  by now. It also refuses to take back a pair that the database has joined, or any pair answer while saints are being written,
+  as a run reads the decisions when it starts. An icon becomes approved again only if it passes what an approval does.
 - Short saints are signed off 20 to a page, every fact and its source shown. It is the same `checked:` decision for each saint,
   so one that changed meanwhile is refused alone. What is unticked stays unchecked.
 
@@ -20,6 +23,6 @@ nobody sees once saving is in the background. A separate fast screen: a second c
 in the lists: a sign-off covers what was seen.
 
 **Consequences.** The page can be ahead of the data, so it keeps count of what is answered but not read back. Undoing a saved
-answer still waits for a rebuild. Undo forgets on reload, stops at a join, separation, combine or move, and doesn't cover
-icons, which are saved another way. Two questions must share all their decision keys or none. Only the waiting list has tests;
-the pages are checked by clicking through.
+answer still waits for a rebuild. Undo forgets on reload and stops at a join, a separation or the end of a run. Icons are saved
+one at a time, another way, and undone that way too. Two questions must share all their decision keys or none. Only the
+waiting list has tests; the pages are checked by clicking through.

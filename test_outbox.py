@@ -14,22 +14,26 @@ const NONE = { undo: true }, tick = (ms = 0) => new Promise(go => setTimeout(go,
 // A site like ours: refuses a whole save for one bad answer, and replies what each key said before.
 // While `hold` is set, a save waits for `go()`.
 function make({ bad = {}, hold = false, had = {} } = {}) {
-  const t = { file: { ...had }, posts: [], told: [], reads: 0, hold, down: 0, after: 0, error: null, bad };
+  const t = { file: { ...had }, posts: [], undos: [], told: [], reads: 0, hold, down: 0, after: 0, error: null, bad };
   let open = [];
   t.go = async () => { open.splice(0).forEach(go => go()); await tick(); };
-  const post = async (decisions, again) => {
-    t.posts.push(decisions);
+  const post = async (decisions, again, undo) => {
+    t.posts.push(decisions); t.undos.push(undo);
     if (t.hold) await new Promise(go => open.push(go));
     if (t.error) throw new Error(t.error);
     if (t.down) { t.down--; throw new Error("can't be reached"); }
     for (const k of Object.keys(decisions)) if (t.bad[k] && !(t.bad[k] === "undo" && !decisions[k].undo)) throw new Refused("bad " + k);
+    const says = k => JSON.stringify(t.file[k] ?? NONE);
+    for (const [k, was] of Object.entries(undo?.expect ?? {})) if (says(k) !== JSON.stringify(was) && says(k) !== JSON.stringify(decisions[k])) throw new Refused("answered again elsewhere");
     const before = Object.fromEntries(Object.keys(decisions).map(k => {
       const was = t.file[k] ?? NONE;       // as Site.save: null when a repeated save may have been the first to say it
       return [k, again && JSON.stringify(was) === JSON.stringify(decisions[k]) ? null : was];
     }));
-    for (const [k, d] of Object.entries(decisions)) if (d.undo) delete t.file[k]; else t.file[k] = d;
+    // As Site.save, which adds the day of a sign-off.
+    const saved = Object.fromEntries(Object.entries(decisions).map(([k, d]) => [k, t.day && !d.undo && !d.on ? { ...d, on: t.day } : d]));
+    for (const [k, d] of Object.entries(saved)) if (d.undo) delete t.file[k]; else t.file[k] = d;
     if (t.after) { t.after--; throw new Error("gone before it replied"); }
-    return before;
+    return { before, saved };
   };
   t.box = new Outbox(post, { changed() {}, refused: (item, why) => t.told.push([item.id, why]), saved: async () => { t.reads++; }, retry: 5 });
   t.add = (k, v = "yes", more) => t.box.add({ kind: "tie", id: k, decisions: { [k]: { v } }, said: v, ...more });
@@ -208,7 +212,7 @@ const checks = {
     for (const quick of [false, true]) {         // U twice in a row, or only after the refusal
       const t = make({ had: { a: { v: "old" } } });
       t.add("z"); await t.box.settled(); t.add("a", "first"); await t.box.settled(); t.add("a", "second"); await t.box.settled();
-      const real = t.box.post; t.box.post = d => d.a ? Promise.reject(new Refused("no")) : real(d);
+      const real = t.box.post; t.box.post = (d, ...more) => d.a ? Promise.reject(new Refused("no")) : real(d, ...more);
       const undone = t.box.undo(), next = quick && t.box.undo(); if (next) next.catch(() => {});
       await assert.rejects(undone, Refused);
       if (quick) await assert.rejects(next, Refused);
@@ -248,9 +252,46 @@ const checks = {
   async "other saves: undone in turn, or nothing before them is"() {
     const t = make();
     t.add("a"); await t.box.settled();
-    t.file.a = { v: "by hand" }; t.box.note({ said: "Rejected" }, { a: { v: "yes" } });
+    t.file.a = { v: "by hand" }; t.box.note({ said: "Rejected" }, { a: { v: "yes" } }, { a: { v: "by hand" } });
     assert.equal((await t.box.undo())[0].said, "Rejected"); assert.deepEqual(t.file.a, { v: "yes" });
     t.box.forget(); assert.equal(await t.box.undo(), null); assert.ok(t.file.a);
+  },
+  async "an undo under way when a run ends is still carried out, and says so"() {
+    const t = make(); t.add("a"); t.add("b"); await t.box.settled();
+    const undone = t.box.undo(); t.box.forget();
+    assert.deepEqual(ids(await undone), ["b"]); assert.deepEqual(Object.keys(t.file), ["a"]);
+    assert.equal(await t.box.undo(), null);
+  },
+  async "answered again elsewhere since: undo leaves that answer, and goes on to the one before"() {
+    const t = make({ had: { a: { v: "old" } } });
+    t.add("z"); t.add("a"); await t.box.settled(); t.file.a = { v: "elsewhere" };
+    await assert.rejects(t.box.undo(), e => e instanceof Refused && /elsewhere/.test(e.message));
+    assert.deepEqual(t.file.a, { v: "elsewhere" });
+    assert.deepEqual(ids(await t.box.undo()), ["z"]);
+  },
+  async "undo expects what the site made of the answer, not what was sent"() {
+    const t = make(); t.day = "2027-01-01";
+    t.add("a", "first"); await t.box.settled(); t.add("a", "second"); await t.box.settled();
+    await t.box.undo(); assert.deepEqual(t.undos.at(-1).expect, { a: { v: "second", on: t.day } });
+    assert.deepEqual(t.file.a, { v: "first", on: t.day });
+    await t.box.undo(); assert.deepEqual(t.file, {});
+    // Two in one save that share a key: after the first undo the file says what was never saved before.
+    const say = (v, ...keys) => t.box.add({ kind: "x", id: v, said: v, decisions: Object.fromEntries(keys.map(k => [k, { v }])) });
+    t.hold = true; t.add("y"); await tick(); say("both", "a", "b"); say("one", "a"); t.hold = false; await t.go(); await t.box.settled();
+    await t.box.undo(); await t.box.undo(); assert.deepEqual(Object.keys(t.file), ["y"]);
+  },
+  async "an undo that got through but lost its reply: trying again is no refusal"() {
+    const t = make(); t.add("a"); await t.box.settled(); t.after = 1;
+    await assert.rejects(t.box.undo(), e => !(e instanceof Refused)); assert.deepEqual(t.file, {});
+    assert.deepEqual(ids(await t.box.undo()), ["a"]);
+  },
+  async "one of a list answered again elsewhere: the others are taken back, and undo names it"() {
+    const t = make();
+    for (const k of ["a", "b", "c", "d", "e"]) t.add(k, "yes", { group: 1 });
+    await t.box.settled(); t.file.c = { v: "elsewhere" };
+    const items = await t.box.undo();
+    assert.deepEqual([ids(items), ids(items.stand)], [["a", "b", "d", "e"], ["c"]]); assert.match(items.why, /elsewhere/);
+    assert.deepEqual(t.file, { c: { v: "elsewhere" } }); assert.equal(await t.box.undo(), null); assert.equal(t.box.waiting, 0);
   },
   async "pace: today's count, and the time left from 20 answers of a kind on"() {
     const kept = {}, store = { getItem: k => kept[k] ?? null, setItem: (k, v) => { kept[k] = v; } };

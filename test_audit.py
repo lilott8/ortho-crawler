@@ -50,10 +50,10 @@ def queue(s, id_):
     return next((q["items"] for q in s.summary([])["queues"] if q["id"] == id_), [])
 
 
-def refused(s, decisions, why):
+def refused(s, decisions, why, **more):
     size = os.path.getsize(s.decisions_path)
     try:
-        s.save(decisions)
+        s.save(decisions, **more)
     except ValueError as exc:
         assert why in str(exc), exc
     else:
@@ -418,6 +418,65 @@ def test_pairs_hold_together():
         s.save(apart)
 
 
+def joined_in_database(s, loser, winner):
+    """What ``dedupe`` leaves, and the site reads afterwards."""
+    saints, claims, bios, icons, records = s.data
+    row = {r["canonical_name"]: r["id"] for r in saints}
+    s.feed([{**r, "merged_into": row[winner]} if r["canonical_name"] == loser else r for r in saints],
+           [{**c, "saint_id": row[winner]} if c["saint_id"] == row[loser] else c for c in claims], bios, icons, records)
+
+
+def test_undo_after_a_join():
+    """Taking back an answer that a run carried out would leave the two joined."""
+    pionius, nicholas = "Holy Martyr Pionius (250)", "Saint Nicholas"
+    same, apart = pair("Q1", pionius), pair("Q1", pionius, "different")
+    back = {k: {"undo": True} for k in same}
+    with tempfile.TemporaryDirectory() as d:
+        s = site(d)
+        s.save(same)
+        joined_in_database(s, pionius, nicholas)
+        refused(s, back, "“Separate” on the page of Saint Nicholas")
+        refused(s, apart, "“Separate” on the page of Saint Nicholas")
+        assert s.save(same) == same, "saying it again changes nothing"
+        assert s.separate(id_of(s, "Nicholas"), pionius) == [pionius]
+        assert curation.pairs(curation.load(s.decisions_path), curation.DIFFERENT) == [(pionius, "Q1")]
+
+    with tempfile.TemporaryDirectory() as d:        # both joined to a third
+        s = site(d)
+        s.save(pair(pionius, "miracle"))
+        for name in (pionius, "miracle"):
+            joined_in_database(s, name, nicholas)
+        refused(s, {k: {"undo": True} for k in pair(pionius, "miracle")}, "the page of Saint Nicholas")
+
+    with tempfile.TemporaryDirectory() as d:        # never carried out, or they were two all along
+        s = site(d)
+        s.save(same)
+        s.save(back, expect=same)
+        s.save(apart)
+        joined_in_database(s, pionius, nicholas)
+        s.save(back)
+        assert not curation.load(s.decisions_path).keys() & back.keys()
+
+
+def test_undo_and_a_newer_answer():
+    """Undo says what its answer wrote, and doesn't touch another one given since."""
+    with tempfile.TemporaryDirectory() as d:
+        s = site(d)
+        key, mark = f"name:{id_of(s, 'Nicholas')}", f"checked:{id_of(s, 'Nicholas')}"
+        mine, newer, back = {key: {"name": "A"}}, {key: {"name": "B"}}, {key: {"undo": True}}
+        s.save(mine)
+        curation.append(s.decisions_path, newer)
+        refused(s, back, "answered again elsewhere", expect=mine)
+        refused(s, {**back, mark: {"undo": True}}, "answered again elsewhere", expect=mine)
+        curation.append(s.decisions_path, back)
+        s.save(back, expect=mine)               # taken back already, or the reply to the first try got lost
+        curation.append(s.decisions_path, newer)
+        s.save(back, expect=newer)
+        assert key not in curation.load(s.decisions_path)
+        # Withdrawn elsewhere: bringing an older answer back would be one that nobody gave.
+        refused(s, mine, "answered again elsewhere", expect=newer)
+
+
 def test_kept_between_saves():
     """Which oca.org names may be known saints is asked only when the answer can differ."""
     real, calls = dataset_build.maybe_known, []
@@ -486,6 +545,9 @@ def test_combine():
         a, b = f"name:{sid}:Nikolaos", next(
             k for k in facts() if k.startswith("name:") and "Wonderworker" in k)
         sources = {e["locator"] for k in (a, b) for e in facts()[k]["evidence"]}
+        was = s.current().built.records
+        s.save(s.combine(b, [a]))
+        assert s.current().built.records == was and f"fact:{a}" not in s.current().decisions, "undo restores everything"
         s.combine(b, [a])
         assert facts()[a]["status"] == "rejected" and facts()[a]["note"] == f"Same as {b}"
         assert {e["locator"] for e in facts()[b]["evidence"]} == sources, "takes over the sources"
@@ -506,6 +568,9 @@ def test_combine():
         assert facts()[c]["status"] == "accepted" and facts()[c]["by_hand"] and not facts()[c]["unruled"]
         # And so does what was ruled on it, which can be taken back alone.
         s.save({facts()[c]["decided"]: {"record": mine, "status": "disputed", "note": "x"}})
+        was = s.current().built.records, s.current().decisions
+        s.save(s.combine(b, [c]))
+        assert (s.current().built.records, s.current().decisions) == was, "with what was ruled on it"
         s.combine(b, [c])
         assert (facts()[c]["status"], facts()[c]["note"]) == ("rejected", f"Same as {b}")
         s.save({facts()[c]["decided"]: facts()[c]["undo"]})
@@ -565,6 +630,9 @@ def test_move():
 
         # A ruling and a fact added by hand survive the trip there and back.
         s.save({f"fact:{old}": {"status": "disputed", "note": "sure?"}})
+        was = s.current().built.records, s.current().decisions
+        s.save(s.move(old, undecided))
+        assert (s.current().built.records, s.current().decisions) == was, "undo restores everything"
         s.move(old, undecided)
         assert (facts(undecided)[new]["status"], facts(undecided)[new]["note"]) == ("disputed", "sure?")
         back(undecided, new)
@@ -967,6 +1035,152 @@ def test_without_a_feast_day():
         assert queue(s, "no-feast") == [david]
 
 
+def serving(items, s, **more):
+    """(call(method, url, body, **headers) -> (status, reply), the server)"""
+    server = make_server(items, s.decisions_path, 0, site=s, **more)
+    port = server.server_address[1]
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+
+    def call(method, url, body=None, **headers):
+        c = http.client.HTTPConnection("127.0.0.1", port)
+        c.request(method, url, json.dumps(body) if body is not None else None, headers)
+        r = c.getresponse()
+        data = r.read()
+        return r.status, json.loads(data) if r.getheader("Content-Type") == "application/json" else data
+    return call, server
+
+
+def test_undo_of_an_icon():
+    with tempfile.TemporaryDirectory() as d:
+        s = site(d)
+        items = build_items([], [{**ICON, "id": 1}], [])
+        call, server = serving(items, s)
+        key = curation.icon_key(ICON["uri"])
+        mark, check, none = f"checked:{key}", audit.icon_facts(ICON), {"undo": True}
+
+        def decide(status, name="Icon"):
+            code, reply = call("POST", "/decide", {"key": key, "status": status, "name": name, "saints": [], "check": check})
+            assert code == 200 and all(now()[k] == v for k, v in reply["saved"].items())
+            return reply
+
+        def now():
+            return curation.load(s.decisions_path)
+
+        def undo(reply, check=check):
+            return call("POST", "/decide", {"undo": reply["before"], "expect": reply["saved"], "check": check})
+
+        def cannot(reply, why, check=check):
+            old = now()
+            code, said = undo(reply, check)
+            assert code == 400 and why in said["error"] and now() == old, said
+        first = decide("approved")
+        assert first["before"] == {key: none, mark: none} and first["saved"].keys() == {key, mark}
+        assert undo(first)[0] == 200 and not {key, mark} & now().keys()
+        assert undo(first)[0] == 200, "again, as the first reply may have got lost"
+
+        decide("approved")
+        was, second = now(), decide("rejected")
+        assert second["before"] == {key: was[key]}
+        assert undo(second) == (200, {"before": second["saved"], "saved": second["before"]}) and now() == was
+
+        named = decide("approved", "Another name")
+        assert undo(named)[0] == 200 and now() == was, "its sign-off still fits"
+
+        # Approved before the sign-off existed: undo brings back no more than that.
+        curation.append(s.decisions_path, {mark: none})
+        was, out = now(), decide("rejected")
+        cannot(out, "changed since", check={})
+        assert undo(out)[0] == 200 and now() == was
+
+        # Answered again on the other page.
+        out = decide("rejected")
+        curation.append(s.decisions_path, {key: {"status": "rejected", "name": "Elsewhere"}})
+        cannot(out, "answered again elsewhere")
+
+        # A sign-off of what the icon said then isn't one of what it says now.
+        old = {"facts": {**check, "license": "0" * 12}, "on": "2026-12-01"}
+        curation.append(s.decisions_path, {key: {"status": "approved", "name": "Icon", "saints": []}, mark: old})
+        again = decide("approved", "B")
+        assert again["before"][mark] == old
+        assert undo(again)[0] == 200 and now()[key]["name"] == "Icon" and mark not in now()
+        assert undo(again)[0] == 200, "the same after a lost reply"
+
+        # Whom it showed can't be shown any more.
+        curation.append(s.decisions_path, {key: {"status": "approved", "name": "Icon", "saints": ["saint:Q1"]}})
+        cannot(decide("rejected"), "unknown saint")
+        for bad in ({"undo": {"saint:Q1": none}}, {"undo": {}}, {"undo": []}, {"undo": {key: none, "name:s000001": none}},
+                    {"undo": {key: none, "checked:icon:000000000000": none}}, {"undo": {key: {"status": "maybe"}}}):
+            assert call("POST", "/decide", {"expect": {}, "check": check, **bad})[0] == 400, bad
+        server.shutdown()
+        server.server_close()
+
+        # An icon that is gone, or that its license holds back now.
+        call, server = serving([], s)
+        curation.append(s.decisions_path, {key: {"status": "rejected", "name": "Icon"}})
+        yes = {key: {"status": "approved", "name": "Icon", "saints": []}}
+        assert call("POST", "/decide", {"undo": yes, "expect": {}, "check": check})[0] == 400
+        assert call("POST", "/decide", {"undo": {key: none}, "expect": {}, "check": check})[0] == 200
+        server.shutdown()
+        server.server_close()
+
+
+def test_undo_during_a_run():
+    """A run reads the decisions when it starts, so it may carry out what is being taken back."""
+    pionius = "Holy Martyr Pionius (250)"
+    same, apart = pair("Q1", pionius), pair("Q1", pionius, "different")
+    back = {k: {"undo": True} for k in same}
+    with tempfile.TemporaryDirectory() as d:
+        s = site(d)
+        running, go_on, fails = threading.Event(), threading.Event(), []
+
+        def apply():
+            running.set()
+            go_on.wait(10)
+            if fails:
+                raise RuntimeError("the database went away")
+            return [], "done"
+        call, server = serving([], s, apply=apply, merge=lambda join, split: [])
+
+        def during(check):
+            running.clear()
+            go_on.clear()
+            codes = []
+            run = threading.Thread(target=lambda: codes.append(call("POST", "/apply", {})[0]))
+            run.start()
+            assert running.wait(10)
+            try:
+                check()
+            finally:
+                go_on.set()
+                run.join()
+            return codes[0]
+
+        def save(decisions):
+            return call("POST", "/save", {"decisions": decisions})
+
+        def no_way_back():
+            for d in (back, apart):
+                code, reply = save(d)
+                assert code == 400 and "carried out" in reply["error"], reply
+            assert curation.load(s.decisions_path)[next(iter(same))] == same[next(iter(same))]
+
+        def others():
+            assert save(same)[0] == save({f"name:{id_of(s, 'Nicholas')}": {"name": "N"}})[0] == 200, "other answers don't wait"
+            no_way_back()
+        assert during(others) == 200
+        assert save(back)[0] == 200, "it joined nobody"
+        save(same)
+        fails.append(1)
+        logging.disable(logging.CRITICAL)
+        assert during(lambda: None) == 500
+        logging.disable(logging.NOTSET)
+        no_way_back()                           # nobody knows how far it got
+        fails.clear()
+        assert during(lambda: None) == 200 and save(back)[0] == 200
+        server.shutdown()
+        server.server_close()
+
+
 def test_server():
     with tempfile.TemporaryDirectory() as d:
         s = site(d)
@@ -976,16 +1190,7 @@ def test_server():
         def merge(join, split):
             merged.append((join, split))
             return items
-        server = make_server(items, s.decisions_path, 0, site=s, merge=merge)
-        port = server.server_address[1]
-        threading.Thread(target=server.serve_forever, daemon=True).start()
-
-        def call(method, url, body=None, **headers):
-            c = http.client.HTTPConnection("127.0.0.1", port)
-            c.request(method, url, json.dumps(body) if body is not None else None, headers)
-            r = c.getresponse()
-            data = r.read()
-            return r.status, json.loads(data) if r.getheader("Content-Type") == "application/json" else data
+        call, server = serving(items, s, merge=merge)
 
         for page in ("/", "/approve"):
             status, body = call("GET", page)
@@ -1028,8 +1233,9 @@ def test_server():
         assert call("POST", "/save", name, Origin="http://evil.example")[0] == 403
         for bad in ({}, [], {"decisions": []}, {"decisions": {"name:x": 1}}):
             assert call("POST", "/save", bad)[0] == 400, bad
-        assert call("POST", "/save", name) == (200, {"before": {f"name:{sid}": {"undo": True}}})
-        assert call("POST", "/save", {**name, "again": True}) == (200, {"before": {f"name:{sid}": None}})
+        assert call("POST", "/save", name) == (200, {"before": {f"name:{sid}": {"undo": True}}, "saved": name["decisions"]})
+        assert call("POST", "/save", {**name, "again": True}) == (200, {"before": {f"name:{sid}": None}, "saved": name["decisions"]})
+        assert call("POST", "/save", {"decisions": {f"name:{sid}": {"undo": True}}, "expect": {f"name:{sid}": {"name": "Z"}}})[0] == 400
         assert call("GET", f"/saint/{sid}")[1]["name"] == "Zoë <b>"
         assert call("GET", "/saint/s000500")[0] == 404
         status, found = call("GET", f"/saints/{sid},s000500,{id_of(s, 'Boris')}")
@@ -1045,6 +1251,9 @@ def test_server():
         assert merged == [([("Holy Martyr Pionius (250)", 1)], [])]
         assert call("POST", "/combine", {"keep": "x", "others": ["y"]})[0] == 400
         assert call("POST", "/move", {"fact": "x", "to": nicholas})[0] == 400
+        fact = f"name:{nicholas}:Nikolaos"
+        assert call("POST", "/move", {"fact": fact, "to": sid}) == (200, {
+            "before": {f"fact:{fact}": {"undo": True}}, "saved": {f"fact:{fact}": {"moved_to": sid}}})
 
         icon = {"key": items[0]["key"], "status": "approved", "name": "Icon", "saints": [], "check": items[0]["check"]}
         assert call("POST", "/decide", {**icon, "check": {}})[0] == 400

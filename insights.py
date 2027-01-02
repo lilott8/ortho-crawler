@@ -277,7 +277,9 @@ def disputes(model) -> List[dict]:
     accepted before that one of them contradicts. Not once a person ruled that all stay disputed. ``rest``: what
     each fact's decision says besides the ruling, a whole fact if somebody added it; a new ruling must keep it.
     ``agree``: for each fact, the others that can be right along with it; ``still``: those that could each be, but
-    not together (a year settles nothing between two places), so that they have to be asked again."""
+    not together (a year settles nothing between two places), so that they have to be asked again. ``stays``: the
+    same, but all added by hand: without their ruling they'd count as accepted and nobody would ask, so they keep it
+    (``earlier``)."""
     events = defaultdict(list)
     for f in model.by["life_event"]:
         if f["status"] in ("disputed", "accepted"):
@@ -290,14 +292,17 @@ def disputes(model) -> List[dict]:
                                              for d in (said[fact_key(f)] for f in disputed)):
             continue
         facts = [f for f in them if f in disputed or any(_at_odds(f, other) for other in disputed)]
-        agree, still = {}, {}
+        agree, still, stays = {}, {}, {}
         for f in facts:
             them = [other for other in facts if other is not f and not _at_odds(f, other)]
             split = [a for a in them if any(_at_odds(a, b) for b in them)]
-            agree[fact_key(f)], still[fact_key(f)] = [fact_key(a) for a in them if a not in split], [fact_key(a) for a in split]
+            agree[fact_key(f)], open_ = [fact_key(a) for a in them if a not in split], [fact_key(a) for a in split]
+            by_hand = all("record" in said[a] for a in open_)
+            still[fact_key(f)], stays[fact_key(f)] = ([], open_) if by_hand else (open_, [])
         out.append({"id": f"{person}:{kind}", "saint": person, "kind": kind, "facts": [model._shown(f) for f in facts],
                     "rest": {fact_key(f): {k: v for k, v in said[fact_key(f)].items() if k not in ("status", "note")} for f in facts},
-                    "agree": agree, "still": still})
+                    "earlier": {fact_key(f): {k: v for k, v in said[fact_key(f)].items() if k in ("status", "note")} for f in facts},
+                    "agree": agree, "still": still, "stays": stays})
     return out
 
 

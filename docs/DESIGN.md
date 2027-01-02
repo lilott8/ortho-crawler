@@ -203,7 +203,8 @@ The phases of the people graph are built. What is left, as of 2027-01-01:
 - A record of the Library of Congress under two of our authors' ids would stop a run (`UNIQUE`).
 - Nothing stops a release that lost a work of the last one; for saints something does.
 - A save on the review site still rebuilds everything, some seconds. Nobody waits for it, but undo does.
-- On the review site, an answer about an icon can't be undone with a key.
+- The review site learns of a run started in a terminal only when it is restarted. Until then, undo takes
+  back a pair answer even if that run has joined the two.
 
 ## Decision records
 
