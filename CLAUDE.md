@@ -32,8 +32,9 @@ live crawl for changes to the crawl. Nothing exercises Postgres, so say so when 
 change touches SQL:
 
 ```sh
-./.venv/bin/python -m py_compile *.py
-for t in test_*.py orthocal.py; do ./.venv/bin/python "$t" || break; done
+./.venv/bin/python -m compileall -q main.py ortho tests
+for t in tests/test_*.py; do ./.venv/bin/python -m "tests.$(basename "$t" .py)" || break; done
+./.venv/bin/python -m ortho.saints.orthocal
 ```
 
 For live checks, point a throwaway `.conf` at `backend = "sqlite"`, a `/tmp`
@@ -48,7 +49,25 @@ default identifies this scraper.
 first when the design changes; add a record (and mark the old one replaced) when a decision does.
 Plans and specs for work in progress are merged into these and deleted when the work lands.
 
-Flat module layout; the crawl pipeline lives in `scraper.py`.
+`main.py` is the only code in the root. Everything else is the package `ortho/`; modules are named below
+without their folder. Import them by full path (`from ortho.saints import dedupe`), and find files of the
+repository from `ortho.ROOT`, never from `__file__`. Run tests from the root, as `python -m tests.test_x`.
+
+| Folder | What is in it |
+| --- | --- |
+| `ortho/` | `config.py` |
+| `ortho/net/` | HTTP, rate limits, MediaWiki |
+| `ortho/db/` | queries, both drivers and schemas, `content_store.py` |
+| `ortho/wiki/` | the OrthodoxWiki crawl and its licenses |
+| `ortho/saints/` | saint sources, calendars, the ledger, `dedupe.py`, `page_match.py` |
+| `ortho/icons/` | icon sources, license gate, pipeline |
+| `ortho/people/`, `ortho/books/` | people and ties; works, libraries, topics |
+| `ortho/dataset/` | building, checking and releasing the data set. Its data (ids, lists, `schema.sql`) is in `dataset/` in the root |
+| `ortho/review/` | the `curate` site with its pages, decisions (`curation.py`), runners |
+| `ortho/app/` | the app's export, notifications |
+| `tests/` | self-checks and their fixtures |
+
+The crawl pipeline lives in `scraper.py`.
 
 - `main.py` — CLI + run/loop orchestration; builds the client, limiter, storage.
 - `config.py` — loads the HOCON `.conf` into typed dataclasses. Hand-rolled
@@ -64,7 +83,7 @@ Flat module layout; the crawl pipeline lives in `scraper.py`.
 - `licenses.py` — maps OrthodoxWiki license templates to normalized license info.
 - `orthocal.py` — orthocal.info calendar source (`calendar` subcommand): month
   fetch, rubric denylist, commemoration-string cleaning/normalization. Pure/sync
-  except `fetch_tradition_year`; `python3 orthocal.py` runs its self-check.
+  except `fetch_tradition_year`; `python3 -m ortho.saints.orthocal` runs its self-check.
 - `http_client.py` — every outbound request: limiter, retry policy, `HttpError`
   (`.transient` = worth another run). No other module imports aiohttp
   (`test_http_client.py` enforces it).

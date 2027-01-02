@@ -22,32 +22,32 @@ import sys
 import threading
 from functools import partial
 
-import curation
-import dedupe
-from config import BOOK_SOURCES, RateLimitConfig, load_config, parse_duration
-from storage import create_storage
-from feast_days import copies_by_saint, feast_divergences, gives_gregorian, is_calendar, to_julian
-from saint_ledger import SaintLedger
-from mediawiki import MediaWikiClient
-from ratelimit import RateLimiter, TokenBucket
-from scraper import Scraper
-from icon_pipeline import IconPipeline
-from notifications import run_daily_notifications
-from http_client import Http, open_http, open_session
-import audit
-from curate import build_pairs, load_items, serve
-from dataset_build import build
-from dataset_release import run_dataset
-from export import run_export
-import runners
-import saint_ids
-import saint_intake
-import topics
-import people_sources
-import work_sources
-import saint_life
-from saint_sources import build_name_index, normalize_name
-from saint_story import is_story
+from ortho.review import curation
+from ortho.saints import dedupe
+from ortho.config import BOOK_SOURCES, RateLimitConfig, load_config, parse_duration
+from ortho.db.storage import create_storage
+from ortho.saints.feast_days import copies_by_saint, feast_divergences, gives_gregorian, is_calendar, to_julian
+from ortho.saints.saint_ledger import SaintLedger
+from ortho.net.mediawiki import MediaWikiClient
+from ortho.net.ratelimit import RateLimiter, TokenBucket
+from ortho.wiki.scraper import Scraper
+from ortho.icons.icon_pipeline import IconPipeline
+from ortho.app.notifications import run_daily_notifications
+from ortho.net.http_client import Http, open_http, open_session
+from ortho.review import audit
+from ortho.review.curate import build_pairs, load_items, serve
+from ortho.dataset.dataset_build import build
+from ortho.dataset.dataset_release import run_dataset
+from ortho.app.export import run_export
+from ortho.review import runners
+from ortho.dataset import saint_ids
+from ortho.saints import saint_intake
+from ortho.books import topics
+from ortho.people import people_sources
+from ortho.books import work_sources
+from ortho.saints import saint_life
+from ortho.saints.saint_sources import build_name_index, normalize_name
+from ortho.saints.saint_story import is_story
 
 log = logging.getLogger("ortho_scraper")
 

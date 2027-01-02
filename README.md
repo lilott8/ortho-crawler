@@ -63,7 +63,7 @@ Set `database.backend` to `"postgres"` or `"sqlite"`.
 
   ```sh
   createdb orthodoxwiki
-  psql orthodoxwiki -f schema.postgres.sql
+  psql orthodoxwiki -f ortho/db/schema.postgres.sql
   ```
 
 ## Quick start
@@ -174,7 +174,7 @@ since a read-only report has no recrawl to force). See
 Only approved items reach the app. The license gate checks rights, not subject, so it
 happily passes things that aren't saints or icons.
 
-`saints` decides the clear cases itself ([`saint_rule.py`](saint_rule.py)): a person or
+`saints` decides the clear cases itself ([`saint_rule.py`](ortho/saints/saint_rule.py)): a person or
 group with a feast day, a canonization status, or saintly wording in the bio is approved;
 anything else that isn't a person is rejected; the rest waits for you. **Approved saints
 ship with the next export even if nobody has looked at them.** The rule finds saints, not
@@ -211,15 +211,16 @@ specifically Orthodox ones. Icons are always decided by hand.
 Only saints with a Wikidata id and a licensed bio can be approved for now, so calendar
 saints that have just a name and date are left out.
 
-Check it with `./.venv/bin/python test_curation.py` and `test_saint_rule.py`, which
+Check it with `./.venv/bin/python -m tests.test_curation` and `tests.test_saint_rule`, which
 replays 475 decisions made by hand.
 
 ### Checks
 
-Every `test_*.py`, and `orthocal.py`, is a script that needs no internet:
+Everything in `tests/`, and `ortho/saints/orthocal.py`, is a script that needs no internet:
 
 ```sh
-for t in test_*.py orthocal.py; do ./.venv/bin/python "$t" || break; done
+for t in tests/test_*.py; do ./.venv/bin/python -m "tests.$(basename "$t" .py)" || break; done
+./.venv/bin/python -m ortho.saints.orthocal
 ```
 
 They run against SQLite only; nothing here exercises PostgreSQL.
@@ -252,8 +253,8 @@ media file directory (`scraper.media.download_dir`) both support `~` and
 
 ## Schema
 
-See [`schema.postgres.sql`](schema.postgres.sql) and
-[`schema.sqlite.sql`](schema.sqlite.sql). The `pages` table is keyed on the
+See [`schema.postgres.sql`](ortho/db/schema.postgres.sql) and
+[`schema.sqlite.sql`](ortho/db/schema.sqlite.sql). The `pages` table is keyed on the
 MediaWiki `pageid` and tracks `first_seen`, `last_seen`, and `last_crawled`
 separately so re-crawl decisions and "still in category" observations are
 independent. (`categories` reflects a page's full API category membership,
@@ -300,7 +301,7 @@ license: `title`, `source_url`, `description_page` (the File: page, which states
 the license), `uploader`, `sha1`, `mime`, `description_wikitext` (the File: page
 wikitext), and a parsed **`licenses`** list.
 
-The `licenses` list is produced by [`licenses.py`](licenses.py), which maps
+The `licenses` list is produced by [`licenses.py`](ortho/wiki/licenses.py), which maps
 OrthodoxWiki's license templates (`{{cc by-sa}}`, `{{gfdl}}`, `{{pd}}`,
 `{{fairuse}}`, `{{cc by-nc-nd}}`, `{{oca}}`, `{{damickcopy}}`, …) to a normalized
 `{name, url, free, note}`. The **`free`** flag means "freely redistributable,
@@ -370,7 +371,7 @@ icons. It lives alongside the wiki scraper in the same database and is **disable
 by default**.
 
 **Hard rule: nothing is served unless its license is verified.** Every record
-passes a **license gate** ([`license_gate.py`](license_gate.py)) at ingestion
+passes a **license gate** ([`license_gate.py`](ortho/icons/license_gate.py)) at ingestion
 time that marks it `approved`, `quarantined`, or `rejected`. Only `approved`
 icons get their image downloaded, and an app must query
 `WHERE crawl_status = 'approved'`. The gate **fails closed** — anything it can't
@@ -394,7 +395,7 @@ as unlicensed; a per-record human override is available (see below).
 1. **Source rows** are seeded from config into the `sources` table. Editing a
    source's `base_license` invalidates its cached approvals — affected icons are
    re-flagged `pending_license_check` on the next `icons` run.
-2. **Adapters** ([`icon_sources.py`](icon_sources.py)) pull raw records and
+2. **Adapters** ([`icon_sources.py`](ortho/icons/icon_sources.py)) pull raw records and
    surface only the license signal the gate needs; all HTTP is rate-limited.
 3. **The gate** classifies each record. Precedence: a per-record
    `license_overrides` row → a per-type `license_policies` rule → the automated
@@ -429,7 +430,7 @@ relate them. Populated via the storage API (`link_icon_tags` / `link_saint_tags`
 
 ### Notifications
 
-`notify` runs a daily job ([`notifications.py`](notifications.py)),
+`notify` runs a daily job ([`notifications.py`](ortho/app/notifications.py)),
 decoupled from crawl cadence. It matches recurring events (feast/nameday/
 veneration) on `MM-DD` and notifies each follower once per day (re-running the job is
 safe). New icons are news for 7 days, so a missed run is caught up: whoever already
@@ -488,7 +489,7 @@ What a `saints` run does:
    without re-fetching the Wikipedia roster.
 
 The bio is the saint's **life**, not the article's opening
-([`saint_story.py`](saint_story.py)): whole paragraphs in the source's own words, up
+([`saint_story.py`](ortho/saints/saint_story.py)): whole paragraphs in the source's own words, up
 to about 4,000 characters. Feast dates, shrines, name origins, hymns and references
 are left out. A longer life keeps its beginning, its ending and the paragraphs where
 the most happens. `review` lists approved saints that still have little to read.
@@ -850,7 +851,7 @@ release into `published/`: pushing that folder makes it public.
 
 ### Compare with another list
 
-`compare_saints.py` holds our saints against the CC0 list of
+`ortho/dataset/compare_saints.py` holds our saints against the CC0 list of
 [orthodox-saints](https://github.com/SimplyThomas/orthodox-saints): who we miss, and where
 feast days differ. It changes nothing in the database. The top of the file says how to run it;
 results are in `docs/saint-comparison-*`. Their list is a lead, not evidence.
@@ -871,44 +872,44 @@ The design is in [`docs/DESIGN.md`](docs/DESIGN.md), the reasons for it in [`doc
 | File | Purpose |
 | --- | --- |
 | [`main.py`](main.py) | CLI entry point: one subcommand per operation (`wiki`, `icons`, `saints`, `enrich`, `life`, `calendar`, `oca`, `dedupe`, `people`, `books`, `notify`, `stats`, `review`, `all`, `curate`, `export`, `dataset`). |
-| [`orthocal.py`](orthocal.py) | orthocal.info calendar source: month fetch, rubric denylist, commemoration-string cleaning. |
-| [`oca.py`](oca.py) | The Orthodox Church in America's calendar, from oca.org. |
-| [`saint_life.py`](saint_life.py) | Birth and repose from Wikidata. |
-| [`people_sources.py`](people_sources.py) | People, offices and ties from patristic.io, OrthodoxWiki and Wikidata. |
-| [`people.py`](people.py) | Decides who in those sources is one person, and who is new. |
-| [`work_sources.py`](work_sources.py) | Books from OrthodoxWiki, Wikidata and the Library of Congress. |
-| [`open_library.py`](open_library.py) | Books and subjects from Open Library's monthly files. |
-| [`works.py`](works.py) | Decides which of those are one book, and who wrote it. |
-| [`topics.py`](topics.py) | What books and questions are about, and how many questions the books answer. |
-| [`page_match.py`](page_match.py) | Who a page or a person of a source may be, for you to decide. |
-| [`dedupe.py`](dedupe.py) | Finds different names of one saint. |
-| [`curate.py`](curate.py), [`curate.html`](curate.html) | The local site's server, and its approval page. |
-| [`runners.py`](runners.py) | The site's Runners page: queue, settings, progress and logs of the jobs. |
-| [`audit.py`](audit.py), [`audit.html`](audit.html), [`audit_queue.js`](audit_queue.js), [`audit_pages.js`](audit_pages.js) | The site's front: numbers, to-do lists, and pages to check and correct the data set; the waiting list that saves answers in the background; the pages for pairs, disputes and likely saints. |
-| [`insights.py`](insights.py) | What the site works out across the data: whom an entry may mean, pairs, disputes, and who matters most. |
-| [`saint_rule.py`](saint_rule.py) | Decides clear-cut saints automatically. |
-| [`curation.py`](curation.py) | Reads, checks and adds to `decisions.jsonl`; makes the permanent ids. |
-| [`export.py`](export.py) | Writes the approved catalog and its images for the Android app. |
-| [`dataset.py`](dataset.py), [`dataset/`](dataset) | The data set's tables, fixed lists, field descriptions and permanent ids. |
-| [`dataset_build.py`](dataset_build.py) | Turns saints, claims and decisions into the data set's records. |
-| [`dataset_sources.py`](dataset_sources.py) | The data set's sources and the terms of each. |
-| [`dataset_release.py`](dataset_release.py) | Checks the data set and writes a release. |
-| [`saint_ids.py`](saint_ids.py) | Hands out the permanent ids of people and works. |
-| [`config.py`](config.py) | HOCON loading + duration parsing into typed dataclasses. |
-| [`mediawiki.py`](mediawiki.py) | Async MediaWiki API client (category enumeration, content fetch). |
-| [`ratelimit.py`](ratelimit.py) | Token-bucket + concurrency limiter. |
-| [`licenses.py`](licenses.py) | Maps OrthodoxWiki license templates to normalized license info. |
-| [`http_client.py`](http_client.py) | Every outbound request: rate limit, retries, one error type. |
-| [`storage.py`](storage.py) | All queries, written once for both databases. |
-| [`db_driver.py`](db_driver.py) | What a database driver must provide. |
-| [`storage_postgres.py`](storage_postgres.py) | PostgreSQL driver (asyncpg). |
-| [`storage_sqlite.py`](storage_sqlite.py) | SQLite driver (aiosqlite) and its migrations. |
-| [`saint_ledger.py`](saint_ledger.py) | Saint claims, corrections, and the served saint columns. |
-| [`content_store.py`](content_store.py) | Downloaded files on disk, named by their hash, with credit sidecars. |
-| [`scraper.py`](scraper.py) | Discovery + crawl orchestration (wiki). |
-| [`license_gate.py`](license_gate.py) | Per-record, fail-closed license verification gate. |
-| [`icon_sources.py`](icon_sources.py) | Met / Wikimedia / ICONSAINT source adapters. |
-| [`icon_pipeline.py`](icon_pipeline.py) | Icon ingestion: gate → normalize → store → emit events. |
-| [`saint_sources.py`](saint_sources.py) | Saint producers: Wikipedia bio + Wikidata QID/aliases/feast/description; OrthodoxWiki page matching; QID resolver. |
-| [`saint_story.py`](saint_story.py) | Turns a whole Wikipedia or OrthodoxWiki article into the story of a saint's life. |
-| [`notifications.py`](notifications.py) | Daily follower-notification job. |
+| [`orthocal.py`](ortho/saints/orthocal.py) | orthocal.info calendar source: month fetch, rubric denylist, commemoration-string cleaning. |
+| [`oca.py`](ortho/saints/oca.py) | The Orthodox Church in America's calendar, from oca.org. |
+| [`saint_life.py`](ortho/saints/saint_life.py) | Birth and repose from Wikidata. |
+| [`people_sources.py`](ortho/people/people_sources.py) | People, offices and ties from patristic.io, OrthodoxWiki and Wikidata. |
+| [`people.py`](ortho/people/people.py) | Decides who in those sources is one person, and who is new. |
+| [`work_sources.py`](ortho/books/work_sources.py) | Books from OrthodoxWiki, Wikidata and the Library of Congress. |
+| [`open_library.py`](ortho/books/open_library.py) | Books and subjects from Open Library's monthly files. |
+| [`works.py`](ortho/books/works.py) | Decides which of those are one book, and who wrote it. |
+| [`topics.py`](ortho/books/topics.py) | What books and questions are about, and how many questions the books answer. |
+| [`page_match.py`](ortho/saints/page_match.py) | Who a page or a person of a source may be, for you to decide. |
+| [`dedupe.py`](ortho/saints/dedupe.py) | Finds different names of one saint. |
+| [`curate.py`](ortho/review/curate.py), [`curate.html`](ortho/review/curate.html) | The local site's server, and its approval page. |
+| [`runners.py`](ortho/review/runners.py) | The site's Runners page: queue, settings, progress and logs of the jobs. |
+| [`audit.py`](ortho/review/audit.py), [`audit.html`](ortho/review/audit.html), [`audit_queue.js`](ortho/review/audit_queue.js), [`audit_pages.js`](ortho/review/audit_pages.js) | The site's front: numbers, to-do lists, and pages to check and correct the data set; the waiting list that saves answers in the background; the pages for pairs, disputes and likely saints. |
+| [`insights.py`](ortho/review/insights.py) | What the site works out across the data: whom an entry may mean, pairs, disputes, and who matters most. |
+| [`saint_rule.py`](ortho/saints/saint_rule.py) | Decides clear-cut saints automatically. |
+| [`curation.py`](ortho/review/curation.py) | Reads, checks and adds to `decisions.jsonl`; makes the permanent ids. |
+| [`export.py`](ortho/app/export.py) | Writes the approved catalog and its images for the Android app. |
+| [`dataset.py`](ortho/dataset/dataset.py), [`dataset/`](dataset) | The data set's tables, fixed lists, field descriptions and permanent ids. |
+| [`dataset_build.py`](ortho/dataset/dataset_build.py) | Turns saints, claims and decisions into the data set's records. |
+| [`dataset_sources.py`](ortho/dataset/dataset_sources.py) | The data set's sources and the terms of each. |
+| [`dataset_release.py`](ortho/dataset/dataset_release.py) | Checks the data set and writes a release. |
+| [`saint_ids.py`](ortho/dataset/saint_ids.py) | Hands out the permanent ids of people and works. |
+| [`config.py`](ortho/config.py) | HOCON loading + duration parsing into typed dataclasses. |
+| [`mediawiki.py`](ortho/net/mediawiki.py) | Async MediaWiki API client (category enumeration, content fetch). |
+| [`ratelimit.py`](ortho/net/ratelimit.py) | Token-bucket + concurrency limiter. |
+| [`licenses.py`](ortho/wiki/licenses.py) | Maps OrthodoxWiki license templates to normalized license info. |
+| [`http_client.py`](ortho/net/http_client.py) | Every outbound request: rate limit, retries, one error type. |
+| [`storage.py`](ortho/db/storage.py) | All queries, written once for both databases. |
+| [`db_driver.py`](ortho/db/db_driver.py) | What a database driver must provide. |
+| [`storage_postgres.py`](ortho/db/storage_postgres.py) | PostgreSQL driver (asyncpg). |
+| [`storage_sqlite.py`](ortho/db/storage_sqlite.py) | SQLite driver (aiosqlite) and its migrations. |
+| [`saint_ledger.py`](ortho/saints/saint_ledger.py) | Saint claims, corrections, and the served saint columns. |
+| [`content_store.py`](ortho/db/content_store.py) | Downloaded files on disk, named by their hash, with credit sidecars. |
+| [`scraper.py`](ortho/wiki/scraper.py) | Discovery + crawl orchestration (wiki). |
+| [`license_gate.py`](ortho/icons/license_gate.py) | Per-record, fail-closed license verification gate. |
+| [`icon_sources.py`](ortho/icons/icon_sources.py) | Met / Wikimedia / ICONSAINT source adapters. |
+| [`icon_pipeline.py`](ortho/icons/icon_pipeline.py) | Icon ingestion: gate → normalize → store → emit events. |
+| [`saint_sources.py`](ortho/saints/saint_sources.py) | Saint producers: Wikipedia bio + Wikidata QID/aliases/feast/description; OrthodoxWiki page matching; QID resolver. |
+| [`saint_story.py`](ortho/saints/saint_story.py) | Turns a whole Wikipedia or OrthodoxWiki article into the story of a saint's life. |
+| [`notifications.py`](ortho/app/notifications.py) | Daily follower-notification job. |
