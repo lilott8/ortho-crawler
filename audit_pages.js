@@ -129,7 +129,8 @@ async function shortPage() {
     const items = ticked().map(s => ({ kind: "saint", id: s.id, decisions: { [`checked:${s.id}`]: { facts: s.check } }, said: "Signed off", name: s.name, at: location.hash, group }));
     SHORT.signed.push({ items, left: out });
     for (const id of out) SHORT.passed.add(id);
-    for (const item of items) { refusals.delete(`saint ${item.id}`); outbox.add(item); }
+    const counted = items.length > 0 && pace.count("short", took(), items.length);
+    for (const item of items) { refusals.delete(`saint ${item.id}`); outbox.add({ ...item, counted }); }
     toast(`Signed off ${n(items.length)}` + (out.length ? `, left out ${n(out.length)}` : ""));
     show.at = null; show();                               // from the top, and no key answers this list again
   }, true);
@@ -150,6 +151,68 @@ async function shortPage() {
     h("div.grid", {}, saints.map(card)), foot("short", "", button, look));
 }
 
+// ---- the front page: what to do next ----
+const GROUP_TITLES = ["Blocks the release", "Who is who", "May be wrong", "Sign-off", "Books and topics", "The app", "Gaps"];
+const LEVEL = { critical: "blocks or breaks", serious: "look soon", warning: "to decide", info: "to fill in" };
+// What is left of a list: an answer that waits, or that the data doesn't show yet, isn't to do.
+const left = q => q.items.filter(id => !outbox.answerTo(q.kind, id));
+const todayText = () => `Today: ${n(pace.answers)} ${pace.answers === 1 ? "answer" : "answers"}.`;
+function queueRow(q) {
+  const many = left(q).length, time = pace.left(q.id === "short" ? "short" : q.kind, many);     // a saint in a list takes less than on their page
+  return h("a.queue", { href: queueLink(q) }, h("b", {}, n(many)), h("div", {}, h("h2", {}, q.title), h("p.soft.small", {}, q.why)),
+    h("span", {}, chip(q.level, LEVEL[q.level]), time != null && h("span.soft.small", {}, `about ${span(time)} left`)));
+}
+// `fold`: groups 5 to 7 closed. Names that wait to be joined are part of "Who is who", whether or not pairs are left to answer.
+function queueGroups(fold) {
+  const never = D.overview.never_imported, rows = D.queues.filter(q => left(q).length);
+  const cards = { 1: never.length > 0 && neverCard(never), 2: joinCard() }, shows = { 1: never.length > 0, 2: D.overview.joins > 0 || !!joinNow.said };
+  const groups = GROUP_TITLES.map((title, i) => {
+    const mine = rows.filter(q => q.group === i + 1), card = cards[i + 1];
+    if (!mine.length && !shows[i + 1]) return card;                  // the join card, hidden until something waits
+    const body = h("div.tight", {}, card, mine.map(queueRow));
+    return fold && i > 3 ? h("details", {}, h("summary", {}, h("h2", {}, title)), body) : h("section.tight", {}, h("h2", {}, title), body);
+  });
+  return h("div.stack", {}, rows.length || shows[1] || shows[2] ? null : h("p", {}, "Nothing. Well done."), groups);
+}
+const neverCard = never => h("section.card.banner", { c: "var(--warning)" }, h("p", {}, h("b", {}, `${cap(never.join(" and "))} were never imported. `),
+  "Importing after you sign off can undo sign-offs, so do it first: ", h("a", { href: "#/runners" }, "go to Runners"), "."));
+// The short saints are read in lists, so that is where "next" leads while there are any.
+const carryOn = q => pageOf[q.kind] && q.id !== "short" ? start(q.id) : void (location.hash = queueLink(q));
+function checkNext() {
+  const short = D.queues.find(q => q.id === "short" && left(q).length);
+  if (short) carryOn(short); else start("unchecked");
+}
+function nextUp() {
+  const next = D.queues.find(q => left(q).length);
+  return h("div.stack", {}, banner(),
+    next && h("div.row", {}, h("button.main", { onclick: () => carryOn(next) }, "Continue"), h("span", {}, `${next.title}: ${n(left(next).length)} to go`)),
+    h("p.soft", {}, todayText()), queueGroups(true));
+}
+function banner() {
+  const o = D.overview, r = o.release, lost = D.queues.find(q => q.id === "lost"), flagged = D.queues.find(q => q.id === "licenses");
+  const blocked = D.error || lost || flagged;
+  return h("section.card.banner", { c: blocked ? "var(--critical)" : "var(--good)" },
+    h("div.row", {}, h("h2", {}, blocked ? "✕ The next release is blocked" : "✓ The next release would pass its checks"),
+      h("a.push", { href: "#/release" }, "What would change")),
+    D.error && h("p", {}, D.error.split("\n")[0]),
+    o.books.damaged && h("p", {}, "The questions can't be read, which stops no release: " + o.books.damaged),
+    lost && h("p", {}, `${n(lost.items.length)} saints of the last release would disappear. `, h("a", { href: "#/todo/lost" }, "See who")),
+    flagged && h("p", {}, `Nobody knows the license of ${flagged.items.join(" and ")}. `, h("a", { href: "#/sources" }, "Choose to show or hold them")),
+    h("p.soft.small", {}, `Last release ${n(r.last)} saints, next ${n(r.next)}.`));
+}
+function checkedCard() {
+  const o = D.overview, all = o.sainthood.confirmed ?? 0, checked = o.state.checked ?? 0;
+  const confirmed = more => url("saints", { sainthood: "confirmed", ...more });
+  return h("section.card", {}, h("h2", {}, "Checked by you"), h("div.hero", {}, n(checked)), h("p.soft", {}, `of ${n(all)} confirmed saints, ${pct(checked, all)}`),
+    segments([["Checked", checked, "var(--good)", confirmed({ state: "checked" })], ["Changed since", o.state.changed ?? 0, "var(--warning)", confirmed({ state: "changed" })],
+      ["Not checked", o.state.unchecked ?? 0, "var(--edge)", confirmed({ state: "unchecked" })]]),
+    h("div.row", {}, h("button.main", { onclick: checkNext }, "Check the next one"), h("button", { onclick: () => start("unchecked", true) }, "Surprise me")));
+}
+function needsCard() {
+  return h("section.card", {}, h("div.row", {}, h("h2", {}, "Needs you most"), h("a.push", { href: "#/todo" }, "All of it")),
+    h("div", {}, D.queues.filter(q => left(q).length).slice(0, 6).map(q => h("div.row", { style: "padding:5px 0" }, chip(q.level, n(left(q).length)), h("a", { href: queueLink(q) }, q.title)))));
+}
+
 // ---- insights: what matters, what lacks, what to trust; then the charts ----
 // Asked for when the page is opened and something was saved since, not after every save: read() forgets the request.
 let INSIGHTS, insightsAsked = null;
@@ -168,6 +231,7 @@ async function insightsPage(id) {
   const card = (title, sub, ...body) => h("section.card", {}, h("div", {}, h("h2", {}, title), sub && h("p.soft.small", {}, sub)), ...body);
   return h("div.stack", {}, h("h1", {}, "Insights"),
     h("div.tight", {}, INSIGHTS.findings.map(f => h("a.queue", { href: "#/insights/" + f.id }, h("b", {}, n(f.items.length)), h("div", {}, h("h2", {}, f.title), h("p.soft.small", {}, f.why))))),
+    h("div.grid", {}, checkedCard(), needsCard()),
     h("div.grid", {}, centuryCard(card), trustCard(card)),
     h("div.tiles", {}, [["Confirmed saints", all, confirmed()], ["Candidates", o.sainthood.candidate, url("saints", { sainthood: "candidate" })],
       ["Not saints", o.sainthood.not_a_saint, url("saints", { sainthood: "not_a_saint" })], ["Calendar entries", D.entries.length, "#/entries"],

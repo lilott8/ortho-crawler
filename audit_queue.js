@@ -185,3 +185,42 @@ class Outbox {
     this.#tell("changed");
   }
 }
+
+// ---- pace: how many answers today, and how long they take. Kept in this browser only. ----
+// An extra that must never stop an answer: storage may be missing, full or damaged.
+class Pace {
+  #data = null;
+  #unkept = false;                      // the last write failed, so what is in memory is newer
+
+  // `store`: () -> localStorage, as even asking for it can throw. `today`: () -> the local day.
+  constructor(store, today) { this.store = store; this.today = today; }
+
+  // `n` answers of a kind, given in `seconds` together. A time counts as a minute at most: the page may have been left open.
+  // Returns the day, to take an answer back from.
+  count(kind, seconds, n = 1) {
+    const d = this.#read(), day = this.today(), each = Math.min(60, Math.max(0, seconds / n) || 0);
+    const times = { ...d.times, [kind]: [...d.times[kind] ?? [], ...Array(n).fill(each)].slice(-50) };
+    this.#write({ day, count: (d.day === day ? d.count : 0) + n, times });
+    return day;
+  }
+  uncount(day) { const d = this.#read(); if (d.day === day && d.count) this.#write({ ...d, count: d.count - 1 }); }
+  get answers() { const d = this.#read(); return d.day === this.today() ? d.count : 0; }
+  // About how many seconds `many` more take, from the median; null before 20 answers of the kind.
+  left(kind, many) {
+    const t = [...this.#read().times[kind] ?? []].sort((a, b) => a - b), half = t.length >> 1;
+    return t.length < 20 ? null : many * (t.length % 2 ? t[half] : (t[half - 1] + t[half]) / 2);
+  }
+
+  #read() {
+    if (!this.#unkept) try {             // read again each time: another tab counts too
+      const d = JSON.parse(this.store().getItem("pace"));
+      const times = Object.fromEntries(Object.entries(d.times).filter(([, t]) => Array.isArray(t)).map(([k, t]) => [k, t.filter(Number.isFinite).slice(-50)]));
+      return this.#data = { day: d.day, count: Number.isInteger(d.count) && d.count > 0 ? d.count : 0, times };
+    } catch {}                          // none yet, or it can't be read
+    return this.#data ??= { day: "", count: 0, times: {} };
+  }
+  #write(d) {
+    this.#data = d;
+    try { this.store().setItem("pace", JSON.stringify(d)); this.#unkept = false; } catch { this.#unkept = true; }
+  }
+}

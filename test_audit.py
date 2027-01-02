@@ -24,6 +24,7 @@ from test_dataset_build import example
 from test_people import OW, PIO, person, rec, tie
 from test_topics import topic
 from test_works import holding, open_book, page as text_page, reading, work
+from works import readings_of
 
 ICON = {"uri": "http://x/a", "title": "Icon", "description": None, "license": "PD", "attribution": "Museum",
         "crawl_status": "approved", "quarantine_reason": None, "local_path": "/nowhere/ab12.jpg", "source": "met_api"}
@@ -81,6 +82,31 @@ def test_queues():
         assert o["sainthood"]["candidate"] == 1 and o["release"]["gone"] == [[undecided, "Undecided"]]
         assert next(f["have"] for f in o["fields"] if f["id"] == "birth") == 0
         assert sum(o["traditions"].values()) == o["sainthood"]["confirmed"] == o["release"]["next"]
+
+
+def test_groups():
+    with open(audit.__file__, encoding="utf-8") as fh:
+        ids = re.findall(r'\bq\(f?"([\w:-]+)', fh.read())
+    assert len(ids) > 30 and set(ids) == set(audit.GROUPS), set(ids) ^ set(audit.GROUPS)
+    assert list(audit.GROUPS.values()) == sorted(audit.GROUPS.values()), "written in the order shown"
+    with tempfile.TemporaryDirectory() as d:
+        def books(q):           # a list per source of each kind, beside "works", which is in another group
+            return [q(i, "info", "wrote", i, "x", ["x"]) for i in ("works", "works:loc.gov")]
+        got = site(d).current().queues([], [], [{"id": "p"}], [{"id": "d"}], [], [], [], [], books)
+        ids = [x["id"] for x in got]
+        assert [i for i in ids if i in ("licenses", "pairs", "disputed", "short")] == ["licenses", "pairs", "disputed", "short"]
+        assert [x["group"] for x in got] == sorted(x["group"] for x in got)
+        group = {x["id"]: x["group"] for x in got}
+        assert (group["works:loc.gov"], group["works"], group["licenses"]) == (3, 5, 1), group
+
+
+def test_never_imported():
+    ours = readings_of([json.dumps({"work": "wikidata:Q1", "title": "x", "read_at": "https://ccel.org/x", "language": "en",
+                                    "rights": "x", "checked": "2027-01-01"})])
+    for records, never in ((ours, ["people", "books"]), ([*ours, person("wikidata:Q7", "Somebody")], ["books"]),
+                           ([*ours, person("wikidata:Q7", "Somebody"), work(8, "A book", "wikidata:Q7")], [])):
+        with tempfile.TemporaryDirectory() as d:
+            assert site(d, records=records).summary([])["overview"]["never_imported"] == never
 
 
 def test_sources():

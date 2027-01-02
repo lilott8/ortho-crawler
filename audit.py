@@ -34,6 +34,16 @@ TO_CHECK = 50               # ties of each source, and books, before it is trust
 LIVE = ("imported", "accepted")
 SAID = (*LIVE, "disputed")              # what a release would say; not what is only suggested
 # Where a calendar is only known as a tradition, no church is named.
+# Which group of the front page a queue is in, by what answering does for the release; the order here is the
+# order shown. By queue id: "ties:" and "works:" are the lists per source ("works" itself is another one).
+GROUPS = {"licenses": 1, "lost": 1, "unused": 1,                                                      # blocks it
+          "pairs": 2, "likely": 2, "people": 2, "pages": 2,                                           # who is who
+          "disputed": 3, "changed": 3, "icons-lost": 3, "icons-changed": 3, "icons-broken": 3,        # may be wrong
+          "ties:": 3, "works:": 3,
+          "short": 4, "unchecked": 4, "icons-unchecked": 4,                                           # sign-off
+          "topics": 5, "work_topics": 5, "read": 5, "works": 5, "writers": 5,                         # books, topics
+          "app-undecided": 6, "no-feast": 6, "icons-undecided": 6, "icons-nobody": 6,                 # the app
+          "unlinked": 7, "candidates": 7, "no-church": 7, "icons-held": 7, "no-text": 7, "no-wikidata": 7}     # gaps
 _NO_CHURCH = {"eastern_orthodox", "slavic_tradition", "greek_tradition"}
 # What this page may write. App approvals go through the approval page.
 _MAY_SAVE = {"owiki", "person", "entry", "sainthood", "fact", "name", "place", "checked", "feast", "nofeast", "source",
@@ -475,7 +485,7 @@ class Model:
 
     def queues(self, entries: List[dict], icons: List[dict], pairs: List[dict], disputes: List[dict], pages: List[dict], refs: List[dict],
                ties: List[dict], progress: List[dict], books) -> List[dict]:
-        """What to do, most serious first. ``kind`` says what the items are."""
+        """What to do, in the order of ``GROUPS``. ``kind`` says what the items are."""
         saints = self.saints.values()
         confirmed = [s for s in saints if s["sainthood"] == "confirmed"]
         lost = dataset_release.disappeared(self.released, self.next,
@@ -566,7 +576,12 @@ class Model:
               "No life, nothing disputed and at most 6 facts: 20 are read and signed off on one page.", short),
             q("unchecked", "info", "saint", "Confirmed saints nobody has checked",
               "The sign-off itself, one page each.", [s["id"] for s in confirmed if s["state"] == "unchecked" and s["id"] not in listed])]
-        return [x for x in found if x["items"]]
+        order = {key: n for n, key in enumerate(GROUPS)}
+
+        def keyed(x):
+            source, colon, _ = x["id"].partition(":")
+            return source + colon
+        return [{**x, "group": GROUPS[keyed(x)]} for x in sorted(found, key=lambda x: order[keyed(x)]) if x["items"]]
 
     def overview(self, icons: List[dict], progress: List[dict]) -> dict:
         saints = list(self.saints.values())
@@ -576,10 +591,13 @@ class Model:
         titles = {"feast": "Feast day", "names": "Other names", "text": "Life", "wikidata": "Wikidata id",
                   "icon": "Approved icon", "church": "A named church", "repose": "Date of repose",
                   "birth": "Date of birth", "place": "Place", "type": "Type of saint"}
+        imported = {r["kind"] for r in self.records}        # our own list of where to read is no import
         kept_by = Counter(("slavic_tradition" in s["churches"], "greek_tradition" in s["churches"])
                           for s in confirmed)
         return {
             "joins": sum(map(len, dedupe.decided(self.rows, self.decisions, log.debug))),     # decided, database not changed yet
+            "never_imported": [name for name, kinds in (("people", {"person", "link"}), ("books", {"work", "holding"}))
+                               if not imported & kinds],
             "sainthood": Counter(s["sainthood"] for s in saints),
             "state": Counter(s["state"] for s in confirmed),
             "fields": [{"id": f, "title": t, "have": sum(f not in s["missing"] for s in confirmed)}

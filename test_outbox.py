@@ -252,6 +252,41 @@ const checks = {
     assert.equal((await t.box.undo())[0].said, "Rejected"); assert.deepEqual(t.file.a, { v: "yes" });
     t.box.forget(); assert.equal(await t.box.undo(), null); assert.ok(t.file.a);
   },
+  async "pace: today's count, and the time left from 20 answers of a kind on"() {
+    const kept = {}, store = { getItem: k => kept[k] ?? null, setItem: (k, v) => { kept[k] = v; } };
+    let day = "2027-01-01";
+    const pace = new Pace(() => store, () => day);
+    for (let i = 0; i < 19; i++) pace.count("pair", i < 10 ? 4 : 500);
+    assert.equal(pace.answers, 19); assert.equal(pace.left("pair", 100), null);
+    assert.equal(pace.count("pair", 4), day);
+    assert.equal(pace.left("pair", 100), 400, "the median: time left open doesn't pull it up");
+    for (let i = 0; i < 50; i++) pace.count("pair", 500);
+    assert.equal(pace.left("pair", 2), 120, "the last 50, each 60 seconds at most");
+    pace.count("short", 200, 20);
+    assert.equal(pace.left("short", 30), 300, "a list of 20 is 20 answers, each a twentieth of its time");
+    assert.equal(pace.answers, 90);
+    pace.uncount(day); assert.equal(pace.answers, 89);
+    assert.equal(new Pace(() => store, () => day).answers, 89, "after a reload");
+    const yesterday = day; day = "2027-01-02";
+    assert.equal(pace.answers, 0); pace.count("tie", 3);
+    pace.uncount(yesterday); assert.equal(pace.answers, 1, "yesterday's, taken back now");
+    assert.equal(pace.left("pair", 2), 120, "times are kept over days");
+  },
+  async "pace: storage that is missing, full or damaged breaks nothing"() {
+    const missing = () => { throw new Error("SecurityError"); };
+    const full = () => ({ getItem: () => null, setItem() { throw new Error("QuotaExceededError"); } });
+    const damaged = text => () => ({ getItem: () => text, setItem() {} });
+    for (const store of [missing, full, ...["{", "null", "7", '{"times":null}', '{"day":"d","count":"x","times":{"pair":"no"}}',
+                                            '{"day":"d","count":-3,"times":{"pair":[null,"a"]}}'].map(damaged)]) {
+      const pace = new Pace(store, () => "d");
+      assert.equal(pace.left("pair", 1), null);
+      pace.count("pair", 5); pace.uncount("d");
+      assert.ok(Number.isInteger(pace.answers) && pace.answers >= 0);
+    }
+    const pace = new Pace(full, () => "d");
+    pace.count("pair", 5); pace.count("pair", 5);
+    assert.equal(pace.answers, 2, "kept while the page is open");
+  },
   async "a page that fails to draw doesn't stop the saving"() {
     const t = make({ bad: { a: true } }), quiet = console.error; console.error = () => {};
     t.box.tell.refused = () => { throw new Error("oops"); };

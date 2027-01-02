@@ -60,6 +60,9 @@
   th button { all: unset; cursor: pointer; } td.n, th.n { text-align: right; font-variant-numeric: tabular-nums; } td { overflow-wrap: anywhere; }
   .queue { display: grid; grid-template-columns: 74px 1fr auto; gap: 14px; align-items: center; padding: 12px 16px; background: var(--card); border: 1px solid var(--line); border-radius: 10px; text-decoration: none; color: var(--ink); }
   .queue b { font-size: 22px; font-weight: 600; }
+  .queue > span { display: grid; gap: 4px; justify-items: end; }
+  @media (max-width: 560px) { .queue { grid-template-columns: 56px minmax(0, 1fr); } .queue > span { grid-column: 2; justify-items: start; } }
+  summary { cursor: pointer; } summary h2 { display: inline; } details > .tight { margin-top: 8px; }
   .fact { display: flex; flex-wrap: wrap; gap: 4px 12px; align-items: start; padding: 8px 0; border-top: 1px solid var(--line); overflow-wrap: anywhere; } .fact > div { min-width: 0; } .fact > div:first-child { flex: 1 1 200px; }
   .fact.rejected .says { text-decoration: line-through; color: var(--soft); }
   .life { white-space: pre-wrap; max-height: 420px; overflow: auto; max-width: 75ch; }
@@ -174,18 +177,23 @@ async function post(decisions, again) {
 }
 const outbox = new Outbox(post, { changed: tell, refused: sendBack, saved: readAgain });
 const refusals = new Map();                  // "kind id" -> {item, reason, seen}, until looked at
+const pace = new Pace(() => localStorage, () => today());
+let since = 0;                               // when the question on screen was drawn, or last answered
+const took = () => { const now = performance.now(), seconds = (now - since) / 1000; since = now; return seconds; };
 // Answers the question on screen. True if it was taken; then the next one of the list follows.
 function answer(kind, id, decisions, said) {
   if (show.at !== location.hash) return false;        // the next question isn't drawn yet: this would answer the old one
   if (busy) { toast("Still saving the last change; then answer again."); return false; }
   refusals.delete(`${kind} ${id}`); $("refusal")?.remove();
-  outbox.add({ kind, id, decisions, said, name: nameOf(kind, id), at: location.hash });
+  const again = outbox.answerTo(kind, id);            // answered anew before it was read: one answer today
+  outbox.add({ kind, id, decisions, said, name: nameOf(kind, id), at: location.hash, counted: again?.counted ?? pace.count(kind, took()) });
   toast(said);
   if (walk?.kind === kind && walk.items[walk.at] === id) step(1);
   return true;
 }
 function sendBack(item, reason) {
   sendBack.count = (sendBack.count ?? 0) + 1;
+  if (item.counted) pace.uncount(item.counted);
   const r = { item, reason }, here = show.question === `${item.kind} ${item.id}` && show.at === location.hash;
   refusals.set(`${item.kind} ${item.id}`, r);
   if (here) $("main").prepend(whyRefused(r)); else comeNext(item);
@@ -218,6 +226,7 @@ async function takeBack() {
     if (outbox.waiting) toast(outbox.problem ? `Can't take it back yet: ${outbox.problem}. It is tried again.` : "Taking it back…");
     const items = await undone;
     if (!items) return toast("Nothing more to take back here. Your decisions are in History.");
+    for (const i of items) if (i.counted) pace.uncount(i.counted);
     const [item] = items, mine = walk && walk.kind === item.kind, stand = items.stand?.length > 0,
       said = "Taken back: " + called(items) + (stand ? `. Not taken back: ${items.stand.map(i => i.name).join(", ")}. The site went away while that was saved, so what was decided before isn't known; answer again instead` : "");
     // Back to that question, unless somebody went on or began something else meanwhile.
@@ -304,28 +313,6 @@ function calendar() {
     h("div.legend", {}, [["None", 0], ["1–3", 1], ["4–7", 4], ["8–11", 8], ["12 or more", 12]].map(([t, c]) => h("span", { c: shade(c) }, t))));
 }
 
-// ---- overview ----
-function overview() {
-  const o = D.overview, all = o.sainthood.confirmed ?? 0, r = o.release, lost = D.queues.find(q => q.id === "lost"), flagged = D.queues.find(q => q.id === "licenses");
-  const blocked = D.error || lost || flagged, checked = o.state.checked ?? 0;
-  const confirmed = more => url("saints", { sainthood: "confirmed", ...more });
-  return h("div.stack", {},
-    h("section.card.banner", { c: blocked ? "var(--critical)" : "var(--good)" },
-      h("div.row", {}, h("h2", {}, blocked ? "✕ The next release is blocked" : "✓ The next release would pass its checks"),
-        h("a.push", { href: "#/release" }, "What would change")),
-      D.error && h("p", {}, D.error.split("\n")[0]),
-      o.books.damaged && h("p", {}, "The questions can't be read, which stops no release: " + o.books.damaged),
-      lost && h("p", {}, `${n(lost.items.length)} saints of the last release would disappear. `, h("a", { href: "#/todo/lost" }, "See who")),
-      flagged && h("p", {}, `Nobody knows the license of ${flagged.items.join(" and ")}. `, h("a", { href: "#/sources" }, "Choose to show or hold them")),
-      h("p.soft.small", {}, `Last release ${n(r.last)} saints, next ${n(r.next)}.`)),
-    h("div.grid", {},
-      h("section.card", {}, h("h2", {}, "Checked by you"), h("div.hero", {}, n(checked)), h("p.soft", {}, `of ${n(all)} confirmed saints, ${pct(checked, all)}`),
-        segments([["Checked", checked, "var(--good)", confirmed({ state: "checked" })], ["Changed since", o.state.changed ?? 0, "var(--warning)", confirmed({ state: "changed" })],
-          ["Not checked", o.state.unchecked ?? 0, "var(--edge)", confirmed({ state: "unchecked" })]]),
-        h("div.row", {}, h("button.main", { onclick: () => start("unchecked") }, "Check the next one"), h("button", { onclick: () => start("unchecked", true) }, "Surprise me"))),
-      h("section.card", {}, h("div.row", {}, h("h2", {}, "Needs you most"), h("a.push", { href: "#/todo" }, "All of it")),
-        h("div", {}, D.queues.slice(0, 6).map(q => h("div.row", { style: "padding:5px 0" }, chip(q.level, n(q.items.length)), h("a", { href: queueLink(q) }, q.title)))))));
-}
 function release() {
   const r = D.overview.release, list = (title, rows, empty) => h("section.card", {}, h("h2", {}, `${title}: ${n(rows.length)}`),
     rows.length ? h("div.tight", { style: "max-height:460px;overflow:auto" }, rows) : h("p.soft", {}, empty));
@@ -371,9 +358,7 @@ function walker(kind, id) {
 const placeText = () => walk ? `${n(walk.at + 1)} of ${n(walk.items.length)} · ${walk.title}` : "";
 // One list. Also a finding of the page Insights, which is none of those to do: nothing in it has to be answered.
 function todo(id, findings) {
-  if (!id) return h("div.stack", {}, h("h1", {}, "To do"), h("p.soft", {}, "Most serious first."), joinCard(),
-    h("div.tight", {}, D.queues.length ? D.queues.map(q => h("a.queue", { href: queueLink(q) }, h("b", {}, n(q.items.length)),
-      h("div", {}, h("h2", {}, q.title), h("p.soft.small", {}, q.why)), chip(q.level, { critical: "blocks or breaks", serious: "look soon", warning: "to decide", info: "to fill in" }[q.level]))) : h("p", {}, "Nothing. Well done.")));
+  if (!id) return h("div.stack", {}, h("h1", {}, "To do"), h("p.soft", {}, "By what answering does for the release. ", todayText()), queueGroups(false));
   const q = (findings ?? D.queues).find(q => q.id === id), home = findings ? "#/insights" : "#/todo", queue = findings ? undefined : id;
   if (!q) return h("div.stack", {}, h("h1", {}, "Nothing left here"), id === "pairs" && joinCard(), h("a", { href: home }, "Back to the list"));
   const link = (x, i) => pageOf[q.kind] ? h("a", { href: pageOf[q.kind](x), onclick: () => { walk = { title: q.title, kind: q.kind, queue, home, items: [...q.items], at: i }; } }, nameOf(q.kind, x))
@@ -872,7 +857,7 @@ function icon(id) {
   const name = h("input", { value: i.name, "aria-label": "Name shown", style: "width:100%" });
   const set = async status => {
     if (status === "approved" && !chosen.length && !feasts.length && !nobody.checked) return toast("Say who or which feast it shows, or that it shows nobody in particular.", true);
-    if (await save({ key: id, status, name: name.value, saints: chosen, feasts, nobody: nobody.checked, check: i.check }, "Saved", "/decide")) walk?.kind === "icon" ? step(1) : show(); };
+    if (await save({ key: id, status, name: name.value, saints: chosen, feasts, nobody: nobody.checked, check: i.check }, "Saved", "/decide")) { pace.count("icon", took()); walk?.kind === "icon" ? step(1) : show(); } };
   const line = (label, value) => h("tr", {}, h("th", {}, label), h("td", {}, value || h("span.soft", {}, "Blank")));
   return h("div.stack", {}, h("a", { href: "#/icons" }, "← Icons"), h("div.row", {}, h("h1", {}, i.name), chip(i.state), i.on && h("span.soft.small", {}, `signed off ${i.on}`)),
     i.held && h("p", {}, "Held back: " + words(i.held)),
@@ -1035,10 +1020,11 @@ async function show() {
     if (page === "facts" && (!facts || oldFacts)) { oldFacts = false; facts = await call("/facts").catch(e => { oldFacts = true; throw e; }); }
     view = page === "runners" ? runnersPage() : page === "todo" ? todo(id) : page === "insights" ? await insightsPage(id) : page === "release" ? release() : page === "history" ? await past(args) : page === "saint" ? await saint(id)
       : page === "entry" ? entry(id) : page === "icon" ? icon(id) : page === "page" ? wikiPage(id) : page === "ref" ? ref(decodeURIComponent(id)) : page === "tie" ? tiePage(decodeURIComponent(id))
-      : page === "work" ? await workPage(id) : page === "topic" ? topicPage(id) : page === "about" ? aboutPage(decodeURIComponent(id)) : page === "shelf" ? shelfPage(decodeURIComponent(id)) : page === "wrote" ? wrotePage(decodeURIComponent(id)) : page === "read" ? readPage(decodeURIComponent(id)) : page === "pair" ? pairPage(decodeURIComponent(id)) : page === "dispute" ? disputePage(decodeURIComponent(id)) : page === "short" ? await shortPage() : LISTS[page] ? browse(page, args) : overview();
+      : page === "work" ? await workPage(id) : page === "topic" ? topicPage(id) : page === "about" ? aboutPage(decodeURIComponent(id)) : page === "shelf" ? shelfPage(decodeURIComponent(id)) : page === "wrote" ? wrotePage(decodeURIComponent(id)) : page === "read" ? readPage(decodeURIComponent(id)) : page === "pair" ? pairPage(decodeURIComponent(id)) : page === "dispute" ? disputePage(decodeURIComponent(id)) : page === "short" ? await shortPage() : LISTS[page] ? browse(page, args) : nextUp();
   } catch (e) { view = h("p", {}, "This page failed: " + e.message); console.error(e); }
   if (turn !== shown) return;                 // somebody clicked on meanwhile
   const again = show.at === location.hash, y = again ? scrollY : 0; show.at = location.hash; touched = false;
+  if (!again) since = performance.now();
   show.question = pageOf[page] && id ? `${page} ${decodeURIComponent(id)}` : null;
   if (!again) for (const [k, r] of refusals) if (r.seen) refusals.delete(k);
   const refused = refusals.get(show.question);
