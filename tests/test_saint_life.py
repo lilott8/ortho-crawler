@@ -11,9 +11,10 @@ import tempfile
 
 from ortho.config import Config, DatabaseConfig, SaintsConfig
 from ortho.dataset.dataset import EDTF, contains
-from ortho.dataset.dataset_build import build
+from tests.test_dataset_build import build
 from ortho.net.http_client import HttpError
-from ortho.saints.saint_life import edtf, life_events, run_life
+from ortho.net.wikidata import edtf
+from ortho.saints.saint_life import life_events, run_life
 from ortho.db.storage import create_storage
 
 

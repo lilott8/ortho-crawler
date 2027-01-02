@@ -14,6 +14,7 @@ from ortho.people import people_sources
 from ortho.books import work_sources as ws
 from ortho.books import works
 from ortho.config import BOOK_SOURCES, BooksConfig, Corrections, DatabaseConfig, PeopleConfig
+from ortho.dataset.dataset_inputs import source_records
 from ortho.net.http_client import HttpError
 from ortho.saints.saint_ledger import Claim, SaintLedger
 from ortho.db.storage import create_storage
@@ -240,7 +241,7 @@ async def _run():
             assert not await stored("person") and len(await stored("work")) == 9
 
             async def used():
-                return {(r["source"], r["kind"]) for r in await people_sources.records(cfg, db) if r["kind"] != "reading"}
+                return {(r["source"], r["kind"]) for r in await source_records(cfg, db) if r["kind"] != "reading"}
             assert await used() == {("wikidata", "work"), ("orthodoxwiki", "work"), ("loc.gov", "holding")}
             cfg.people.sources, cfg.books.sources = [], ["wikidata", "orthodoxwiki"]
             assert await used() == {("wikidata", "work"), ("orthodoxwiki", "work")}

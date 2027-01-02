@@ -78,6 +78,10 @@ The crawl pipeline lives in `scraper.py`.
   comes with status 200 raises `ApiError`, an `HttpError`. Never call `get_json` on an
   `api.php` directly. `MediaWikiClient` is the OrthodoxWiki crawl on top, with the
   `PageContent` / `MediaFile` dataclasses and `classify_media`.
+- `wikidata.py` — the only reader of Wikidata: `fetch_entities`, `resolve_qid`, `items_with`, and which
+  statements count. Nobody else looks at a rank. A deprecated statement never counts; `ids_of` takes the
+  preferred one, `all_ids_of` every one that stands, for what may be true side by side, as feast days are.
+  Self-check: `test_wikidata.py`.
 - `ratelimit.py` — token bucket (sustained rate + burst) and a concurrency
   semaphore, combined in `RateLimiter` (an async context manager).
 - `licenses.py` — maps OrthodoxWiki license templates to normalized license info.
@@ -134,6 +138,9 @@ The crawl pipeline lives in `scraper.py`.
 - `export.py` — `export` subcommand: approved items only, on top of the license gate
   (`Storage.export_*`), into a small SQLite file plus WebP images in `published/icons`.
   Every entry carries a credit. Self-check: `test_curation.py`.
+- `dataset_inputs.py` — `gather` reads all that `dataset_build.build` takes (`Inputs`: `Rows` from the
+  database, and the files). Building with less is said in `leave_out`. A new input goes in here, not into
+  the callers. Self-check: `test_dataset_inputs.py`.
 - `dataset.py` + `dataset_build.py` + `dataset_sources.py` + `dataset_release.py` + `saint_ids.py`: the `dataset`
   subcommand, a curated data set built from scratch into `build/dataset` (design:
   `docs/DESIGN.md`). `dataset/schema.sql` has the
@@ -168,8 +175,8 @@ per-field reducer materializes the winners into `saints.*`. Modules:
 
 - `saint_sources.py` — producers. `fetch_saint_records` (Wikipedia bio + Wikidata
   QID/aliases/feast(`P841`)/CC0 description, with a `qid_overrides` correction
-  hook); `resolve_qid` (wbsearchentities, shared with icons); `match_biblical_title`
-  + `build_name_index`/`normalize_name` for OrthodoxWiki enrichment.
+  hook). `match_biblical_title` + `build_name_index`/`normalize_name` for OrthodoxWiki enrichment
+  are in `saint_names.py`.
   `build_name_index` drops (not first-wins) a normalized name/alias claimed by
   two *different* saint ids — a bare Wikidata alias shared across saints (e.g.
   "John") must never silently misattach a bio; a missed match is safe, a wrong
@@ -207,7 +214,7 @@ per-field reducer materializes the winners into `saints.*`. Modules:
 - `people_sources.py` — `people`: patristic.io, OrthodoxWiki's authors and succession boxes, and
   Wikidata, into `source_record` only, one locator a page; each run replaces what a source said, and a broken answer replaces nothing.
   Wikidata runs last: it asks about the people the others brought in, never about those it brought
-  in itself. Never use its SPARQL service, which robots.txt closes: `saint_sources.items_with` searches instead.
+  in itself. Never use its SPARQL service, which robots.txt closes: `wikidata.items_with` searches instead.
   `records` is what the data set may use: a source out of `people.sources` is stored but left out. A source whose license nobody knows gives no prose. Self-check: `test_people_sources.py`.
 - `people.py` — from those records to people, inside `dataset_build.build`. A reference
   (`wikidata:Q1`, `orthodoxwiki:<page number>`, `patristic.io:<id>`) is joined by a `person:` or `owiki:` decision, else a shared id,
@@ -240,13 +247,18 @@ per-field reducer materializes the winners into `saints.*`. Modules:
   reserved"), one request per 10 seconds as its robots.txt asks: never make that a setting.
   A run reads `oca.pages_per_run` pages and imports the days it has; days not read yet withdraw
   nothing. `feast_days.is_calendar` says which sources are churches' calendars.
-  Entries on one day are different people (`dedupe.told_apart`); a name only oca.org gives
-  that may be a known saint gets no saint in the data set (`dedupe.maybe_known`).
+  Entries on one day are different people (`saint_names.told_apart`); a name only oca.org gives
+  that may be a known saint gets no saint in the data set (`saint_names.maybe_known`).
   Self-check: `test_oca.py`.
-- `dedupe.py` — joins and splits names: `apply(db, http, decisions)` carries out people's
-  pairs, then its own `plan`; `preview` only looks (`--dry-run`, `review`, `curate`).
-  `plan` decides which names are one person, from first name, epithet,
-  feast day, death year and where Wikipedia redirects the name. Runs after `saints` and
+- `saint_names.py` — reading a name (`read_name`, `fold`) and weighing two saints (`evidence`, from
+  `LIKELY` on more than a name; `conflict`). Pure; everybody who compares names uses it. `plan` decides
+  which names are one person, from first name, epithet, feast day, death year and where Wikipedia
+  redirects the name.
+- `saint_identity.py` — `Identities(rows, decisions)`: who is one saint once the decided pairs are carried
+  out (`main`, `holds`, `open`, `split`, `join`). Pure, and the only place that works this out.
+  Self-check: `test_saint_identity.py`.
+- `dedupe.py` — joins and splits names in the database: `apply(db, http, decisions)` carries out people's
+  pairs, then `plan`; `preview` only looks (`--dry-run`, `review`, `curate`). Runs after `saints` and
   `calendar`. Never joins two QIDs. A wrong join is worse than a missed one: new rules
   need a case for each side in `test_dedupe.py`, and a read through
   `dedupe --dry-run` on a copy of the real database.

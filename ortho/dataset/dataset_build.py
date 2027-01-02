@@ -19,10 +19,11 @@ from ortho.dataset import dataset_sources
 from ortho.saints import oca
 from ortho.people import people as crowd
 from ortho.dataset import saint_ids
+from ortho.dataset.dataset_inputs import Inputs
 from ortho.books import topics as our_topics
 from ortho.books import works as library
 from ortho.dataset.dataset import LISTS, combinable, contains, digest, fact_key, in_order, moved
-from ortho.saints.dedupe import is_group, maybe_known, read_name
+from ortho.saints.saint_names import is_group, maybe_known, read_name
 from ortho.saints.feast_days import CURATED, is_calendar
 from ortho.saints.orthocal import API_BASE, SOURCE_PREFIX, clean_commemoration, is_rubric
 
@@ -73,7 +74,7 @@ _NUMBER = re.compile(r"(?i)(?:the |holy )*(?:\d|(?:shepherds|innocents)\b|(?:two
 
 
 def names_one_person(title: str, people: Iterable[str] = ()) -> bool:
-    """``people``: first names, as ``dedupe.read_name`` gives them, to tell "of Thebes and
+    """``people``: first names, as ``saint_names.read_name`` gives them, to tell "of Thebes and
     John" from "of Shanghai and San Francisco"."""
     return (occasion_of(title) == "unspecified" and not is_group(title, people)
             and not is_rubric(title) and not _NUMBER.match(title))
@@ -205,11 +206,9 @@ def included(people: Iterable[dict], facts: Iterable[dict]) -> List[dict]:
             for id_, whys in sorted(reasons(people, facts).items()) for why in sorted(whys)]
 
 
-def build(saints: List[dict], claims: List[dict], bios: List[dict],
-          decisions: Dict[str, dict], known_ids: List[dict], icons: Iterable[dict] = (),
-          source_records: Iterable[dict] = (), known_works: List[dict] = (),
-          topics: List[dict] = (), doubtful: Optional[Set[str]] = None) -> Built:
+def build(given: Inputs, doubtful: Optional[Set[str]] = None) -> Built:
     """``doubtful`` is ``maybe_known`` of the same rows, claims and decisions, if known."""
+    (saints, claims, bios, icons, source_records), decisions, known_ids, known_works, topics = given
     source_records, known_works = list(source_records), list(known_works)
     corrections = curation.corrections(decisions)
     row = {s["id"]: s for s in saints}

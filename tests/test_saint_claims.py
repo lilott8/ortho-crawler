@@ -22,8 +22,8 @@ from ortho.saints import saint_intake
 from ortho.net.http_client import HttpError
 from ortho.icons.icon_pipeline import IconPipeline, IconRunStats
 from ortho.icons.icon_sources import RawRecord
-from ortho.saints.saint_sources import (_parse_month_day, build_name_index, fetch_saint_names,
-                           match_biblical_title, normalize_name)
+from ortho.saints.saint_names import build_name_index, match_biblical_title, normalize_name
+from ortho.saints.saint_sources import _parse_month_day, fetch_saint_names
 from ortho.saints.saint_ledger import (Claim, SaintLedger, materialized_saint_columns,
                           reduce_claims)
 from ortho.db.storage import create_storage

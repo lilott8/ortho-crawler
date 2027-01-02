@@ -1,6 +1,6 @@
 # 0005. Names of one saint are joined automatically, undoably
 
-Accepted 2026-12-29. Lives in `dedupe.py`. Replaces the rule that only a person joins calendar saints, which
+Accepted 2026-12-29. Lives in `saint_names.py` (the rules), `saint_identity.py` (people's answers), `dedupe.py`. Replaces the rule that only a person joins calendar saints, which
 rested on measurements of search, not of redirects and feast days.
 
 **Context.** "Saint Jason", "Jason of the Seventy" and "Jason of Thessolonica" were three saints.

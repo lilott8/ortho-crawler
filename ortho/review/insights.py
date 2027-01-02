@@ -15,7 +15,8 @@ from ortho.review import curation
 from ortho.books import topics
 from ortho.dataset.dataset import EDTF, digest, fact_key
 from ortho.dataset.dataset_build import _at_odds
-from ortho.saints.dedupe import _EVENT, _GREAT_SEES, _NEWER, _WORD, _shared, fold, fold_first, is_group, read_name, told_apart, why
+from ortho.saints.saint_identity import Identities
+from ortho.saints.saint_names import GREAT_SEES, fold, fold_first, is_event, is_group, is_newer, read_name, shared, told_apart, why, words_of
 
 _LIVE = ("imported", "accepted")
 
@@ -82,14 +83,14 @@ def _plain(text: str) -> str:
 
 @lru_cache(maxsize=None)
 def _words(text: str) -> FrozenSet[str]:
-    return frozenset(fold(w) for w in _WORD.findall(text) if w.lower() not in _LITTLE)
+    return frozenset(fold(w) for w in words_of(text) if w.lower() not in _LITTLE)
 
 
 @lru_cache(maxsize=None)
 def _about(title: str) -> Tuple[FrozenSet[str], FrozenSet[str], bool]:
     """(first names it may give, its words, whether it says "the New") without who is only named in passing."""
     text = _RELATIVE.sub(" ", _MONASTERY.sub(" ", _plain(title)))
-    return (frozenset(fold_first(w) for w in _WORD.findall(text) if w.lower() not in _LITTLE), _words(text), bool(_NEWER.search(text)))
+    return (frozenset(fold_first(w) for w in words_of(text) if w.lower() not in _LITTLE), _words(text), is_newer(text))
 
 
 def _people(model) -> Set[str]:
@@ -101,12 +102,12 @@ def _called(model) -> Dict[str, List[Called]]:
     """First name -> who has it, under each of their names."""
     out = defaultdict(list)
     for id_, s in model.saints.items():
-        if s["sainthood"] != "not_a_saint" and not _EVENT.search(s["name"]):       # an icon some list calls a saint
+        if s["sainthood"] != "not_a_saint" and not is_event(s["name"]):       # an icon some list calls a saint
             for name in {_plain(x) for x in (s["name"], *s["names"])} - {""}:
                 words = _words(name)
                 if len(words) > 1 and not name[0].islower():        # "in the Near Caves" is no name
                     first, epithets = read_name(name)
-                    out[first].append(Called(id_, words, epithets, bool(_NEWER.search(name))))
+                    out[first].append(Called(id_, words, epithets, is_newer(name)))
     known = _people(model) | {"god"}
     # Lists of names also hold what nobody is called: "Right Hand of God".
     return {first: them for first, them in out.items() if first in known}
@@ -135,10 +136,10 @@ def entry_leads(model, entries: Iterable[dict]) -> Dict[str, List[str]]:
                 day = not days[c.id].isdisjoint(e["days"])
                 if not (whole or day) or c.newer != newer and not whole:
                     continue
-                named = whole and bool(c.epithets - _GREAT_SEES or not c.epithets and c.words & _TELLING)
-                shared = len(_shared(c.epithets, words)) if day else 0
-                if named or day and (whole or shared):
-                    found[c.id] = max(found.get(c.id, ()), (named, day, len(c.words & words), shared))
+                named = whole and bool(c.epithets - GREAT_SEES or not c.epithets and c.words & _TELLING)
+                common = len(shared(c.epithets, words)) if day else 0
+                if named or day and (whole or common):
+                    found[c.id] = max(found.get(c.id, ()), (named, day, len(c.words & words), common))
         if found:
             out[e["id"]] = sorted(found, key=lambda i: (found[i], weight(model.importance[i]), i), reverse=True)[:3]
     return out
@@ -150,7 +151,7 @@ _HAPPENED = re.compile(r"(?i)\b(?:glorification|martyrdom|burning|arrival|heads?
 
 def _whose(title: str) -> str:
     """Without what happened: "Repose of Zachariah and Elizabeth" names two, as "Zachariah and Elizabeth" does."""
-    while (part := _PART.match(title)) and (_EVENT.search(part[0]) or _HAPPENED.search(part[0])):
+    while (part := _PART.match(title)) and (is_event(part[0]) or _HAPPENED.search(part[0])):
         title = title[part.end():]
     return title
 
@@ -186,36 +187,9 @@ def likely(model, entries: Iterable[dict]) -> List[str]:
 
 # --- Two that may be one saint ---------------------------------------------------
 
-class _Families:
-    """Which names are one saint, once what was decided is carried out, and who is somebody else."""
-
-    def __init__(self, rows: List[dict], decisions: Dict[str, dict]):
-        self.row = {k: r for r in rows for k in (r["qid"], r["canonical_name"]) if k}
-        self.main = {r["id"]: r["merged_into"] or r["id"] for r in rows}
-        self.qid = {r["id"]: r["qid"] for r in rows if r["qid"] and not r["merged_into"]}
-        for a, b in curation.pairs(decisions, curation.SAME):
-            a, b = self.of(a), self.of(b)
-            if None not in (a, b) and a != b and not (a in self.qid and b in self.qid):
-                loser, winner = (a, b) if b in self.qid or a not in self.qid and b < a else (b, a)
-                self.main[loser] = winner
-        self.different = {frozenset(map(self.of, p)) for p in curation.pairs(decisions, curation.DIFFERENT)}
-
-    def of(self, name: str) -> Optional[int]:
-        """The row id of the main saint."""
-        id_ = self.row[name]["id"] if name in self.row else None
-        while id_ is not None and self.main[id_] != id_:
-            id_ = self.main[id_]
-        return id_
-
-    def open(self, a: str, b: str) -> bool:
-        """Whether it still has to be asked if these two are one."""
-        a, b = self.of(a), self.of(b)
-        return None not in (a, b) and a != b and not (a in self.qid and b in self.qid) and frozenset((a, b)) not in self.different
-
-
 def pair_leads(model, rows: List[dict], claims: List[dict]) -> List[Tuple[str, str]]:
     """Names of a candidate and of a saint whom a calendar has, with one first name and one day."""
-    families, by_day, names = _Families(rows, model.decisions), defaultdict(set), defaultdict(list)
+    who, by_day, names = Identities(rows, model.decisions), defaultdict(set), defaultdict(list)
     mine = {}                                   # id -> its main row
     for r in rows:
         id_ = model.id_at.get(r["qid"] or r["canonical_name"])
@@ -233,7 +207,7 @@ def pair_leads(model, rows: List[dict], claims: List[dict]) -> List[Tuple[str, s
              for day in mine[id_]["feast_day"] for other in by_day[day]
              if model.saints[other]["sainthood"] == "confirmed" and first(id_) & first(other)
              and model.saints[id_]["kind"] == model.saints[other]["kind"]
-             and families.open(mine[id_]["canonical_name"], mine[other]["canonical_name"])}
+             and who.open(mine[id_]["canonical_name"], mine[other]["canonical_name"])}
     theirs = {x for pair in found for id_ in pair for x in names[id_]}
     apart = {frozenset(p) for p in told_apart(c for c in claims if c["claimed_as"] in theirs)}
     return sorted((mine[a]["canonical_name"], mine[b]["canonical_name"]) for a, b in found
@@ -242,8 +216,8 @@ def pair_leads(model, rows: List[dict], claims: List[dict]) -> List[Tuple[str, s
 
 def pair_rows(model, asked: List[dict], rows: List[dict], claims: List[dict]) -> List[dict]:
     """What the page shows of each pair still to decide: ``asked``, as ``curate.build_pairs`` gives them,
-    then the leads. The first of two ``sides`` becomes the main one, as ``dedupe.decided`` does it."""
-    families, by_name = _Families(rows, model.decisions), {r["canonical_name"]: r for r in rows}
+    then the leads. The first of two ``sides`` becomes the main one, as ``Identities`` does it."""
+    who, by_name = Identities(rows, model.decisions), {r["canonical_name"]: r for r in rows}
     joined, entry_of = defaultdict(list), {title: id_ for id_, title in model.title.items()}
     for r in rows:
         if r["merged_into"]:
@@ -263,7 +237,7 @@ def pair_rows(model, asked: List[dict], rows: List[dict], claims: List[dict]) ->
         found.append((a, b, "The same first name. " + why(set(by_name[a]["feast_day"]), set(by_name[b]["feast_day"]), None)))
     out = {}
     for a, b, reason in found:
-        if a in by_name and b in by_name and families.open(a, b):
+        if a in by_name and b in by_name and who.open(a, b):
             two = sorted((by_name[a], by_name[b]), key=lambda r: (not r["qid"], r["id"]))
             idents = [r["qid"] or r["canonical_name"] for r in two]
             out.setdefault(curation.pair_key(*idents), {"pair": idents, "why": reason, "sides": [side(r) for r in two]})

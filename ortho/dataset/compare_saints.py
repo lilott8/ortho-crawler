@@ -6,7 +6,7 @@ miss, and where the feast days differ. Run by hand; changes nothing in the datab
     ./.venv/bin/python -m ortho.dataset.compare_saints build/theirs.csv --output build/comparison
 
 Their list is a lead, not evidence: it names its sources loosely and awaits review by clergy.
-Who is who is decided by the rules of ``dedupe``. Self-check: tests/test_compare_saints.py
+Who is who is decided by the rules of ``saint_names``. Self-check: tests/test_compare_saints.py
 """
 
 from __future__ import annotations
@@ -24,8 +24,9 @@ from ortho.saints import oca
 from ortho.dataset import saint_ids
 from ortho.config import load_config
 from ortho.dataset.dataset_build import build
-from ortho.saints.dedupe import _GREAT_SEES, _conflict, _evidence, _shared, Saint, build_saints
+from ortho.dataset.dataset_inputs import PEOPLE_ONLY, gather
 from ortho.saints.feast_days import days_relation, is_calendar, to_julian
+from ortho.saints.saint_names import GREAT_SEES, LIKELY, Saint, build_saints, conflict, evidence, shared
 from ortho.db.storage import create_storage
 
 _MONTHS = {m: i for i, m in enumerate("Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split(), 1)}
@@ -80,8 +81,8 @@ def _named_in(a: Saint, b: Saint) -> bool:
 
 def _same_name(a: Saint, b: Saint) -> bool:
     """Called the same, place or surname included: enough to ask why the days differ."""
-    return any(x.first == y.first and x.epithets - _GREAT_SEES and len(x.epithets) == len(y.epithets)
-               == len(_shared(x.epithets, y.epithets)) for x in a.names for y in b.names if x.first)
+    return any(x.first == y.first and x.epithets - GREAT_SEES and len(x.epithets) == len(y.epithets)
+               == len(shared(x.epithets, y.epithets)) for x in a.names for y in b.names if x.first)
 
 
 def compare(theirs: List[dict], ours: List[Saint]) -> List[Row]:
@@ -116,10 +117,10 @@ def compare(theirs: List[dict], ours: List[Saint]) -> List[Row]:
         near.update({o.name: o for day in t.days if t.group for o in groups[day]})
         sure, same, maybe = [], [], []
         for o in near.values():
-            score = _evidence(t, o, set())
-            if score >= 3:
+            score = evidence(t, o)
+            if score >= LIKELY:
                 sure.append(o)
-            elif not _conflict(t, o) and _same_name(t, o):
+            elif not conflict(t, o) and _same_name(t, o):
                 (sure if t.days & o.days else maybe if _other_time(raw["century"], o)
                  else same).append(o)
             elif score:
@@ -229,14 +230,15 @@ def report(rows: List[Row], days_of: Dict[str, Dict[str, Set[str]]], scope: Dict
 
 
 async def main(args) -> None:
-    db = await create_storage(load_config(args.config).database)
+    config = load_config(args.config)
+    config.saints.curation_path, config.people.ids_path = args.curation, args.ids
+    db = await create_storage(config.database)
     try:
-        names = await db.all_saint_names(include_merged=True)
-        claims, bios = await db.dataset_claims(), await db.export_saints()
+        given = await gather(config, db, leave_out=(*PEOPLE_ONLY, "records"))       # saints only, no other people
     finally:
         await db.close()
-    known = saint_ids.load(args.ids)
-    built = build(names, claims, bios, curation.load(args.curation), known)
+    names, claims, known = given.rows.saints, given.rows.claims, given.known_ids
+    built = build(given)
     people = {r["id"]: r["sainthood"] for r in built.records
               if r["record"] == "person" and not r.get("merged_into")}
     if "confirmed" not in people.values():

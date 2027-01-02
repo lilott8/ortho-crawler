@@ -12,12 +12,18 @@ import tempfile
 from ortho.review import curation
 from ortho.dataset import dataset
 from ortho.dataset import dataset_sources
+from ortho.dataset import dataset_build
 from ortho.dataset import saint_ids
 from ortho.config import DatabaseConfig
-from ortho.dataset.dataset_build import _entry_id, build, names_one_person, occasion_of, reasons
+from ortho.dataset.dataset_build import _entry_id, names_one_person, occasion_of, reasons
+from ortho.dataset.dataset_inputs import Inputs, Rows
 from ortho.dataset.dataset import fact_key
 from ortho.saints.saint_ledger import Claim, SaintLedger
 from ortho.db.storage import create_storage
+
+
+def build(saints, claims, bios, decisions, known_ids, icons=(), records=(), known_works=(), topics=(), **kw):
+    return dataset_build.build(Inputs(Rows(saints, claims, bios, icons, records), decisions, known_ids, known_works, topics), **kw)
 
 
 def test_one_person():

@@ -2,41 +2,20 @@
 
 from __future__ import annotations
 
-import asyncio
 import json
 import os
 import shutil
 import sqlite3
 import tempfile
+from types import SimpleNamespace
 
 from ortho.review import curation
 from ortho.dataset import saint_ids
 from ortho.dataset.dataset_build import Built, _entry_id
+from ortho.dataset.dataset_inputs import Rows
 from ortho.books import works as library
 from ortho.dataset.dataset_release import _public, run_dataset
 from tests.test_dataset_build import example
-
-
-class Db:
-    """What the database would answer."""
-    def __init__(self, saints, claims, bios):
-        self.saints, self.claims, self.bios, self.icons = saints, claims, bios, []
-        self.records = []
-
-    async def source_records(self):
-        return self.records
-
-    async def audit_icons(self):
-        return self.icons
-
-    async def all_saint_names(self, include_merged):
-        return self.saints
-
-    async def dataset_claims(self):
-        return self.claims
-
-    async def export_saints(self):
-        return self.bios
 
 
 class Place:
@@ -46,7 +25,7 @@ class Place:
         self.decisions, self.ids = (os.path.join(folder, n) for n in ("d.jsonl", "ids.jsonl"))
         self.review = os.path.join(folder, "review.txt")
         saints, claims, bios, decisions = example()
-        self.db = Db(saints, claims, bios)
+        self.db = SimpleNamespace(saints=saints, claims=claims, bios=bios, icons=[], records=[])
         curation.append(self.decisions, decisions)
         if settled:
             self.settle("orthocal.info", may_release="unknown", show=True, on="2027-01-05")
@@ -55,7 +34,7 @@ class Place:
         curation.append(self.decisions, {f"source:{source}": decision})
 
     def release(self, version="0.1.0", **kw):
-        asyncio.run(run_dataset(self.db, self.out, self.decisions, self.ids, version, **kw))
+        run_dataset(Rows(**vars(self.db)), self.out, self.decisions, self.ids, version, **kw)
         return self.files()
 
     def files(self):

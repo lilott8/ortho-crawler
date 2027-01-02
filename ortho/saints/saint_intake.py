@@ -19,15 +19,15 @@ from ortho.review import curation
 from ortho.saints import oca
 from ortho.config import select_policy
 from ortho.saints.feast_days import feast_divergences
+from ortho.net import wikidata
 from ortho.net.http_client import Http, HttpError
 from ortho.saints.orthocal import (ORTHOCAL_ATTRIBUTION, ORTHOCAL_LICENSE, clean_commemoration,
                       fetch_tradition_year, source_name)
 from ortho.saints.page_match import PAGES_LOCATOR, Finder, in_book_category, in_saint_category, sort_page
 from ortho.saints.saint_ledger import Claim, SaintLedger
 from ortho.saints.saint_rule import classify
-from ortho.saints.saint_sources import (ORTHODOXWIKI_LICENSE, WIKIPEDIA_LICENSE, build_name_index,
-                           fetch_saint_records, match_biblical_title, normalize_name,
-                           stated_feasts, wikidata_pages)
+from ortho.saints.saint_names import build_name_index, match_biblical_title, normalize_name
+from ortho.saints.saint_sources import ORTHODOXWIKI_LICENSE, WIKIPEDIA_LICENSE, fetch_saint_records, stated_feasts
 from ortho.saints.saint_story import is_story, plain_article, tell
 
 log = logging.getLogger("ortho_scraper.saint_intake")
@@ -201,7 +201,7 @@ async def _enrich_from_orthodoxwiki(config, db, http: Http, stats=None) -> None:
     of_name = {s["canonical_name"]: s["merged_into"] or s["id"] for s in everybody}
     pages = await db.fetch_saint_candidate_pages()
     try:
-        items = await wikidata_pages(http)
+        items = await wikidata.orthodoxwiki_pages(http)
     except HttpError as exc:
         # Without them a page could go to somebody else of that name, so leave all as it was.
         log.warning("[saints] OrthodoxWiki: nothing done, Wikidata's page numbers can't be read: %s", exc)

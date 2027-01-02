@@ -323,7 +323,7 @@ def test_pairs_are_quiet():
             s.summary([])
             s.save(pair("Q1", "Holy Martyr Pionius (250)"))
             assert not said, [r.getMessage() for r in said]
-            dedupe.decided(s.data[0], curation.load(s.decisions_path))
+            dedupe._identities(s.data[0], curation.load(s.decisions_path))
             assert said
         finally:
             logging.getLogger("ortho_scraper").removeHandler(handler)

@@ -19,8 +19,8 @@ from ortho.review import curation
 from ortho.dataset import dataset
 from ortho.dataset import dataset_sources
 from ortho.dataset import saint_ids
-from ortho.books import topics
 from ortho.dataset.dataset_build import Built, build, confirmed, included
+from ortho.dataset.dataset_inputs import Rows, with_files
 from ortho.saints.orthocal import clean_commemoration
 
 log = logging.getLogger("ortho_scraper.dataset")
@@ -280,19 +280,16 @@ def _review(built: Built) -> str:
     return "\n".join(out)
 
 
-async def run_dataset(db, out_dir: str, decisions_path: str, ids_path: str, version: str,
-                      allow_losses: bool = False, records: Optional[List[dict]] = None) -> None:
+def run_dataset(rows: Rows, out_dir: str, decisions_path: str, ids_path: str, version: str, allow_losses: bool = False) -> None:
     if not re.fullmatch(r"\d+\.\d+\.\d+", version):
         raise ValueError(f"the version must look like 1.2.0, not {version!r}")
     out_dir = os.path.abspath(out_dir)
     if os.path.isdir(out_dir) and os.listdir(out_dir) and not os.path.exists(
             os.path.join(out_dir, "datapackage.json")):
         raise ValueError(f"{out_dir} is not a release; it would be replaced")
-    decisions, known = curation.load(decisions_path), saint_ids.load(ids_path)
-    works_path = saint_ids.works_path(ids_path)
-    built = build(await db.all_saint_names(include_merged=True), await db.dataset_claims(),
-                  await db.export_saints(), decisions, known, await db.audit_icons(),
-                  await db.source_records() if records is None else records, saint_ids.load(works_path, "w"), topics.load())
+    given = with_files(rows, decisions_path, ids_path)
+    decisions, known, works_path = given.decisions, given.known_ids, saint_ids.works_path(ids_path)
+    built = build(given)
     load(built.records, ":memory:").close()            # the hidden ones must be right too
     flagged = unsettled(_public(built))
     if flagged:

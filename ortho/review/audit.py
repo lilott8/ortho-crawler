@@ -21,12 +21,13 @@ from ortho.review import curation
 from ortho.dataset import dataset_build
 from ortho.dataset import dataset_release
 from ortho.dataset import dataset_sources
-from ortho.saints import dedupe
+from ortho.saints.saint_identity import Identities
 from ortho.review import insights
 from ortho.dataset import saint_ids
 from ortho.books import topics
 from ortho.dataset.dataset import FACTS, combinable, digest, fact_key, moved
 from ortho.dataset.dataset_build import Built, _follow_merges, build, passed
+from ortho.dataset.dataset_inputs import Rows, with_files
 
 log = logging.getLogger("ortho_scraper.audit")
 
@@ -85,12 +86,6 @@ def unjoining(decisions: Dict[str, dict], entries: Dict[str, dict]) -> List[str]
     """The pair answers in ``decisions`` that ``entries`` withdraw, and "the same" ones they replace."""
     return [k for k, d in entries.items() if k.startswith("pair:") and k in decisions
             and (d.get("undo") or decisions[k]["status"] == curation.SAME != d.get("status"))]
-
-
-def _holds(main, pair: dict) -> bool:
-    """Whether a pair decision is true of the saints ``main`` finds."""
-    a, b = map(main, pair["pair"])
-    return None not in (a, b) and (a == b) == (pair["status"] == curation.SAME)
 
 
 # --- The data set ------------------------------------------------------------
@@ -601,7 +596,7 @@ class Model:
         saints = list(self.saints.values())
         confirmed = [s for s in saints if s["sainthood"] == "confirmed"]
         facts = [f for k in FACTS for f in self.by[k]]
-        now = self.next
+        now, who = self.next, Identities(self.rows, self.decisions)
         titles = {"feast": "Feast day", "names": "Other names", "text": "Life", "wikidata": "Wikidata id",
                   "icon": "Approved icon", "church": "A named church", "repose": "Date of repose",
                   "birth": "Date of birth", "place": "Place", "type": "Type of saint"}
@@ -609,7 +604,7 @@ class Model:
         kept_by = Counter(("slavic_tradition" in s["churches"], "greek_tradition" in s["churches"])
                           for s in confirmed)
         return {
-            "joins": sum(map(len, dedupe.decided(self.rows, self.decisions, log.debug))),     # decided, database not changed yet
+            "joins": len(who.split) + len(who.join),     # decided, database not changed yet
             "never_imported": [name for name, kinds in (("people", {"person", "link"}), ("books", {"work", "holding"}))
                                if not imported & kinds],
             "sainthood": Counter(s["sainthood"] for s in saints),
@@ -720,7 +715,7 @@ class Site:
              records: Iterable[dict] = ()) -> None:
         """New rows from the database."""
         with self.lock:
-            self.data, self._built_from = (saints, claims, bios, icons, records), None
+            self.data, self._built_from = Rows(saints, claims, bios, icons, records), None
             self._doubtful = None
 
     def _files(self) -> tuple:
@@ -731,14 +726,13 @@ class Site:
 
     def _try(self, decisions: Dict[str, dict], more_ids: Iterable[dict] = (), more_works: Iterable[dict] = ()) -> tuple:
         """(model, why it can't be released or None)"""
-        saints, claims, bios, icons, records = self.data
-        known = saint_ids.load(self.ids_path) + list(more_ids)
-        works = saint_ids.load(self.works_path, "w") + list(more_works)
-        lines = topics.load(self.topics_path)
+        saints, claims, _, icons, records = self.data
+        given = with_files(self.data, None, self.ids_path, self.topics_path)
+        known, works, lines = given.known_ids + list(more_ids), given.known_works + list(more_works), given.topics
         different = sorted(curation.pairs(decisions, curation.DIFFERENT))
         if self._doubtful is None or self._doubtful[0] != different:
             self._doubtful = different, dataset_build.maybe_known(saints, claims, decisions)
-        built = build(saints, claims, bios, decisions, known, icons, records, works, lines, self._doubtful[1])
+        built = build(given._replace(decisions=decisions, known_ids=known, known_works=works), self._doubtful[1])
         error = None
         try:
             dataset_release.load(built.records, ":memory:").close()
@@ -845,23 +839,24 @@ class Site:
         said = {k for k in entries if k.startswith("pair:")}
         if not said:
             return set()
-        joined = self._mains()
+        rows = self.data[0]
+        joined = Identities(rows)
         for d in (old[k] for k in unjoining(old, entries)):
-            if d["status"] == curation.SAME and _holds(joined, d):
-                main = next(r["canonical_name"] for r in self.data[0] if r["id"] == joined(d["pair"][0]))
+            if d["status"] == curation.SAME and joined.holds(d):
+                main = next(r["canonical_name"] for r in rows if r["id"] == joined.main(d["pair"][0]))
                 raise ValueError(f"the database has joined them already; “Separate” on the page of {main} takes that back")
-        main = self._mains(old)
-        held = {k for k, d in old.items() if k.startswith("pair:") and _holds(main, d)}
+        before = Identities(rows, old)
+        held = {k for k, d in old.items() if k.startswith("pair:") and before.holds(d)}
         said = {k for k in said if k in new}
         if not said:                        # only taking back: nothing else can break
             return held
-        main = self._mains(new)
-        broken = [k for k, d in new.items() if k in held | said and not _holds(main, d)]
+        after = Identities(rows, new)
+        broken = [k for k, d in new.items() if k in held | said and not after.holds(d)]
         if not broken:
             return held
         key = min(broken, key=lambda k: k in said)      # rather name an answer that was there
         d = new[key]
-        gone = next((x for x in d["pair"] if main(x) is None), None)
+        gone = next((x for x in d["pair"] if after.main(x) is None), None)
         if gone:
             raise ValueError(f"{gone} is gone from the database; reload and look again")
         why = "that would join two Wikidata ids" if d["status"] == curation.SAME else "they would still be one saint"
@@ -871,28 +866,11 @@ class Site:
         if key not in said:
             raise ValueError(f"this goes against the answer {named(d)}: with both, {why}")
         # In the way: a ``same`` answer without which this one would hold.
-        theirs = {main(x) for x in d["pair"]}
+        theirs = {after.main(x) for x in d["pair"]}
         other = next((named(o) for k, o in new.items() if k != key and k in held | said
-                      and o["status"] == curation.SAME and theirs & {main(x) for x in o["pair"]}
-                      and _holds(self._mains({j: v for j, v in new.items() if j != k}), d)), None)
+                      and o["status"] == curation.SAME and theirs & {after.main(x) for x in o["pair"]}
+                      and Identities(rows, {j: v for j, v in new.items() if j != k}).holds(d)), None)
         raise ValueError(f"{named(d)} can't be: {why}" + (f" (see the answer {other})" if other else ""))
-
-    def _mains(self, decisions: Optional[Dict[str, dict]] = None):
-        """Name or Wikidata id -> the row id of its main saint once ``decisions`` are carried
-        out (without them: as the database is), or None if it has no such saint."""
-        rows = self.data[0]
-        if decisions is not None:
-            claims = [c for c in self.data[1] if c["field"] == "feast_day"]
-            rows = dedupe.carried_out(rows, *dedupe.decided(rows, decisions, log.debug), claims)
-        by_id = {r["id"]: r for r in rows}
-        find = {k: r for r in rows for k in (r["qid"], r["canonical_name"]) if k}
-
-        def main(name):
-            row = find.get(name)
-            while row and row["merged_into"]:
-                row = by_id[row["merged_into"]]
-            return row and row["id"]
-        return main
 
     def combine(self, keep: str, others: List[str]) -> Dict[str, Optional[dict]]:
         """Say that ``others`` are the fact ``keep`` in other words. Returns what ``save`` does."""

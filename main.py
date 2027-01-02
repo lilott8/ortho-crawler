@@ -37,6 +37,7 @@ from ortho.net.http_client import Http, open_http, open_session
 from ortho.review import audit
 from ortho.review.curate import build_pairs, load_items, serve
 from ortho.dataset.dataset_build import build
+from ortho.dataset.dataset_inputs import gather, read_rows
 from ortho.dataset.dataset_release import run_dataset
 from ortho.app.export import run_export
 from ortho.review import runners
@@ -46,7 +47,7 @@ from ortho.books import topics
 from ortho.people import people_sources
 from ortho.books import work_sources
 from ortho.saints import saint_life
-from ortho.saints.saint_sources import build_name_index, normalize_name
+from ortho.saints.saint_names import build_name_index, mentions, normalize_name, read_name
 from ortho.saints.saint_story import is_story
 
 log = logging.getLogger("ortho_scraper")
@@ -149,11 +150,11 @@ def _suspect_feasts(claims, qid_by_id):
         if (not qid_by_id.get(saint_id) or (saint_id, day) in sure
                 or day in copies[saint_id]):
             continue
-        first = dedupe.read_name(r["canonical_name"]).first
-        if not first or any(dedupe.mentions(n, first) for n in calendar.get(day, ())):
+        first = read_name(r["canonical_name"]).first
+        if not first or any(mentions(n, first) for n in calendar.get(day, ())):
             continue
         for earlier in to_julian(day):
-            who = sorted(n for n in calendar.get(earlier, ()) if dedupe.mentions(n, first))
+            who = sorted(n for n in calendar.get(earlier, ()) if mentions(n, first))
             if who:
                 out[r["canonical_name"], qid_by_id[saint_id], day, earlier] = "; ".join(who)
     return sorted((*key, who) for key, who in out.items())
@@ -211,13 +212,9 @@ async def _report_questions(config, db) -> None:
     except ValueError as exc:
         log.error("  Questions: not counted. %s", exc)
         return
-    path = config.saints.curation_path
-    decisions = curation.load(path) if path else {}
-    built = build(await db.all_saint_names(include_merged=True), await db.dataset_claims(), await db.export_saints(), decisions,
-                  saint_ids.load(config.people.ids_path), (), await people_sources.records(config, db),
-                  saint_ids.load(saint_ids.works_path(config.people.ids_path), "w"), lines)
-    here = topics.approved(lines, decisions)
-    got = topics.score(asked, here, built.records)
+    given = await gather(config, db, leave_out=["icons"])
+    here = topics.approved(lines, given.decisions)
+    got = topics.score(asked, here, build(given).records)
     held = [r for r in got.rows if r["held_out"]]
     log.info("  Questions: %d of %d answered, with %d of %d topics approved.", got.passed, got.of, len(here), len(lines))
     log.info("    Held out: %s", f"{sum(r['passed'] for r in held)} of {len(held)} answered." if held
@@ -370,10 +367,10 @@ async def run_dataset_once(config, args) -> None:
     db = await create_storage(config.database)
     try:
         await db.apply_schema()
-        await run_dataset(db, args.output, args.curation, args.ids, args.version,
-                          args.allow_losses, await people_sources.records(config, db))
+        rows = await read_rows(config, db)
     finally:
         await db.close()
+    run_dataset(rows, args.output, args.curation, args.ids, args.version, args.allow_losses)
 
 
 async def main_ingest_async(args, modes: list) -> int:
@@ -439,8 +436,7 @@ def main_curate(args) -> int:
             for name, winner_id in join:
                 await ledger.merge(name, winner_id)
             now = await _dedupe(config, db, dedupe.preview)
-            site.feed(await db.all_saint_names(include_merged=True), await db.dataset_claims(),
-                      await db.export_saints(), await db.audit_icons(), await people_sources.records(config, db))
+            site.feed(*await read_rows(config, db))
             return await load_items(db) + build_pairs(
                 now.plan, now.saints, await db.all_saint_names(include_merged=True),
                 await db.feast_day_claims(), curation.load(args.curation)), done

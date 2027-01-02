@@ -15,15 +15,14 @@ import re
 from collections import Counter, defaultdict
 from typing import Collection, Dict, List, Optional, Tuple
 
-from ortho.review import curation
 from ortho.books import open_library
 from ortho.people import people_sources
-from ortho.dataset import saint_ids
-from ortho.saints import saint_life
+from ortho.net import wikidata
 from ortho.dataset.dataset_build import build
+from ortho.dataset.dataset_inputs import PEOPLE_ONLY, gather, source_records
 from ortho.net.http_client import Http, HttpError
 from ortho.people.people_sources import ByPage
-from ortho.saints.saint_sources import ORTHODOXWIKI_LICENSE, items_with, wikidata_pages
+from ortho.saints.saint_sources import ORTHODOXWIKI_LICENSE
 
 log = logging.getLogger("ortho_scraper.books")
 
@@ -86,7 +85,7 @@ def _wikidata_page(qid: str) -> str:
 
 def _named(item: dict) -> set:
     """The items whose names we need to understand this one."""
-    return {t for p in ("P31", "P7937", "P136", "P407") for t in saint_life.ids_of(item, p)}
+    return {t for p in ("P31", "P7937", "P136", "P407") for t in wikidata.ids_of(item, p)}
 
 
 def wikidata_works(entities: Dict[str, dict], labels: Dict[str, str]) -> Tuple[ByPage, Counter]:
@@ -96,28 +95,28 @@ def wikidata_works(entities: Dict[str, dict], labels: Dict[str, str]) -> Tuple[B
     for q, item in entities.items():
         if _named(item) - labels.keys():
             continue
-        types, *genres = [[labels[t] for t in saint_life.ids_of(item, p)] for p in ("P31", "P7937", "P136")]
+        types, *genres = [[labels[t] for t in wikidata.ids_of(item, p)] for p in ("P31", "P7937", "P136")]
         names = [[item["labels"][code]["value"], code] for code in _LANGUAGES if code in (item.get("labels") or {})]
-        for s in saint_life.best(item, "P1476"):
-            value = saint_life.value_in(s)
+        for s in wikidata.best(item, "P1476"):
+            value = wikidata.value_in(s)
             names += [[value["text"], value["language"]]] if value else []
         names = names or [[item["labels"][code]["value"], code] for code in _ELSE if code in (item.get("labels") or {})][:1]
         if not names or names[0][0] == "całość":        # Polish for "all of it": a volume, no title
             continue
         title = names[0][0]
         kinds = list(dict.fromkeys(_KIND[t] for t in (*types, *genres[0], *genres[1]) if t in _KIND))
-        what = next((name for name, them in _IS if them & set(types)), "edition" if saint_life.ids_of(item, "P629") else "work")
+        what = next((name for name, them in _IS if them & set(types)), "edition" if wikidata.ids_of(item, "P629") else "work")
         strange = [t for t in types if t not in _KIND and t not in _PLAIN] if what == "work" else []
         unknown.update(strange)
-        dates = [d for p in ("P571", "P577") for s in saint_life.best(item, p) for d in saint_life.edtf(s)[:1] if d]
-        codes = list(dict.fromkeys(_CODES[n] for n in (labels[t] for t in saint_life.ids_of(item, "P407")) if n in _CODES))
+        dates = [d for p in ("P571", "P577") for s in wikidata.best(item, p) for d in wikidata.edtf(s)[:1] if d]
+        codes = list(dict.fromkeys(_CODES[n] for n in (labels[t] for t in wikidata.ids_of(item, "P407")) if n in _CODES))
         out[_wikidata_page(q)] = [("work", {
             "ref": f"wikidata:{q}", "title": title, "names": [n for i, n in enumerate(names) if n[0] != title and n not in names[:i]],
             "by": [[f"wikidata:{who}", "attributed" if set(_UNSURE) & (s.get("qualifiers") or {}).keys() else "author"]
-                   for s in saint_life.best(item, "P50") for who in [saint_life.id_in(s)] if who],
+                   for s in wikidata.best(item, "P50") for who in [wikidata.id_in(s)] if who],
             "same": [], "date": dates[0] if dates else None, "language": codes[0] if len(codes) == 1 else None,
-            "kinds": kinds or ["other"] * bool(strange), "subjects": [f"wikidata:{s}" for s in saint_life.ids_of(item, "P921")],
-            "part_of": next((f"wikidata:{w}" for w in saint_life.ids_of(item, "P361")), None), "is": what})]
+            "kinds": kinds or ["other"] * bool(strange), "subjects": [f"wikidata:{s}" for s in wikidata.ids_of(item, "P921")],
+            "part_of": next((f"wikidata:{w}" for w in wikidata.ids_of(item, "P361")), None), "is": what})]
     return out, unknown
 
 
@@ -156,8 +155,8 @@ def holdings(by: str, author: str, label: str, answer: dict) -> List[Tuple[str, 
 def lived(entity: dict) -> List[Optional[int]]:
     """The years of birth and death, None for what Wikidata doesn't say."""
     def year(prop: str) -> Optional[int]:
-        for s in saint_life.best(entity, prop):
-            value = saint_life.value_in(s)
+        for s in wikidata.best(entity, prop):
+            value = wikidata.value_in(s)
             if value and value.get("precision", 0) >= 8:        # a decade or better
                 return int(re.match(r"[+-]\d+", value["time"])[0])
         return None
@@ -168,10 +167,7 @@ def lived(entity: dict) -> List[Optional[int]]:
 
 async def _wikidata_people(config, db) -> Dict[str, str]:
     """{Wikidata id: name} of everybody in the data set."""
-    path = config.saints.curation_path
-    built = build(await db.all_saint_names(include_merged=True), await db.dataset_claims(), await db.export_saints(),
-                  curation.load(path) if path else {}, saint_ids.load(config.people.ids_path), (),
-                  await people_sources.records(config, db))
+    built = build(await gather(config, db, leave_out=PEOPLE_ONLY))
     names = {r["id"]: r["name"] for r in built.records if r["record"] == "person"}
     return {r["value"]: names[r["person"]] for r in built.records if r["record"] == "external_id" and r["scheme"] == "wikidata"}
 
@@ -193,7 +189,7 @@ async def _store(db, name: str, source_id: int, pages: ByPage, license: str, cre
 
 async def _orthodoxwiki(config, db, http: Http, _) -> None:
     pages = await db.fetch_saint_candidate_pages()
-    items = {number: min(them) for number, them in (await wikidata_pages(http)).items() if len(them) == 1}
+    items = {number: min(them) for number, them in (await wikidata.orthodoxwiki_pages(http)).items() if len(them) == 1}
     found = text_pages(pages, items)
     source = await db.upsert_source(name="orthodoxwiki", base_license=ORTHODOXWIKI_LICENSE, attribution_template=None,
                                     requires_per_item_check=False, notes="OrthodoxWiki saint pages (bio enrichment).")
@@ -207,19 +203,19 @@ async def _wikidata(config, db, http: Http, _) -> None:
     # What OrthodoxWiki's pages are about, by Wikidata's word.
     wanted = {same.split(":")[1] for r in await _rows(db, "orthodoxwiki") for same in r["value"]["same"]}
     for i in range(0, len(people), PEOPLE_AT_ONCE):
-        wanted |= await items_with(http, "|".join(f"P50={q}" for q in people[i:i + PEOPLE_AT_ONCE]))
+        wanted |= await wikidata.items_with(http, "|".join(f"P50={q}" for q in people[i:i + PEOPLE_AT_ONCE]))
         log.info("[books] asked for the works of %d/%d people.", min(i + PEOPLE_AT_ONCE, len(people)), len(people))
     # A search may answer and leave some out. So what we have is read again, and the item itself says whose it is.
     unfound = {r["value"]["ref"].split(":")[1] for r in await _rows(db, "wikidata")} - wanted
     wanted |= unfound
-    entities = await saint_life.fetch_entities(http, wanted, "claims|labels", "books", "|".join((*_LANGUAGES, *_ELSE)))
-    named = await saint_life.fetch_entities(http, {t for e in entities.values() for t in _named(e)}, "labels", "books")
-    pages, unknown = wikidata_works(entities, {q: ((e.get("labels") or {}).get("en") or {}).get("value", q) for q, e in named.items()})
-    source = await db.upsert_source(name="wikidata", base_license=saint_life.LICENSE, attribution_template=None,
+    entities = await wikidata.fetch_entities(http, wanted, "claims|labels", "books", "|".join((*_LANGUAGES, *_ELSE)))
+    named = await wikidata.fetch_entities(http, {t for e in entities.values() for t in _named(e)}, "labels", "books")
+    pages, unknown = wikidata_works(entities, {q: wikidata.label(e) or q for q, e in named.items()})
+    source = await db.upsert_source(name="wikidata", base_license=wikidata.LICENSE, attribution_template=None,
                                     requires_per_item_check=False, notes="Wikidata: lives, offices, ties and books.")
     # What wasn't answered keeps what we had.
     keep = {_wikidata_page(q) for q in wanted} - pages.keys()
-    for where in (_wikidata_page(q) for q in unfound if not set(people) & set(saint_life.ids_of(entities.get(q, {}), "P50"))):
+    for where in (_wikidata_page(q) for q in unfound if not set(people) & set(wikidata.ids_of(entities.get(q, {}), "P50"))):
         pages.pop(where, None)
     await _store(db, "wikidata", source.source_id, pages, "CC0-1.0", {}, "Wikidata", keep)
     said = Counter(v["is"] for them in pages.values() for _, v in them)
@@ -233,14 +229,14 @@ async def _writers(config, db, http: Http) -> Tuple[Dict[str, str], Dict[str, di
     people = await _wikidata_people(config, db)
     writers = {by.split(":")[1] for r in await _rows(db, "wikidata") if r["value"]["is"] == "work" for by, _ in r["value"]["by"]}
     writers |= await _called_writers(config, db)
-    return people, await saint_life.fetch_entities(http, writers & people.keys(), "claims", "books")
+    return people, await wikidata.fetch_entities(http, writers & people.keys(), "claims", "books")
 
 
 async def _loc(config, db, http: Http, library: Http) -> None:
     """One page for each author, so that a run can be stopped; the next starts with whom it hasn't read."""
     people, entities = await _writers(config, db, http)
     authors = {f"{LIBRARY}/authorities/names/{n}": (q, n) for q, e in sorted(entities.items())
-               for s in saint_life.best(e, "P244") for n in [saint_life.value_in(s)] if n}
+               for s in wikidata.best(e, "P244") for n in [wikidata.value_in(s)] if n}
     source = await db.upsert_source(name="loc.gov", base_license=LIBRARY_LICENSE, attribution_template=None,
                                     requires_per_item_check=False, notes="Library of Congress: titles and subject headings.")
     before = defaultdict(list)
@@ -290,7 +286,7 @@ async def _openlibrary(config, db, http: Http, _) -> None:
     _, entities = await _writers(config, db, http)
 
     def ids(entity: dict, prop: str) -> set:
-        return {str(x) for s in saint_life.best(entity, prop) for x in [saint_life.value_in(s)] if x}
+        return {str(x) for s in wikidata.best(entity, prop) for x in [wikidata.value_in(s)] if x}
     writers = {f"wikidata:{q}": {"ids": {x for x in ids(e, "P648") if x.endswith("A")}, "viaf": ids(e, "P214"), "lived": lived(e)}
                for q, e in entities.items()}
     pages = await asyncio.to_thread(open_library.read, folder, writers)
@@ -308,7 +304,7 @@ async def _openlibrary(config, db, http: Http, _) -> None:
 async def _called_writers(config, db) -> set:
     """The Wikidata ids of those a source calls a writer or hymnographer."""
     out = set()
-    for r in await people_sources.records(config, db):
+    for r in await source_records(config, db):
         v = r["value"]
         if r["kind"] == "person" and any(x["role"] in ("writer", "hymnographer") for x in v.get("roles", ())):
             out |= {ref.split(":")[1] for ref in (v["ref"], *v["same"]) if ref.startswith("wikidata:")}

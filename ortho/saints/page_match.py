@@ -11,12 +11,9 @@ import re
 from collections import defaultdict
 from typing import Callable, Dict, Iterable, List, Optional, Set
 
-from ortho.saints.dedupe import Saint, _closeness, _evidence, _only_ones, _same_year, _shared, build_saints
 from ortho.saints.feast_text import stated
-from ortho.saints.saint_sources import normalize_name
+from ortho.saints.saint_names import LIKELY, Saint, build_saints, closeness, evidence, normalize_name, only_ones, same_year, shared
 from ortho.saints.saint_story import plain_article
-
-LIKELY = 3                      # of ``dedupe._evidence``: a name and something else agree
 
 
 def row(name: str, names: Iterable[str] = (), about: str = "", days: Iterable[str] = (), id_=0, qid=None) -> dict:
@@ -29,7 +26,7 @@ class Finder:
     def __init__(self, rows: Iterable[dict]):
         rows = [{"alt_names": [], "feast_day": [], "description": None, "bio_text": None, **r} for r in rows]
         self.saints = build_saints(rows, {})
-        self.only_ones = _only_ones(self.saints)
+        self.only_ones = only_ones(self.saints)
         self.by_first: Dict[str, List[Saint]] = defaultdict(list)
         self.called: Dict[str, List[Saint]] = defaultdict(list)
         self.by_word: Dict[str, List[Saint]] = defaultdict(list)
@@ -56,16 +53,16 @@ class Finder:
         pool.update((s.name, s) for n in (me.name, *person["alt_names"]) for s in self.called.get(normalize_name(n), ()))
         found = []
         for s in pool.values():
-            level = _evidence(me, s, self.only_ones) if ok(s) else 0
+            level = evidence(me, s, self.only_ones) if ok(s) else 0
             if level or s.name in same and ok(s):
-                found.append((level, s.name in same, _closeness(me, s), s))
+                found.append((level, s.name in same, closeness(me, s), s))
         if loose and not found:
             # Perhaps a saint with another first name ("Sabas"), or one named in a group's entry.
             first, words = me.own.first, _words(me)
             for s in {s.name: s for w in words for s in self.by_word[w]}.values():
                 if ok(s) and first in _words(s) and (
-                        first == s.own.first and me.days & s.days or len(_shared(words, _words(s))) > 1):
-                    found.append((0, False, _closeness(me, s), s))
+                        first == s.own.first and me.days & s.days or len(shared(words, _words(s))) > 1):
+                    found.append((0, False, closeness(me, s), s))
         found.sort(key=lambda x: (-x[0], -x[1], -x[2], x[3].name))
         return [{"name": s.name, "qid": s.qid, "likely": level >= LIKELY, "why": _why(me, s, same)}
                 for level, _, _, s in found]
@@ -82,7 +79,7 @@ def _why(a: Saint, b: Saint, same: Iterable[str]) -> str:
         said.append("feast " + ", ".join(days))
     elif a.days and b.days:
         said.append("feast days differ")
-    if _same_year(a, b):
+    if same_year(a, b):
         said.append("same year of death")
     return ", ".join(said)
 

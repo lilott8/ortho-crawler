@@ -14,16 +14,15 @@ import re
 from collections import Counter, defaultdict
 from typing import Collection, Dict, Iterable, List, Optional, Set, Tuple
 
-from ortho.review import curation
 from ortho.saints import page_match
 from ortho.people import people
-from ortho.dataset import saint_ids
-from ortho.saints import saint_life
-from ortho.books import works
+from ortho.net import wikidata
 from ortho.dataset.dataset_build import build
+from ortho.dataset.dataset_inputs import PEOPLE_ONLY, gather
 from ortho.net.http_client import Http, HttpError
 from ortho.saints.saint_rule import _BEINGS
-from ortho.saints.saint_sources import ORTHODOXWIKI_LICENSE, items_with, normalize_name, wikidata_pages
+from ortho.saints.saint_names import normalize_name
+from ortho.saints.saint_sources import ORTHODOXWIKI_LICENSE
 from ortho.saints.saint_story import plain_article
 
 log = logging.getLogger("ortho_scraper.people")
@@ -33,11 +32,7 @@ _GRADES = {"documented", "tradition", "disputed"}
 
 
 def _types(item: dict) -> Set[str]:
-    return set(saint_life.ids_of(item, "P31"))
-
-
-def _label(item: dict) -> Optional[str]:
-    return ((item.get("labels") or {}).get("en") or {}).get("value")
+    return set(wikidata.ids_of(item, "P31"))
 
 
 # --- patristic.io --------------------------------------------------------------
@@ -57,7 +52,7 @@ def _is_them(person: dict, item: Optional[dict]) -> bool:
     def words(names: Iterable[Optional[str]]) -> Set[str]:
         return {w for n in names if n for w in normalize_name(n).split() if len(w) > 2}
     return bool(item and _types(item) & _BEINGS and words([person["name"], *person["alt_names"]]) & words(
-        [_label(item), *(a["value"] for a in (item.get("aliases") or {}).get("en", ()))]))
+        [wikidata.label(item), *(a["value"] for a in (item.get("aliases") or {}).get("en", ()))]))
 
 
 def patristic_records(fathers: List[dict], ties: List[dict], items: Dict[str, dict]) -> ByPage:
@@ -149,7 +144,7 @@ def _page(qid: str) -> str:
 def _ties(qid: str, item: dict) -> List[Tuple[str, str, str, str]]:
     """[(from, kind, to, the other one)]"""
     return [(other, kind, qid, other) if turn else (qid, kind, other, other)
-            for prop, (kind, turn) in _PROPERTIES.items() for other in saint_life.ids_of(item, prop)
+            for prop, (kind, turn) in _PROPERTIES.items() for other in wikidata.ids_of(item, prop)
             if other != qid and not _JESUS & {qid, other}]
 
 
@@ -171,21 +166,21 @@ async def named_by(http: Http, confirmed: Set[str]) -> Set[str]:
     """Whoever has one of these as teacher, pupil or consecrator on their own page."""
     props, asked, found = [p for p, (kind, _) in _PROPERTIES.items() if kind in _BRINGS], sorted(confirmed), set()
     for i in range(0, len(asked), 40):
-        found |= await items_with(http, "|".join(f"{p}={q}" for q in asked[i:i + 40] for p in props))
+        found |= await wikidata.items_with(http, "|".join(f"{p}={q}" for q in asked[i:i + 40] for p in props))
     return found
 
 
 def offices_of(entities: Iterable[dict]) -> Set[str]:
-    return {o for item in entities for o in saint_life.ids_of(item, "P39")}
+    return {o for item in entities for o in wikidata.ids_of(item, "P39")}
 
 
 def _roles(item: dict, entities: Dict[str, dict], left_out: Counter) -> List[dict]:
     out = {}
-    for statement in saint_life.best(item, "P39"):
-        office = saint_life.id_in(statement)
+    for statement in wikidata.best(item, "P39"):
+        office = wikidata.id_in(statement)
         if not office:
             continue
-        label = _label(entities[office]) or office
+        label = wikidata.label(entities[office]) or office
         role = next((r for r, words in _OFFICES if re.search(words, label, re.I)), None)
         if not role:
             left_out[label] += 1
@@ -195,7 +190,7 @@ def _roles(item: dict, entities: Dict[str, dict], left_out: Counter) -> List[dic
             found["office"] = label[0].upper() + label[1:]
         for name, prop in (("since", "P580"), ("until", "P582")):
             for snak in (statement.get("qualifiers") or {}).get(prop, [])[:1]:
-                when = saint_life.edtf({"mainsnak": snak})[0]
+                when = wikidata.edtf({"mainsnak": snak})[0]
                 if when:
                     found[name] = when
         out.setdefault((role, found.get("office")), found)
@@ -207,19 +202,19 @@ def wikidata_records(entities: Dict[str, dict], ours: Set[str], confirmed: Set[s
     offices of all. Whoever something wasn't answered for is missing, and keeps what we had."""
     brought = wanted_items(entities, ours, confirmed) | {
         q for q in entities.keys() - ours if _own_ties(q, entities[q], confirmed)}
-    new = {q for q in brought & entities.keys() if _types(entities[q]) & _BEINGS and _label(entities[q])}
+    new = {q for q in brought & entities.keys() if _types(entities[q]) & _BEINGS and wikidata.label(entities[q])}
     out, left_out = {}, Counter()
     for q in sorted(ours | brought, key=lambda q: int(q[1:])):
         item = entities.get(q)
         if item is None or (offices_of([item]) | _brought(q, item, ours, confirmed)) - entities.keys():
             continue
         said = out[_page(q)] = []
-        if q in brought and q not in new or not _label(item):
+        if q in brought and q not in new or not wikidata.label(item):
             continue
-        gender = next((_GENDER[g] for g in saint_life.ids_of(item, "P21") if g in _GENDER), None)
-        numbers = [saint_life.value_in(s) for s in saint_life.best(item, "P7819")]
+        gender = next((_GENDER[g] for g in wikidata.ids_of(item, "P21") if g in _GENDER), None)
+        numbers = [wikidata.value_in(s) for s in wikidata.best(item, "P7819")]
         said.append(("person", {"ref": f"wikidata:{q}", "same": [f"orthodoxwiki:{n}" for n in numbers if n] if len(numbers) == 1 else [],
-                                "name": _label(item), "names": [], "gender": gender, "roles": _roles(item, entities, left_out)}))
+                                "name": wikidata.label(item), "names": [], "gender": gender, "roles": _roles(item, entities, left_out)}))
         if q in ours:
             said += [("link", {"from": f"wikidata:{a}", "kind": kind, "to": f"wikidata:{b}"})
                      for a, kind, b, other in _ties(q, item)
@@ -231,19 +226,6 @@ def wikidata_records(entities: Dict[str, dict], ours: Set[str], confirmed: Set[s
 
 
 # --- Running -----------------------------------------------------------------------
-
-_NAMES = {"patristic": "patristic.io", "orthodoxwiki": "orthodoxwiki", "wikidata": "wikidata", "loc": "loc.gov", "openlibrary": "openlibrary.org"}
-
-
-async def records(config, db) -> List[dict]:
-    """What the data set is built from: without the people and ties of a source taken out of
-    ``people.sources``, and the books of one taken out of ``books.sources``. They stay stored, and
-    count again once it is back. Our own list of where to read them comes along."""
-    people_from, books_from = ({_NAMES[s] for s in c.sources} for c in (config.people, config.books))
-    return works.readings() + [
-        r for r in await db.source_records()
-        if r["kind"] == "page" or r["source"] in (books_from if r["kind"] in ("work", "holding") else people_from)]
-
 
 async def _store(db, name: str, source_id: int, pages: ByPage, license: Optional[str], credit: Dict[str, str], default: str,
                  keep: Collection[str] = (), kinds: Collection[str] = ("person", "link")) -> None:
@@ -259,7 +241,7 @@ async def _patristic(config, db, http: Http) -> None:
     fathers = await http.get_json(f"{PATRISTIC}/api/people.json")
     ties = await http.get_json(f"{PATRISTIC}/api/relationships.json")
     ids = {f["wikidata_id"] for f in fathers if f.get("wikidata_id") and f["id"] not in _JESUS}
-    items = await saint_life.fetch_entities(http, ids, "claims|labels|aliases", "people")
+    items = await wikidata.fetch_entities(http, ids, "claims|labels|aliases", "people")
     if len(items) < 0.9 * len(ids):
         raise HttpError("Wikidata didn't say who their ids are")
     pages = patristic_records(fathers, ties, items)
@@ -279,7 +261,7 @@ async def _patristic(config, db, http: Http) -> None:
 
 async def _orthodoxwiki(config, db, http: Http) -> None:
     pages = await db.fetch_saint_candidate_pages()
-    found = orthodoxwiki_records(pages, await wikidata_pages(http), config.corrections.owiki_new)
+    found = orthodoxwiki_records(pages, await wikidata.orthodoxwiki_pages(http), config.corrections.owiki_new)
     source = await db.upsert_source(name="orthodoxwiki", base_license=ORTHODOXWIKI_LICENSE, attribution_template=None,
                                     requires_per_item_check=False, notes="OrthodoxWiki saint pages (bio enrichment).")
     credit = {where: p["attribution"] for p in pages if p["attribution"]
@@ -292,21 +274,20 @@ async def _orthodoxwiki(config, db, http: Http) -> None:
 
 async def _wikidata(config, db, http: Http) -> None:
     """Everybody with a Wikidata id, and who taught or ordained the saints among them."""
-    path = config.saints.curation_path
-    built = build(await db.all_saint_names(include_merged=True), await db.dataset_claims(), await db.export_saints(),
-                  curation.load(path) if path else {}, saint_ids.load(config.people.ids_path), (),
-                  # Without those it brought in itself, who aren't followed further.
-                  [r for r in await records(config, db) if r["source"] != "wikidata"])
+    given = await gather(config, db, leave_out=PEOPLE_ONLY)
+    # Without those it brought in itself, who aren't followed further.
+    others = [r for r in given.rows.records if r["source"] != "wikidata"]
+    built = build(given._replace(rows=given.rows._replace(records=others)))
     confirmed = {r["id"] for r in built.records if r["record"] == "person" and r["sainthood"] == "confirmed"}
     ids = {r["value"]: r["person"] for r in built.records if r["record"] == "external_id" and r["scheme"] == "wikidata"}
     ours, saints = set(ids), {q for q, person in ids.items() if person in confirmed}
     props = "claims|labels"
-    entities = await saint_life.fetch_entities(http, ours, props, "people")
+    entities = await wikidata.fetch_entities(http, ours, props, "people")
     asked = wanted_items(entities, ours, saints) | await named_by(http, saints) - ours
-    entities.update(await saint_life.fetch_entities(http, asked, props, "people"))
-    entities.update(await saint_life.fetch_entities(http, offices_of(entities.values()) - entities.keys(), "labels", "people"))
+    entities.update(await wikidata.fetch_entities(http, asked, props, "people"))
+    entities.update(await wikidata.fetch_entities(http, offices_of(entities.values()) - entities.keys(), "labels", "people"))
     pages, left_out = wikidata_records(entities, ours, saints)
-    source = await db.upsert_source(name="wikidata", base_license=saint_life.LICENSE, attribution_template=None,
+    source = await db.upsert_source(name="wikidata", base_license=wikidata.LICENSE, attribution_template=None,
                                     requires_per_item_check=False, notes="Wikidata: lives, offices and ties.")
     # Whoever wasn't answered for keeps what we had, and so do the people it names.
     silent = {_page(q) for q in ours | asked} - pages.keys()

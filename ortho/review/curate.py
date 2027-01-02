@@ -18,7 +18,7 @@ from typing import Callable, List, Optional, Tuple
 
 from ortho.review import audit
 from ortho.review import curation
-from ortho.saints import dedupe
+from ortho.saints.saint_names import why
 from ortho.review import runners
 from ortho.dataset.dataset import LISTS
 from ortho.db.storage import Storage
@@ -89,7 +89,7 @@ def build_pairs(plan, saints, rows: List[dict], claims: List[dict],
         article = s.article if s and t and s.article == t.article else None
         out[key] = {"key": key, "kind": "pair", "auto": auto, "joined": joined,
                     "name": f"{a['canonical_name']} = {b['canonical_name']}",
-                    "why": dedupe.why(*days, article), "sides": [side(a, days[0]), side(b, days[1])]}
+                    "why": why(*days, article), "sides": [side(a, days[0]), side(b, days[1])]}
 
     for a, b in plan.unsure:
         add(row_of[a], row_of[b], False)

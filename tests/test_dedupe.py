@@ -12,9 +12,10 @@ import tempfile
 from ortho.review import curation
 from ortho.saints import dedupe
 from ortho.config import DatabaseConfig
-from ortho.saints.dedupe import (apply, build_saints, fetch_articles, fold, is_group, plan, preview,
-                    told_apart, _years)
+from ortho.saints.dedupe import apply, fetch_articles, preview
+from ortho.saints.saint_names import _years, build_saints, fold, is_group, plan, told_apart
 from ortho.net.http_client import HttpError
+from ortho.saints.saint_identity import Identities
 from ortho.saints.saint_ledger import Claim, SaintLedger
 from ortho.db.storage import create_storage
 
@@ -150,18 +151,19 @@ def test_wikipedia_redirects():
 
 
 def test_pairs_that_cannot_be():
-    """``decided`` warns of them; the review site, which asks on every page load, takes that away."""
+    """``dedupe`` warns of them; the review site, which asks on every page load, doesn't."""
     rows = [{"id": 1, "canonical_name": "A", "qid": "Q1", "merged_into": None},
             {"id": 2, "canonical_name": "B", "qid": "Q2", "merged_into": None}]
     pairs, said = decided(same=[("A", "B"), ("A", "Nobody")]), []
-    assert dedupe.decided(rows, pairs, lambda *a: said.append(a)) == ([], []) and len(said) == 2
+    who = Identities(rows, pairs)
+    assert (who.split, who.join, len(who.impossible)) == ([], [], 2)
     handler = logging.Handler(logging.WARNING)
     handler.emit = said.append
     logger = logging.getLogger("ortho_scraper")
     logger.addHandler(handler)
     said.clear()
     try:
-        dedupe.decided(rows, pairs)
+        dedupe._identities(rows, pairs)
         assert len(said) == 2
     finally:
         logger.removeHandler(handler)

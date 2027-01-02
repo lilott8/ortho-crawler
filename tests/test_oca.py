@@ -12,7 +12,7 @@ import tempfile
 from ortho.saints import oca
 from ortho.saints import saint_intake
 from ortho.config import DatabaseConfig, load_config
-from ortho.dataset.dataset_build import build
+from tests.test_dataset_build import build
 from ortho.net.http_client import Download, HttpError
 from ortho.db.storage import create_storage
 

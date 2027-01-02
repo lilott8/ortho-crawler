@@ -2,7 +2,7 @@
 
 from ortho.dataset.compare_saints import (AGREE, CONFLICT, MAYBE, MISSING, NO_DAY, Row, compare, gap, read_days,
                             read_theirs, why_missing)
-from ortho.saints.dedupe import build_saints
+from ortho.saints.saint_names import build_saints
 
 
 def theirs(name, days, century="", about="", aka=""):

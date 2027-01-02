@@ -882,7 +882,9 @@ The design is in [`docs/DESIGN.md`](docs/DESIGN.md), the reasons for it in [`doc
 | [`works.py`](ortho/books/works.py) | Decides which of those are one book, and who wrote it. |
 | [`topics.py`](ortho/books/topics.py) | What books and questions are about, and how many questions the books answer. |
 | [`page_match.py`](ortho/saints/page_match.py) | Who a page or a person of a source may be, for you to decide. |
-| [`dedupe.py`](ortho/saints/dedupe.py) | Finds different names of one saint. |
+| [`saint_names.py`](ortho/saints/saint_names.py) | Reads names, and weighs whether two are one saint. |
+| [`saint_identity.py`](ortho/saints/saint_identity.py) | Who is one saint once your answers about pairs are carried out. |
+| [`dedupe.py`](ortho/saints/dedupe.py) | Joins and splits the names in the database. |
 | [`curate.py`](ortho/review/curate.py), [`curate.html`](ortho/review/curate.html) | The local site's server, and its approval page. |
 | [`runners.py`](ortho/review/runners.py) | The site's Runners page: queue, settings, progress and logs of the jobs. |
 | [`audit.py`](ortho/review/audit.py), [`audit.html`](ortho/review/audit.html), [`audit_queue.js`](ortho/review/audit_queue.js), [`audit_pages.js`](ortho/review/audit_pages.js) | The site's front: numbers, to-do lists, and pages to check and correct the data set; the waiting list that saves answers in the background; the pages for pairs, disputes and likely saints. |
@@ -891,6 +893,7 @@ The design is in [`docs/DESIGN.md`](docs/DESIGN.md), the reasons for it in [`doc
 | [`curation.py`](ortho/review/curation.py) | Reads, checks and adds to `decisions.jsonl`; makes the permanent ids. |
 | [`export.py`](ortho/app/export.py) | Writes the approved catalog and its images for the Android app. |
 | [`dataset.py`](ortho/dataset/dataset.py), [`dataset/`](dataset) | The data set's tables, fixed lists, field descriptions and permanent ids. |
+| [`dataset_inputs.py`](ortho/dataset/dataset_inputs.py) | Reads everything the data set is built from. |
 | [`dataset_build.py`](ortho/dataset/dataset_build.py) | Turns saints, claims and decisions into the data set's records. |
 | [`dataset_sources.py`](ortho/dataset/dataset_sources.py) | The data set's sources and the terms of each. |
 | [`dataset_release.py`](ortho/dataset/dataset_release.py) | Checks the data set and writes a release. |
@@ -910,6 +913,7 @@ The design is in [`docs/DESIGN.md`](docs/DESIGN.md), the reasons for it in [`doc
 | [`license_gate.py`](ortho/icons/license_gate.py) | Per-record, fail-closed license verification gate. |
 | [`icon_sources.py`](ortho/icons/icon_sources.py) | Met / Wikimedia / ICONSAINT source adapters. |
 | [`icon_pipeline.py`](ortho/icons/icon_pipeline.py) | Icon ingestion: gate → normalize → store → emit events. |
-| [`saint_sources.py`](ortho/saints/saint_sources.py) | Saint producers: Wikipedia bio + Wikidata QID/aliases/feast/description; OrthodoxWiki page matching; QID resolver. |
+| [`wikidata.py`](ortho/net/wikidata.py) | Asks Wikidata, and says which of its statements count. |
+| [`saint_sources.py`](ortho/saints/saint_sources.py) | Saint producers: Wikipedia bio + Wikidata QID/aliases/feast/description. |
 | [`saint_story.py`](ortho/saints/saint_story.py) | Turns a whole Wikipedia or OrthodoxWiki article into the story of a saint's life. |
 | [`notifications.py`](ortho/app/notifications.py) | Daily follower-notification job. |

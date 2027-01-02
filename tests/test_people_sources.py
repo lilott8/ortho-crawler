@@ -10,6 +10,7 @@ from types import SimpleNamespace
 
 from ortho.people import people_sources as ps
 from ortho.config import PEOPLE_SOURCES, BooksConfig, Corrections, DatabaseConfig, PeopleConfig
+from ortho.dataset.dataset_inputs import source_records
 from ortho.net.http_client import HttpError
 from ortho.saints.saint_ledger import Claim, SaintLedger
 from ortho.db.storage import create_storage
@@ -237,9 +238,9 @@ async def _run():
             assert len(await stored("patristic.io")) == 5, "Peter is gone from their list"
             # A source taken out of the config is out of the data set, and comes back with it.
             cfg.people.sources = ["orthodoxwiki"]
-            assert {r["source"] for r in await ps.records(cfg, db) if r["kind"] != "reading"} <= {"orthodoxwiki"}
+            assert {r["source"] for r in await source_records(cfg, db) if r["kind"] != "reading"} <= {"orthodoxwiki"}
             cfg.people.sources = list(PEOPLE_SOURCES)
-            assert {r["source"] for r in await ps.records(cfg, db)} >= {"patristic.io", "wikidata"}
+            assert {r["source"] for r in await source_records(cfg, db)} >= {"patristic.io", "wikidata"}
             cfg.people.enabled = False
             http.fathers = FATHERS
             await ps.run_people(cfg, db, http)

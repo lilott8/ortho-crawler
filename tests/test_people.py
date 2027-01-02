@@ -7,7 +7,7 @@ import random
 from ortho.dataset import dataset_sources
 from ortho.people import people
 from ortho.dataset.dataset import fact_key
-from ortho.dataset.dataset_build import build
+from tests.test_dataset_build import build
 from tests.test_dataset_build import example, load
 from tests.test_dataset import refuse
 from ortho.review import curation

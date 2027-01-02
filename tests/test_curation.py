@@ -21,7 +21,7 @@ from ortho.review import curation
 from ortho.app import export
 import main
 from ortho.review.curate import build_items, build_pairs, make_server
-from ortho.saints.dedupe import Plan, build_saints, plan
+from ortho.saints.saint_names import Plan, build_saints, plan
 
 
 def saint(id, qid, name="Name", **kw):

@@ -90,7 +90,7 @@ def is_rubric(name: str) -> bool:
     return bool(_RUBRIC_RE.match((name or "").strip()))
 
 
-def _strip_honorifics(text: str) -> str:
+def strip_honorifics(text: str) -> str:
     prev = None
     while prev != text:
         prev = text
@@ -105,7 +105,7 @@ def clean_commemoration(name: str) -> str:
     cleaning leaves nothing, or when the result is just the input again (no point
     storing a duplicate alias).
     """
-    cleaned = _strip_honorifics(_PAREN_RE.sub("", name or "").strip())
+    cleaned = strip_honorifics(_PAREN_RE.sub("", name or "").strip())
     cleaned = re.sub(r"^the ", "", re.sub(r"\s+", " ", cleaned).strip(" ,.;:"))
     if not cleaned or cleaned == (name or "").strip():
         return ""

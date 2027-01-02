@@ -40,7 +40,7 @@ from ortho.net.http_client import Http, HttpError
 from ortho.icons.icon_sources import RawRecord, build_adapters
 from ortho.icons.license_gate import APPROVED, GateResult, LicenseGate, QUARANTINED, REJECTED, Source
 from ortho.app.notifications import icon_added
-from ortho.saints.saint_sources import resolve_qid
+from ortho.net.wikidata import resolve_qid
 from ortho.db.storage import IconRow, Storage, StoredIcon
 
 log = logging.getLogger("ortho_scraper.icon_pipeline")
