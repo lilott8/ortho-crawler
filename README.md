@@ -624,15 +624,49 @@ the first run (of `dedupe`, `review` or `curate`) takes a few minutes.
 
 ### Audit the data set (`curate`)
 
-`curate` opens on an overview of the data set exactly as the next release would have it:
-whether that release would pass, how much you have checked, what saints lack, the church
-year, sources, and a to-do list with the most serious things first. Every number opens the
-list behind it. Everything can be searched, filtered and sorted.
+```sh
+./.venv/bin/python main.py curate
+```
 
+`curate` opens on what to do next, worked out from the data set exactly as the next release
+would have it. Every number opens the list behind it.
+
+**Import people and books before you sign anything off** (Runners): an import can change what a
+saint says, and undo your sign-off. The front page says so while either was never imported.
+
+**The front page** says whether the next release would pass, has a "Continue" button for the
+next thing to do, counts today's answers, and lists the queues in groups: what blocks the
+release, who is who, what may be wrong, sign-off, then books and topics, the app and gaps (these
+three are folded). "To do" shows the same, all open. After 20 answers of a kind, a queue also
+says about how long the rest takes. The count and the times are kept in this browser only.
+
+- **Keys.** Every answer button shows its key, and most questions use the same ones:
+  A yes, R no, 1 to 9 pick one, J skip, K back, U take back the last answer. Some have their
+  own: S the same, D two; L leave it disputed; O another one, N new; P "a part of it".
+  A source's license has no key: press "Settle…".
+- **Answers are saved in the background**, so the next question appears at once. The bar below says how many
+  aren't saved yet; keep the page open until then. One that is refused comes back as the next question, with the
+  reason.
+- **Undo** (U) takes back your last answer, and the one before if you press it again; a list you
+  signed off goes back as a whole. It reaches back only until the page is reloaded, and no further
+  than a join, a separation or the end of a run. It refuses, and says why, when it can't be true: two
+  names that the database has joined by now come apart with "Separate" on the saint's page, an answer
+  about a pair can't be taken back while a run is writing saints, and one you changed in another tab
+  since stays as it is there. Every answer is in "History".
 - **To check a saint**, open one (or press "Check the next one"), dispute or reject what is
   wrong, add what is missing with its source, then "Everything is right". Its facts become
   `accepted`. If anything about the saint changes later, only that is unchecked again, and
-  the saint returns to the list. Keys: A accepts, J and K move through a list.
+  the saint returns to the list.
+- **Short saints** (no life, nothing disputed, at most 6 facts) come 20 to a page, with every fact
+  and its source. Untick what looks wrong, then press A: the others are signed off, and you can
+  look at those you left out afterwards.
+- **Pairs of names that may be one saint**: S the same, D two. The database changes when you press "Join or separate them
+  now" in "Who is who", which runs `dedupe`, so it also joins names that are clearly one saint.
+- **Disputed facts** asks once for each birth, repose and so on that sources disagree about: pick the right one, or leave it disputed.
+  The others are rejected, except those that agree with it (a year and a day in that year), which are accepted too.
+  Dates you added yourself that fit the one you pick but not each other stay as you left them.
+- **Calendar entries with a likely saint** suggests whom a feast such as "Beheading of St John the Baptist" means. Without that link
+  he stays a candidate. An entry that names several people has no number keys.
 - **Icons** work the same way: approving one signs off its title, license, credit and image.
   Those approved before this existed still need it.
 - **To merge**, tick facts under "Facts" (Shift+click ticks all between). "Same saint: join" makes the saints they belong to
@@ -651,6 +685,10 @@ list behind it. Everything can be searched, filtered and sorted.
   by somebody we lack, and two with one title), **Books to check** (50 of each source) and
   **Writers without a Wikidata item or a book** (give them their item, then run Books and People again).
   A book's page shows who says what, and there you can add a topic, say for whom it is, or join it with another.
+- **Insights** shows what the data says as a whole: who is important but unfinished, where the
+  app and the data set disagree, which saints rest on one source, where calendars give different
+  days, what the picture lacks and how often you found each source right, then the charts. It is
+  worked out when you open it.
 - **Filters** of each list are remembered in the browser. "Facts" leaves out rejected ones
   until you choose another status; "Not checked" also leaves out those you accepted.
 - **A fact filed under the wrong saint**: "Someone else's" beside it, then pick whose it is.
@@ -814,7 +852,8 @@ The design is in [`docs/DESIGN.md`](docs/DESIGN.md), the reasons for it in [`doc
 | [`dedupe.py`](dedupe.py) | Finds different names of one saint. |
 | [`curate.py`](curate.py), [`curate.html`](curate.html) | The local site's server, and its approval page. |
 | [`runners.py`](runners.py) | The site's Runners page: queue, settings, progress and logs of the jobs. |
-| [`audit.py`](audit.py), [`audit.html`](audit.html) | The site's front: numbers, to-do lists, and pages to check and correct the data set. |
+| [`audit.py`](audit.py), [`audit.html`](audit.html), [`audit_queue.js`](audit_queue.js), [`audit_pages.js`](audit_pages.js) | The site's front: numbers, to-do lists, and pages to check and correct the data set; the waiting list that saves answers in the background; the pages for pairs, disputes and likely saints. |
+| [`insights.py`](insights.py) | What the site works out across the data: whom an entry may mean, pairs, disputes, and who matters most. |
 | [`saint_rule.py`](saint_rule.py) | Decides clear-cut saints automatically. |
 | [`curation.py`](curation.py) | Reads, checks and adds to `decisions.jsonl`; makes the permanent ids. |
 | [`export.py`](export.py) | Writes the approved catalog and its images for the Android app. |

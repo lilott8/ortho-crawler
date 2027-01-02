@@ -14,11 +14,15 @@ import subprocess
 import threading
 from collections import Counter, defaultdict
 from datetime import date
+from functools import cached_property
 from typing import Dict, Iterable, List, Optional, Tuple
 
 import curation
+import dataset_build
 import dataset_release
 import dataset_sources
+import dedupe
+import insights
 import saint_ids
 import topics
 from dataset import FACTS, combinable, digest, fact_key, moved
@@ -29,11 +33,21 @@ log = logging.getLogger("ortho_scraper.audit")
 TO_CHECK = 50               # ties of each source, and books, before it is trusted
 LIVE = ("imported", "accepted")
 SAID = (*LIVE, "disputed")              # what a release would say; not what is only suggested
+# Which group of the front page a queue is in, by what answering does for the release; the order here is the
+# order shown. By queue id: "ties:" and "works:" are the lists per source ("works" itself is another one).
+GROUPS = {"licenses": 1, "lost": 1, "unused": 1,                                                      # blocks it
+          "pairs": 2, "likely": 2, "people": 2, "pages": 2,                                           # who is who
+          "disputed": 3, "changed": 3, "icons-lost": 3, "icons-changed": 3, "icons-broken": 3,        # may be wrong
+          "ties:": 3, "works:": 3,
+          "short": 4, "unchecked": 4, "icons-unchecked": 4,                                           # sign-off
+          "topics": 5, "work_topics": 5, "read": 5, "works": 5, "writers": 5,                         # books, topics
+          "app-undecided": 6, "no-feast": 6, "icons-undecided": 6, "icons-nobody": 6,                 # the app
+          "unlinked": 7, "candidates": 7, "no-church": 7, "icons-held": 7, "no-text": 7, "no-wikidata": 7}     # gaps
 # Where a calendar is only known as a tradition, no church is named.
 _NO_CHURCH = {"eastern_orthodox", "slavic_tradition", "greek_tradition"}
-# What this page may write. App approvals and pairs go through the approval page.
+# What this page may write. App approvals go through the approval page.
 _MAY_SAVE = {"owiki", "person", "entry", "sainthood", "fact", "name", "place", "checked", "feast", "nofeast", "source",
-             "work", "topic"}
+             "work", "topic", "pair"}
 
 
 # --- Icons: signed off like saints, each on its own page ---
@@ -59,6 +73,26 @@ def icon_state(icon: dict, decisions: Dict[str, dict]) -> str:
     return "checked" if seen["facts"] == icon_facts(icon) else "changed"
 
 
+def check_expected(now: Dict[str, dict], entries: Dict[str, dict], expect: Dict[str, dict]) -> None:
+    """ValueError if a key of ``entries`` says something else by now than ``expect``: undo must not wipe out an
+    answer given elsewhere. What says already what undo wants is fine, as the reply to a first try may be lost."""
+    for key, d in entries.items():
+        if key in expect and now.get(key, {"undo": True}) not in (expect[key], d):
+            raise ValueError("this was answered again elsewhere since, and that answer stands")
+
+
+def unjoining(decisions: Dict[str, dict], entries: Dict[str, dict]) -> List[str]:
+    """The pair answers in ``decisions`` that ``entries`` withdraw, and "the same" ones they replace."""
+    return [k for k, d in entries.items() if k.startswith("pair:") and k in decisions
+            and (d.get("undo") or decisions[k]["status"] == curation.SAME != d.get("status"))]
+
+
+def _holds(main, pair: dict) -> bool:
+    """Whether a pair decision is true of the saints ``main`` finds."""
+    a, b = map(main, pair["pair"])
+    return None not in (a, b) and (a == b) == (pair["status"] == curation.SAME)
+
+
 # --- The data set ------------------------------------------------------------
 
 def _says(r: dict, called: Dict[str, str]) -> str:
@@ -78,6 +112,11 @@ def _says(r: dict, called: Dict[str, str]) -> str:
                       for f in fields if r.get(f))
 
 
+def _released(public: List[dict]) -> Dict[str, str]:
+    """{id: name} of the saints among what ``dataset_release._public`` gives."""
+    return {r["id"]: r["name"] for r in public if r["record"] == "person" and r["sainthood"] == "confirmed" and not r.get("merged_into")}
+
+
 class Model:
     """Everything the pages show, from one build. ``known`` includes the build's new ids."""
 
@@ -86,12 +125,13 @@ class Model:
                  rows: Iterable[dict] = (), records: Iterable[dict] = (), lines: Iterable[dict] = (),
                  questions: str = topics.QUESTIONS):
         self.built, self.decisions, self.known, self.icons = built, decisions, known, icons
+        # The rows this was built from: a reader must not set them against newer ones.
+        self.rows = list(rows)
         self.released = released
         now = saint_ids.current(known)
         # Who and what a release would have: confirmed, and not resting on a source held back.
         public = dataset_release._public(built)
-        self.next = {r["id"]: r["name"] for r in public
-                     if r["record"] == "person" and r["sainthood"] == "confirmed" and not r.get("merged_into")}
+        self.next = _released(public)
         self.unsettled = dataset_release.unsettled(public)
         self.written = _follow_merges(decisions, known)
         self.passed = passed(decisions, known)
@@ -144,15 +184,23 @@ class Model:
                 self.stated[saint_ids.final(now, sid)].append(json.loads(c["value"]))
         # A saint's name in the database, or a Wikidata id -> their id here.
         self.id_at = {key: saint_ids.final(now, sid) for key, sid in id_of.items()}
-        for r in rows:
+        for r in self.rows:
             sid = self.id_at.get(r["qid"] or r["canonical_name"])
             if sid and not r["merged_into"]:
                 self.id_at[r["canonical_name"]] = sid
-        self.stored = {self.id_at.get(r["qid"] or r["canonical_name"]) for r in rows if not r["merged_into"]}
+        self.stored = {self.id_at.get(r["qid"] or r["canonical_name"]) for r in self.rows if not r["merged_into"]}
         self.records = list(records)
         self.pictured = {s for k, d in decisions.items() if k.startswith("icon:")
                          and d["status"] == curation.APPROVED for s in d["saints"]}
         self.saints = {id_: self._row(p) for id_, p in self.people.items()}
+
+    importance = cached_property(insights.importance)
+    overall = cached_property(insights.overall)         # only when asked for: a save has no time for it
+
+    def lost_without(self, source: str) -> List[str]:
+        """Saints the next release would lose if this source were held back: asked of the release itself."""
+        held = [{**r, "may_release": "no"} if r["record"] == "source" and r["id"] == source else r for r in self.built.records]
+        return sorted(self.next.keys() - _released(dataset_release._public(self.built._replace(records=held))).keys())
 
     def facts_of(self, sid: str) -> List[dict]:
         """A saint's own facts, and who keeps the calendar entries that mean them."""
@@ -200,6 +248,17 @@ class Model:
                 "missing": [k for k, v in has.items() if not v]}
 
     # --- lists ---
+
+    def short(self) -> List[str]:
+        """Confirmed saints with so little to read that 20 fit on one page, sorted to read alike."""
+        found = []
+        for s in self.saints.values():
+            if s["sainthood"] != "confirmed" or s["state"] == "checked" or s["disputed"] or "text" not in s["missing"]:
+                continue
+            said = [f for f in self.facts_of(s["id"]) if f["status"] in SAID]      # what signing off says was seen
+            if len(said) <= 6:
+                found.append((sorted({e["source"] for f in said for e in f["evidence"]}), s["churches"], s["name"], s["id"]))
+        return [x[-1] for x in sorted(found)]
 
     def entries(self) -> List[dict]:
         nobody = set(self.built.report["unlinked"])
@@ -417,7 +476,8 @@ class Model:
                 "samples": [{k: v for k, v in x.items() if k != "items"} for x in samples]}
 
     def work(self, id_: str) -> Optional[dict]:
-        id_ = saint_ids.final(self.known, id_)
+        known = saint_ids.current(self.known)           # once, not for every id
+        id_ = saint_ids.final(known, id_)
         if id_ not in self.works:
             return None
         return {"id": id_, "title": self.works[id_], "facts": [self._shown(f) for kind in FACTS for f in self.by[kind] if f.get("work") == id_],
@@ -437,9 +497,9 @@ class Model:
                  "state": dataset_sources.standing({"license": s["license"]}, s)} for s in self.by["source"]]
         return sorted(rows, key=lambda r: (r["id"] not in self.unsettled, -r["facts"], r["id"]))
 
-    def queues(self, entries: List[dict], icons: List[dict], pairs: int, pages: List[dict], refs: List[dict],
+    def queues(self, entries: List[dict], icons: List[dict], pairs: List[dict], disputes: List[dict], pages: List[dict], refs: List[dict],
                ties: List[dict], progress: List[dict], books) -> List[dict]:
-        """What to do, most serious first. ``kind`` says what the items are."""
+        """What to do, in the order of ``GROUPS``. ``kind`` says what the items are."""
         saints = self.saints.values()
         confirmed = [s for s in saints if s["sainthood"] == "confirmed"]
         lost = dataset_release.disappeared(self.released, self.next,
@@ -449,6 +509,8 @@ class Model:
         def q(id_, level, kind, title, why, items):
             return {"id": id_, "level": level, "kind": kind, "title": title, "why": why, "items": items}
 
+        short = self.short()
+        listed = set(short)
         open_ties = {t["id"] for t in ties if t["status"] in ("imported", "suggested")}
 
         def missing(field):
@@ -465,8 +527,9 @@ class Model:
             q("icons-lost", "serious", "icon", "Icons showing somebody or a feast that is gone",
               "Renamed, joined or rejected since. The icon is still released, without that link: say again what it shows.",
               self.built.report["lost_links"]),
-            q("disputed", "serious", "saint", "Disputed facts",
-              "Sources or people disagree; released as disputed.", [s["id"] for s in saints if s["disputed"]]),
+            q("disputed", "serious", "dispute", "Disputed facts",
+              "Sources disagree on a birth, a repose or the like. Until you say which is right, all are released as disputed.",
+              [d["id"] for d in disputes]),
             q("changed", "serious", "saint", "Changed since you checked them",
               "Something was imported or edited after the sign-off.",
               [s["id"] for s in saints if s["state"] == "changed" and s["sainthood"] != "not_a_saint"]),
@@ -476,8 +539,12 @@ class Model:
             q("icons-broken", "serious", "icon", "Approved icons without an image file",
               "They can't be published.", [i["key"] for i in icons if not i["file"]
                                            and i["state"] in ("checked", "changed", "unchecked")]),
-            q("pairs", "warning", "pairs", "Pairs of names that may be one saint",
-              "Decided on the approval page.", [None] * pairs),
+            q("pairs", "warning", "pair", "Pairs of names that may be one saint",
+              "Joined names are one saint everywhere. What you decide changes the database when you press “Join or separate them now”.",
+              [p["id"] for p in pairs]),
+            q("likely", "warning", "entry", "Calendar entries with a likely saint",
+              "Their title or day points to somebody. First those that could confirm a candidate, the most important candidate first.",
+              insights.likely(self, [e for e in entries if e["unlinked"] and e["leads"]])),
             q("pages", "warning", "page", "Pages of OrthodoxWiki to match",
               "Each may be about one of our saints, or somebody we lack. Used from the next Enrich and People runs on.",
               [p["id"] for p in pages if not p["decision"]]),
@@ -492,7 +559,7 @@ class Model:
             q("unlinked", "warning", "entry", "Calendar entries without a saint",
               "They name several people, an event, or somebody who may be here under another name. "
               "Link the saints, or say it is about nobody; settle a name on the approval page.",
-              [e["id"] for e in entries if e["unlinked"]]),
+              [e["id"] for e in entries if e["unlinked"] and not e["leads"]]),
             q("candidates", "warning", "saint", "Candidates",
               "No Eastern Orthodox church is known to keep them, so they aren't released. Add the church "
               "that does, or rule them out.", [s["id"] for s in saints if s["sainthood"] == "candidate"
@@ -519,9 +586,16 @@ class Model:
               missing("text")),
             q("no-wikidata", "info", "saint", "Confirmed saints without a Wikidata id",
               "Harder for others to match with their own data.", missing("wikidata")),
+            q("short", "info", "saint", "Short saints to sign off in lists",
+              "No life, nothing disputed and at most 6 facts: 20 are read and signed off on one page.", short),
             q("unchecked", "info", "saint", "Confirmed saints nobody has checked",
-              "The sign-off itself.", [s["id"] for s in confirmed if s["state"] == "unchecked"])]
-        return [x for x in found if x["items"]]
+              "The sign-off itself, one page each.", [s["id"] for s in confirmed if s["state"] == "unchecked" and s["id"] not in listed])]
+        order = {key: n for n, key in enumerate(GROUPS)}
+
+        def keyed(x):
+            source, colon, _ = x["id"].partition(":")
+            return source + colon
+        return [{**x, "group": GROUPS[keyed(x)]} for x in sorted(found, key=lambda x: order[keyed(x)]) if x["items"]]
 
     def overview(self, icons: List[dict], progress: List[dict]) -> dict:
         saints = list(self.saints.values())
@@ -531,9 +605,13 @@ class Model:
         titles = {"feast": "Feast day", "names": "Other names", "text": "Life", "wikidata": "Wikidata id",
                   "icon": "Approved icon", "church": "A named church", "repose": "Date of repose",
                   "birth": "Date of birth", "place": "Place", "type": "Type of saint"}
+        imported = {r["kind"] for r in self.records}        # our own list of where to read is no import
         kept_by = Counter(("slavic_tradition" in s["churches"], "greek_tradition" in s["churches"])
                           for s in confirmed)
         return {
+            "joins": sum(map(len, dedupe.decided(self.rows, self.decisions, log.debug))),     # decided, database not changed yet
+            "never_imported": [name for name, kinds in (("people", {"person", "link"}), ("books", {"work", "holding"}))
+                               if not imported & kinds],
             "sainthood": Counter(s["sainthood"] for s in saints),
             "state": Counter(s["state"] for s in confirmed),
             "fields": [{"id": f, "title": t, "have": sum(f not in s["missing"] for s in confirmed)}
@@ -571,11 +649,13 @@ class Model:
         key = fact_key(f)
         written = self.written.get(f"fact:{key}")
         ruling = self.decisions.get(written, {})
+        by_hand = "record" in ruling and not {"same_as", "moved_to"} & ruling.keys()
         return {**f, "id": key, "undo": self.without_move(written), "arrived": [
                     {"saint": re.search(r"(?<=:)[sp]\d{6}", old)[0], "key": self.written[f"fact:{old}"],
                      "undo": self.without_move(self.written[f"fact:{old}"])} for old in self.arrived.get(key, ())],
                 "says": _says(f, self.called), "decided": written,
-                "by_hand": "record" in ruling and not {"same_as", "moved_to"} & ruling.keys(),
+                # ``unruled``: what to write to take back only the ruling on a fact added by hand.
+                "by_hand": by_hand, "unruled": {"record": ruling["record"]} if by_hand and "status" in ruling else None,
                 "entry_title": self.title.get(f.get("commemoration"))}
 
     def saint(self, sid: str) -> Optional[dict]:
@@ -633,12 +713,15 @@ class Site:
         self.released_path = os.path.join(os.path.dirname(os.path.abspath(ids_path)), "released.txt")
         self.lock = threading.RLock()       # also held for every write to the decisions file
         self.data, self.model, self.error, self._built_from = None, None, None, None
+        # (pairs said to be different, maybe_known of the rows): slow, and nothing else changes it.
+        self._doubtful = None
 
     def feed(self, saints: List[dict], claims: List[dict], bios: List[dict], icons: List[dict],
              records: Iterable[dict] = ()) -> None:
         """New rows from the database."""
         with self.lock:
             self.data, self._built_from = (saints, claims, bios, icons, records), None
+            self._doubtful = None
 
     def _files(self) -> tuple:
         def stamp(path):
@@ -652,7 +735,10 @@ class Site:
         known = saint_ids.load(self.ids_path) + list(more_ids)
         works = saint_ids.load(self.works_path, "w") + list(more_works)
         lines = topics.load(self.topics_path)
-        built = build(saints, claims, bios, decisions, known, icons, records, works, lines)
+        different = sorted(curation.pairs(decisions, curation.DIFFERENT))
+        if self._doubtful is None or self._doubtful[0] != different:
+            self._doubtful = different, dataset_build.maybe_known(saints, claims, decisions)
+        built = build(saints, claims, bios, decisions, known, icons, records, works, lines, self._doubtful[1])
         error = None
         try:
             dataset_release.load(built.records, ":memory:").close()
@@ -669,9 +755,22 @@ class Site:
                 self._built_from = files
             return self.model
 
-    def save(self, entries: Dict[str, dict], add: Iterable[dict] = ()) -> None:
+    def model_now(self) -> Model:
+        """``current``, or the last model while a save holds the lock. Only to read from."""
+        if not self.lock.acquire(blocking=self.model is None):
+            return self.model
+        try:
+            return self.current()
+        finally:
+            self.lock.release()
+
+    def save(self, entries: Dict[str, dict], add: Iterable[dict] = (), again: bool = False,
+             expect: Optional[Dict[str, dict]] = None) -> Dict[str, Optional[dict]]:
         """Write decisions, and new facts (``add``), if a release could still be made with
-        them. ValueError if not."""
+        them. ValueError if not. Returns what each key said before (``{"undo": True}``: nothing);
+        saving that takes this save back. ``again``: the page sent this before and got no reply. Then
+        None for a key that says so already: that may be the first try, and what was before is gone.
+        ``expect``: what undo takes back, as the answer wrote it (``check_expected``)."""
         with self.lock:
             before = self.current()
             entries = {k: dict(v) for k, v in entries.items()}
@@ -692,6 +791,7 @@ class Site:
                 entries[f"fact:{fact_key(r)}"] = {"record": r}
             if not entries:
                 raise ValueError("nothing to save")
+            check_expected(before.decisions, entries, expect or {})
             for key, d in entries.items():
                 curation.check(key, d)
                 if key.partition(":")[0] not in _MAY_SAVE or key.startswith("checked:icon:"):
@@ -703,9 +803,10 @@ class Site:
                     sid = key[len("checked:"):]
                     if sid not in before.people or d["facts"] != before.check_of(sid):
                         raise ValueError("this saint changed since you opened the page; reload and look again")
-                    entries[key] = {"facts": d["facts"], "on": date.today().isoformat()}
+                    entries[key] = {"facts": d["facts"], "on": d.get("on") or date.today().isoformat()}
             decisions = {**before.decisions, **entries}
             decisions = {k: d for k, d in decisions.items() if not d.get("undo")}
+            held = self._check_pairs(before.decisions, decisions, entries)
             # An id must be written down before anything names it, or it could go to somebody else.
             named = set(re.findall(r"\b[spw]\d{6}\b", json.dumps(entries)))
             first, works = ([] if named.isdisjoint(line["id"] for line in new) else new
@@ -721,8 +822,80 @@ class Site:
             curation.append(self.decisions_path, entries)
             self.model, self.error, self._built_from = after, error, self._files()
 
-    def combine(self, keep: str, others: List[str]) -> None:
-        """Say that ``others`` are the fact ``keep`` in other words."""
+            def same(k):                    # the first try may have been yesterday
+                old, new = before.decisions.get(k, {"undo": True}), entries[k]
+                return {**old, "on": None} == {**new, "on": None}
+            return {k: None if again and same(k) else self._earlier(k, before.decisions.get(k), after, held) for k in entries}
+
+    @staticmethod
+    def _earlier(key: str, d: Optional[dict], after: Model, held: set) -> dict:
+        """What to save to get ``d`` back. A sign-off or topic answer about what has changed since,
+        or a pair answer that didn't hold, would be refused, so there is nothing to return to."""
+        kind, _, ident = key.partition(":")
+        stale = d is None \
+            or kind == "pair" and key not in held \
+            or kind == "checked" and (ident not in after.people or d["facts"] != after.check_of(ident)) \
+            or kind == "topic" and d["says"] not in {digest(t) for t in after.lines if t["id"] == ident}
+        return {"undo": True} if stale else dict(d)
+
+    def _check_pairs(self, old: Dict[str, dict], new: Dict[str, dict], entries: Dict[str, dict]) -> set:
+        """ValueError unless every pair answer of ``entries``, and every one that held before it,
+        holds once carried out, and none takes back a join that the database has already. Returns the
+        keys that held before."""
+        said = {k for k in entries if k.startswith("pair:")}
+        if not said:
+            return set()
+        joined = self._mains()
+        for d in (old[k] for k in unjoining(old, entries)):
+            if d["status"] == curation.SAME and _holds(joined, d):
+                main = next(r["canonical_name"] for r in self.data[0] if r["id"] == joined(d["pair"][0]))
+                raise ValueError(f"the database has joined them already; “Separate” on the page of {main} takes that back")
+        main = self._mains(old)
+        held = {k for k, d in old.items() if k.startswith("pair:") and _holds(main, d)}
+        said = {k for k in said if k in new}
+        if not said:                        # only taking back: nothing else can break
+            return held
+        main = self._mains(new)
+        broken = [k for k, d in new.items() if k in held | said and not _holds(main, d)]
+        if not broken:
+            return held
+        key = min(broken, key=lambda k: k in said)      # rather name an answer that was there
+        d = new[key]
+        gone = next((x for x in d["pair"] if main(x) is None), None)
+        if gone:
+            raise ValueError(f"{gone} is gone from the database; reload and look again")
+        why = "that would join two Wikidata ids" if d["status"] == curation.SAME else "they would still be one saint"
+
+        def named(o):                       # a pair needn't have a name
+            return o.get("name") or " = ".join(o["pair"])
+        if key not in said:
+            raise ValueError(f"this goes against the answer {named(d)}: with both, {why}")
+        # In the way: a ``same`` answer without which this one would hold.
+        theirs = {main(x) for x in d["pair"]}
+        other = next((named(o) for k, o in new.items() if k != key and k in held | said
+                      and o["status"] == curation.SAME and theirs & {main(x) for x in o["pair"]}
+                      and _holds(self._mains({j: v for j, v in new.items() if j != k}), d)), None)
+        raise ValueError(f"{named(d)} can't be: {why}" + (f" (see the answer {other})" if other else ""))
+
+    def _mains(self, decisions: Optional[Dict[str, dict]] = None):
+        """Name or Wikidata id -> the row id of its main saint once ``decisions`` are carried
+        out (without them: as the database is), or None if it has no such saint."""
+        rows = self.data[0]
+        if decisions is not None:
+            claims = [c for c in self.data[1] if c["field"] == "feast_day"]
+            rows = dedupe.carried_out(rows, *dedupe.decided(rows, decisions, log.debug), claims)
+        by_id = {r["id"]: r for r in rows}
+        find = {k: r for r in rows for k in (r["qid"], r["canonical_name"]) if k}
+
+        def main(name):
+            row = find.get(name)
+            while row and row["merged_into"]:
+                row = by_id[row["merged_into"]]
+            return row and row["id"]
+        return main
+
+    def combine(self, keep: str, others: List[str]) -> Dict[str, Optional[dict]]:
+        """Say that ``others`` are the fact ``keep`` in other words. Returns what ``save`` does."""
         with self.lock:
             m = self.current()
             facts = {fact_key(f): f for kind in FACTS for f in m.by[kind]}
@@ -735,11 +908,12 @@ class Site:
             for other in others:
                 key = m.written.get(f"fact:{other}", f"fact:{other}")
                 old = m.decisions.get(key, {})
-                entries[key] = {**({"record": old["record"]} if "record" in old else {}), "same_as": keep}
-            self.save(entries)
+                # A fact added by hand, and what was ruled on it: taking this back must return both.
+                entries[key] = {**({k: old[k] for k in ("record", "status", "note") if k in old} if "record" in old else {}), "same_as": keep}
+            return self.save(entries)
 
-    def move(self, id_: str, to: str) -> None:
-        """Say that a fact is about the saint ``to``. Only that fact moves."""
+    def move(self, id_: str, to: str) -> Dict[str, Optional[dict]]:
+        """Say that a fact is about the saint ``to``. Only that fact moves. Returns what ``save`` does."""
         with self.lock:
             m = self.current()
             facts = {fact_key(f): f for kind in FACTS for f in m.by[kind]}
@@ -757,15 +931,16 @@ class Site:
             if own and digest(own) != digest(f):
                 raise ValueError("that saint has such a fact already, and it says something else; settle that one first")
             key = m.written.get(f"fact:{id_}", f"fact:{id_}")
-            self.save({key: {**m.decisions.get(key, {}), "moved_to": to}})
+            return self.save({key: {**m.decisions.get(key, {}), "moved_to": to}})
 
-    def _row_of(self, sid: str) -> dict:
-        """The database's saint behind an id."""
-        m = self.current()
+    def _row_of(self, sid: str, m: Optional[Model] = None) -> dict:
+        """The database's saint behind an id. Writers leave ``m`` out, for the current one."""
+        m = m or self.current()
         if sid not in m.people:
             raise ValueError("one of these saints is gone; reload and look again")
-        keys = {k for line in m.known if saint_ids.final(m.known, line["id"]) == sid for k in line["keys"]}
-        row = next((r for r in self.data[0] if not r["merged_into"]
+        now = saint_ids.current(m.known)
+        keys = {k for line in m.known if saint_ids.final(now, line["id"]) == sid for k in line["keys"]}
+        row = next((r for r in m.rows if not r["merged_into"]
                     and (r["qid"] in keys or r["canonical_name"] in keys)), None)
         if row is None:
             raise ValueError(f"{m.people[sid]['name']} came from a source, not from a list of saints; "
@@ -773,16 +948,18 @@ class Site:
         return row
 
     def saint(self, sid: str) -> Optional[dict]:
-        with self.lock:
-            found = self.current().saint(sid)
-            if found:
-                row = self._row_of(found["id"]) if found["id"] in self.model.stored else {"id": 0}
-                found["joined"] = [r["canonical_name"] for r in self.data[0] if r["merged_into"] == row["id"]]
-            return found
+        m = self.model_now()
+        found = m.saint(sid)
+        if found:
+            row = self._row_of(found["id"], m) if found["id"] in m.stored else {"id": 0}
+            found["joined"] = [r["canonical_name"] for r in m.rows if r["merged_into"] == row["id"]]
+        return found
 
     def work(self, id_: str) -> Optional[dict]:
-        with self.lock:
-            return self.current().work(id_)
+        return self.model_now().work(id_)
+
+    def insights(self) -> dict:
+        return self.model_now().overall
 
     def join(self, main: str, others: List[str]) -> List[Tuple[str, int]]:
         """Decide that ``others`` are the saint ``main``; returns the (name, row id of the
@@ -822,13 +999,21 @@ class Site:
                 "pair": [ident(r), ident(winner)]}
         curation.append(self.decisions_path, entries)
 
-    def summary(self, pairs: int) -> dict:
+    def summary(self, pairs: List[dict]) -> dict:
+        """Everything the pages start from. ``pairs``: those of ``curate.build_pairs`` nobody decided."""
         with self.lock:
             m = self.current()
             entries, icons, pages, refs, (ties, progress) = m.entries(), m.icon_rows(), m.pages(), m.refs(), m.ties()
             works, rows, (wrote, samples) = m.work_rows(), m.topic_rows(), m.authorships()
-            shelf = m.shelf(works)
+            shelf, disputes = m.shelf(works), insights.disputes(m)
+            pairs = insights.pair_rows(m, pairs, *self.data[:2])
+            # Decided ones too, to change the answer.
+            asked = [e for e in entries if e["unlinked"] or e["ruled"]]
+            leads = insights.entry_leads(m, asked)
+            several = insights.several(m, asked, leads)
+            for e in entries:
+                e.update(leads=leads.get(e["id"], []), several=e["id"] in several)
             return {"works": works, "topics": rows, "shelf": shelf, "wrote": wrote, "reads": m.reads(), "saints": list(m.saints.values()), "entries": entries, "icons": icons, "sources": m.sources(),
-                    "places": list(m.place.values()), "pages": pages, "refs": refs, "ties": ties,
-                    "queues": m.queues(entries, icons, pairs, pages, refs, ties, progress, lambda q: m.book_queues(works, rows, shelf, samples, q)),
+                    "places": list(m.place.values()), "pages": pages, "refs": refs, "ties": ties, "pairs": pairs, "disputes": disputes,
+                    "queues": m.queues(entries, icons, pairs, disputes, pages, refs, ties, progress, lambda q: m.book_queues(works, rows, shelf, samples, q)),
                     "overview": {**m.overview(icons, progress), "books": m.book_overview(works, rows, samples)}, "error": self.error}

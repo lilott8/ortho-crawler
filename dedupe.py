@@ -578,8 +578,8 @@ class Outcome(NamedTuple):
 async def preview(db: Storage, http: Http, decisions: Dict[str, dict]) -> Outcome:
     """What :func:`apply` would do. Changes no saint; Wikipedia's answers are kept."""
     rows = await db.all_saint_names(include_merged=True)
-    split, join = _decided(rows, decisions)
-    rows = _carried_out(rows, split, join, await db.feast_day_claims())
+    split, join = decided(rows, decisions)
+    rows = carried_out(rows, split, join, await db.feast_day_claims())
     return Outcome(split, join, *await _plan(rows, db, http, decisions))
 
 
@@ -590,7 +590,7 @@ async def apply(db: Storage, http: Http, decisions: Dict[str, dict]) -> Outcome:
     ledger = SaintLedger(db, curation.corrections(decisions))
     rows = await db.all_saint_names(include_merged=True)
     ids = {r["canonical_name"]: r["id"] for r in rows}
-    split, join = _decided(rows, decisions)
+    split, join = decided(rows, decisions)
     for name in split:
         await ledger.split(name)
     for name, winner in join:
@@ -613,9 +613,10 @@ async def _plan(rows: List[dict], db: Storage, http: Http,
     return plan(saints), saints
 
 
-def _decided(rows: List[dict], decisions: Dict[str, dict]
-             ) -> Tuple[List[str], List[Tuple[str, str]]]:
-    """(names to split off, names to join to a main saint) to get to what was decided."""
+def decided(rows: List[dict], decisions: Dict[str, dict], warn=log.warning
+            ) -> Tuple[List[str], List[Tuple[str, str]]]:
+    """(names to split off, names to join to a main saint) to get to what was decided.
+    ``warn`` is told of the pairs that can't be."""
     by_id = {r["id"]: r for r in rows}
     find = {k: r for r in rows for k in (r["qid"], r["canonical_name"]) if k}
     main = {r["id"]: r["merged_into"] or r["id"] for r in rows}
@@ -636,23 +637,23 @@ def _decided(rows: List[dict], decisions: Dict[str, dict]
     join = []
     for a, b in curation.pairs(decisions, curation.SAME):
         if a not in find or b not in find:
-            log.warning("[dedupe] %r + %r not joined: no saint called %r.",
-                        a, b, a if a not in find else b)
+            warn("[dedupe] %r + %r not joined: no saint called %r.",
+                 a, b, a if a not in find else b)
             continue
         loser, winner = sorted((main_of(find[a]), main_of(find[b])),
                                key=lambda r: (r["qid"] is not None, -r["id"]))
         if loser is winner:
             continue
         if loser["qid"]:
-            log.warning("[dedupe] %r + %r not joined: that would join two Wikidata ids.", a, b)
+            warn("[dedupe] %r + %r not joined: that would join two Wikidata ids.", a, b)
             continue
         main[loser["id"]] = winner["id"]
         join.append((loser["canonical_name"], winner["canonical_name"]))
     return list(dict.fromkeys(r["canonical_name"] for r in split)), join
 
 
-def _carried_out(rows: List[dict], split: List[str], join: List[Tuple[str, str]],
-                 claims: List[dict]) -> List[dict]:
+def carried_out(rows: List[dict], split: List[str], join: List[Tuple[str, str]],
+                claims: List[dict]) -> List[dict]:
     """The rows as they'd be after that."""
     # ponytail: close, not exact: a split name lacks its own aliases and text, and its main
     # saint still has its days. Exact needs the ledger's reducer run without writing.

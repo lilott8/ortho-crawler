@@ -88,8 +88,20 @@ Flat module layout; the crawl pipeline lives in `scraper.py`.
   `Site.join`/`separate` decide a pair and hand `main` the names to merge or split in the
   database right away, by the rules of `dedupe.apply`; everything else only writes decisions.
   Signing off (`checked:`) stores `dataset.digest` of each fact seen: changing what `digest`
-  covers, or `icon_facts`, un-checks everything a person checked. Page text goes in through
-  `h()` as text, never as HTML. Self-check: `test_audit.py`.
+  covers, or `icon_facts`, un-checks everything a person checked. Only what was on the page may
+  be signed off. Page text goes in through `h()` as text, never as HTML. Self-check:
+  `test_audit.py`.
+- `audit_queue.js` + `audit_pages.js` — loaded before the script in `audit.html`. Answers wait in
+  `Outbox` and are saved behind the next question (ADR 0019); `Site.save` returns what each key
+  said before, which is what undo saves back, with what its answer wrote as `expect`: `Site.save` refuses
+  if that isn't what the file says now, or if it takes back a pair already joined; `curate` refuses pair
+  withdrawals while a run holds the lock. Icons go through `/decide` both ways; an undo may approve one
+  only after every check of an approval. Two questions share all their decision keys or none.
+  `GROUPS` (`audit.py`) needs every queue id; `ONE_KEY` lists the queues where one answer removes
+  the item. Self-check: `test_outbox.py` (needs `node`).
+- `insights.py` — leads for pairs and calendar entries, disputes, the page Insights. Pure, and
+  names only suggest. `Site.summary` runs after every save and has no time to spare: a new
+  finding goes into `/insights`. Self-check: `test_insights.py`.
 - `runners.py` — the site's Runners page (drawn in `audit.html`). `Runs` starts `main.py` as a
   process, one at a time, with settings as `--set KEY=JSON`; it never writes the config file.
   A new subcommand or a config knob worth changing needs an entry in `RUNNERS`/`_FIELDS` (never a

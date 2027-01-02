@@ -208,7 +208,8 @@ def included(people: Iterable[dict], facts: Iterable[dict]) -> List[dict]:
 def build(saints: List[dict], claims: List[dict], bios: List[dict],
           decisions: Dict[str, dict], known_ids: List[dict], icons: Iterable[dict] = (),
           source_records: Iterable[dict] = (), known_works: List[dict] = (),
-          topics: List[dict] = ()) -> Built:
+          topics: List[dict] = (), doubtful: Optional[Set[str]] = None) -> Built:
+    """``doubtful`` is ``maybe_known`` of the same rows, claims and decisions, if known."""
     source_records, known_works = list(source_records), list(known_works)
     corrections = curation.corrections(decisions)
     row = {s["id"]: s for s in saints}
@@ -237,7 +238,8 @@ def build(saints: List[dict], claims: List[dict], bios: List[dict],
     linked = {sid for k, d in decisions.items() if k.startswith("entry:") for sid in d["saints"]}
     linked |= {saint_ids.final(now, sid) for sid in linked}
 
-    doubtful = maybe_known(saints, claims, decisions)
+    if doubtful is None:
+        doubtful = maybe_known(saints, claims, decisions)
 
     # Which saints there are, and what the calendars say of each.
     entries, chosen = {}, []                    # row id -> its calendar claims; row ids
@@ -362,7 +364,8 @@ def build(saints: List[dict], claims: List[dict], bios: List[dict],
                     r.get("topic") in there | {None} and \
                     (r["record"] != "link" or r["person"] != r["other_person"]):      # joined since
                 used.add(key)
-                facts[about] = {"status": "accepted", **r, "evidence": list(r["evidence"])}
+                # Ruled on since it was added: that counts.
+                facts[about] = {"status": "accepted", **r, **{f: d[f] for f in ("status", "note") if f in d}, "evidence": list(r["evidence"])}
         elif kind == "entry" and about in pages:
             for sid in d["saints"]:
                 sid = saint_ids.final(known, sid)

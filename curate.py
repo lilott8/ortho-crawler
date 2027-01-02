@@ -26,8 +26,12 @@ from storage import Storage
 log = logging.getLogger("ortho_scraper.curate")
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
-PAGES = {"/approve": "curate.html", "/": "audit.html"}
+PAGES = {"/approve": "curate.html", "/": "audit.html", "/audit_queue.js": "audit_queue.js",
+         "/audit_pages.js": "audit_pages.js"}
 BUSY = "a runner or another change is still writing saints; try again when it is done"
+# A run reads the decisions when it starts.
+CARRIED_OUT = ("saints are being written, or the last change to them went wrong, so this answer may be carried out already. "
+               "Once that is over, “Separate” on the saint's page takes a join back, and “Approve for the app” changes the answer")
 MAX_BODY = 1024 * 1024         # a whole life, or the sign-off of a saint with many facts
 
 
@@ -118,11 +122,43 @@ def make_server(items: List[dict], decisions_path: str, port: int,
     by_key = {i["key"]: i for i in items}
     lock = site.lock if site else threading.RLock()
     applying = threading.Lock()         # held by whoever changes saints, runs included
+    unread = False                      # saints may have changed and the site hasn't read them again
+
+    def change(work: Callable):
+        """What ``work`` returns; the site has read the database again if it does."""
+        nonlocal unread
+        unread = True
+        done = work()
+        unread = False
+        return done
 
     def refresh() -> None:
         nonlocal items, by_key
-        items = merge([], [])
+        items = change(lambda: merge([], []))
         by_key = {i["key"]: i for i in items}
+
+    def check_icon(key: str, entry: dict, check: dict) -> None:
+        """ValueError unless the icon can be decided so. ``check``: what the page said about it."""
+        item = by_key.get(key)
+        if not item:
+            raise ValueError("this icon is gone, or its license holds it back")
+        if any(by_key.get(s, {}).get("kind") != "saint" for s in entry.get("saints", [])):
+            raise ValueError("unknown saint")
+        curation.check(key, entry)
+        if entry["status"] == curation.APPROVED and check != item["check"]:
+            raise ValueError("this icon changed since you looked at it; reload the page and look again")
+
+    def write(entries: dict, expect: Optional[dict] = None) -> dict:
+        """Add decisions; what each key said before, and says now. ValueError if undo ``expect``ed something else."""
+        with lock:
+            old = curation.load(decisions_path)
+            audit.check_expected(old, entries, expect or {})
+            curation.append(decisions_path, entries)
+            # Read the file again, for edits made outside this page.
+            current = curation.load(decisions_path)
+            decisions.clear()
+            decisions.update(current)
+        return {"before": {k: old.get(k, {"undo": True}) for k in entries}, "saved": entries}
 
     class Handler(BaseHTTPRequestHandler):
         def _reply(self, status: int, body: bytes, ctype: str = "application/json") -> None:
@@ -150,9 +186,10 @@ def make_server(items: List[dict], decisions_path: str, port: int,
                 return self._reply(403, b"{}")
             if self.path in PAGES:
                 with open(os.path.join(_HERE, PAGES[self.path]), "rb") as fh:
-                    return self._reply(200, fh.read(), "text/html; charset=utf-8")
-            if site and (self.path in ("/audit", "/facts", "/history", "/lists")
-                         or self.path.startswith(("/saint/", "/work/"))):
+                    kind = "javascript" if self.path.endswith(".js") else "html"
+                    return self._reply(200, fh.read(), f"text/{kind}; charset=utf-8")
+            if site and (self.path in ("/audit", "/facts", "/history", "/lists", "/insights")
+                         or self.path.startswith(("/saint/", "/saints/", "/work/"))):
                 return self._audit()
             if runs and self.path == "/runs":
                 try:
@@ -188,14 +225,21 @@ def make_server(items: List[dict], decisions_path: str, port: int,
                 if self.path == "/audit":
                     with lock:
                         done = curation.load(decisions_path)
-                    return self._json(200, site.summary(sum(
-                        i["kind"] == "pair" and not i["auto"] and i["key"] not in done for i in items)))
+                    return self._json(200, site.summary([
+                        i for i in items if i["kind"] == "pair" and not i["auto"] and i["key"] not in done]))
                 if self.path == "/facts":
                     return self._json(200, site.current().fact_rows())
                 if self.path == "/history":
                     return self._json(200, audit.history(decisions_path))
+                if self.path == "/insights":
+                    return self._json(200, site.insights())
                 if self.path == "/lists":
                     return self._json(200, LISTS)
+                if self.path.startswith("/saints/"):      # a list to sign off: never more than a page of it
+                    ids = self.path[len("/saints/"):].split(",")
+                    if len(ids) > 20:
+                        return self._json(400, {"error": "At most 20 saints at a time."})
+                    return self._json(200, [x for x in map(site.saint, ids) if x])
                 if self.path.startswith("/work/"):
                     work = site.work(self.path[len("/work/"):])
                     return self._json(200 if work else 404, work or {"error": "There is no such book."})
@@ -213,16 +257,64 @@ def make_server(items: List[dict], decisions_path: str, port: int,
         def _save(self) -> None:
             try:
                 body = self._body()
-                if self.path == "/combine":
-                    site.combine(body["keep"], body["others"])
-                    return self._json(200, {})
-                if self.path == "/move":
-                    site.move(body["fact"], body["to"])
-                    return self._json(200, {})
-                site.save(body.get("decisions", {}), body.get("add", []))
+                try:
+                    site.current()
+                except (ValueError, OSError) as exc:    # a damaged file is no fault of the answer: the page tries again
+                    return self._json(500, {"error": str(exc)})
+                with lock:
+                    if self.path == "/combine":
+                        before = site.combine(body["keep"], body["others"])
+                    elif self.path == "/move":
+                        before = site.move(body["fact"], body["to"])
+                    else:
+                        before = self._answer(body)
+                    saved = {k: site.model.decisions.get(k, {"undo": True}) for k in before}
             except (ValueError, KeyError, TypeError, AttributeError) as exc:
                 return self._json(400, {"error": str(exc)})
-            self._json(200, {})
+            self._json(200, {"before": before, "saved": saved})
+
+        def _answer(self, body: dict) -> dict:
+            entries = body.get("decisions", {})
+            # No run may start in between either.
+            back = audit.unjoining(site.current().decisions, entries)
+            if back and not applying.acquire(blocking=False):
+                raise ValueError(CARRIED_OUT)
+            try:
+                if back and unread:
+                    raise ValueError(CARRIED_OUT)
+                return site.save(entries, body.get("add", []), body.get("again") is True, body.get("expect"))
+            finally:
+                if back:
+                    applying.release()
+
+        def _undo_icon(self, body: dict) -> None:
+            """Take an icon's answer back. It may become approved only as if somebody approved what the page
+            showed (``check``), and signed off only if that is still what was signed off then."""
+            try:
+                back = dict(body["undo"])
+                key = next((k for k in back if k.startswith("icon:")), None)
+                mark = f"checked:{key}"
+                if key is None or back.keys() - {key, mark}:
+                    raise ValueError("only the answer about one icon can be taken back here")
+                if back[key].get("status") == curation.APPROVED:
+                    check_icon(key, back[key], body["check"])
+                if mark in back and back[mark].get("facts") != by_key.get(key, {}).get("check"):
+                    back[mark] = {"undo": True}
+                for k, d in back.items():
+                    curation.check(k, d)
+            except (ValueError, KeyError, TypeError, AttributeError) as exc:
+                return self._json(400, {"error": str(exc)})
+            self._write(back, body.get("expect"))
+
+        def _write(self, entries: dict, expect: Optional[dict] = None) -> None:
+            try:
+                curation.load(decisions_path)
+            except ValueError as exc:       # a damaged file is no fault of the answer
+                return self._json(500, {"error": str(exc)})
+            try:
+                self._json(200, write(entries, expect))
+            except (ValueError, TypeError) as exc:
+                self._json(400, {"error": str(exc)})
 
         def _run(self) -> None:
             try:
@@ -246,9 +338,10 @@ def make_server(items: List[dict], decisions_path: str, port: int,
             try:
                 body = self._body()
                 if self.path == "/join":
-                    done = merge(site.join(body["main"], body["others"]), [])
+                    todo = site.join(body["main"], body["others"]), []
                 else:
-                    done = merge([], site.separate(body["main"], body["name"]))
+                    todo = [], site.separate(body["main"], body["name"])
+                done = change(lambda: merge(*todo))
                 items, by_key = done, {i["key"]: i for i in done}
             except (ValueError, KeyError, TypeError) as exc:
                 return self._json(400, {"error": str(exc)})
@@ -264,7 +357,7 @@ def make_server(items: List[dict], decisions_path: str, port: int,
             if not applying.acquire(blocking=False):
                 return self._json(409, {"error": BUSY})
             try:
-                items, message = apply()
+                items, message = change(apply)
                 by_key = {i["key"]: i for i in items}
             except Exception as exc:  # noqa: BLE001 - tell the page, keep serving
                 log.exception("Applying the decisions failed")
@@ -287,6 +380,8 @@ def make_server(items: List[dict], decisions_path: str, port: int,
             entries = {}
             try:
                 body = self._body()
+                if "undo" in body:
+                    return self._undo_icon(body)
                 item = by_key[body["key"]]
                 pair = item["kind"] == "pair"
                 if body["status"] not in ((curation.SAME, curation.DIFFERENT) if pair
@@ -299,32 +394,21 @@ def make_server(items: List[dict], decisions_path: str, port: int,
                 if not entry["name"]:
                     raise ValueError("a name is needed")
                 if item["kind"] == "icon":
-                    saints = [str(s) for s in body["saints"]]
-                    if any(by_key.get(s, {}).get("kind") != "saint" for s in saints):
-                        raise ValueError("unknown saint")
-                    entry["saints"] = saints
+                    saints = entry["saints"] = [str(s) for s in body["saints"]]
                     # /approve only knows saints, and keeps what was said about the rest.
                     before = {f: v for f, v in decisions.get(item["key"], {}).items()
                               if f == "feasts" or f == "nobody" and not saints}
                     entry.update({f: body.get(f, before.get(f)) for f in ("feasts", "nobody")
                                   if body.get(f, before.get(f))})
-                    curation.check(item["key"], entry)
+                    check_icon(item["key"], entry, body.get("check"))
                     if entry["status"] == curation.APPROVED:
-                        if body["check"] != item["check"]:
-                            raise ValueError("this icon changed since you opened the page; reload it")
                         # Approving is signing off what was on the page.
                         entries[f"checked:{item['key']}"] = {
                             "facts": item["check"], "on": date.today().isoformat()}
                 entries[item["key"]] = entry
             except (ValueError, KeyError, TypeError) as exc:
                 return self._reply(400, json.dumps({"error": str(exc)}).encode("utf-8"))
-            with lock:
-                curation.append(decisions_path, entries)
-                # Read the file again, for edits made outside this page.
-                current = curation.load(decisions_path)
-                decisions.clear()
-                decisions.update(current)
-            self._reply(200, b"{}")
+            self._write(entries)
 
         def log_message(self, fmt, *args):
             log.debug(fmt, *args)
