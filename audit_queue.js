@@ -27,6 +27,8 @@ class Outbox {
     this.post = post; this.tell = { changed, refused, saved }; this.retry = retry;
   }
 
+  // Two questions must share either all their keys or none, so that the answer to one never takes back half of another.
+  // So a dispute is everything at odds about one event of one saint.
   add(item) {
     const now = { item, state: "waiting", before: {}, over: [] };
     const between = [];                 // share a key, but stay answers of their own

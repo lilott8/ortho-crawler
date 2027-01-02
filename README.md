@@ -636,6 +636,11 @@ list behind it. Everything can be searched, filtered and sorted.
 - **Answers are saved in the background**, so the next question appears at once. The bar below says how many
   aren't saved yet; keep the page open until then. One that is refused comes back as the next question, with the
   reason. Every button shows its key: A yes, R no, 1 to 9 pick one, J skip, K back, U take back the last answer.
+- **Pairs of names that may be one saint**: S the same, D two. The database changes when you press "Join or separate them
+  now" in To do, which runs `dedupe`, so it also joins names that are clearly one saint.
+- **Disputed facts** asks once for each birth, repose and so on that sources disagree about: pick the right one, or leave it disputed.
+- **Calendar entries with a likely saint** suggests whom a feast such as "Beheading of St John the Baptist" means. Without that link
+  he stays a candidate. An entry that names several people has no number keys.
 - **Icons** work the same way: approving one signs off its title, license, credit and image.
   Those approved before this existed still need it.
 - **To merge**, tick facts under "Facts" (Shift+click ticks all between). "Same saint: join" makes the saints they belong to
@@ -817,7 +822,8 @@ The design is in [`docs/DESIGN.md`](docs/DESIGN.md), the reasons for it in [`doc
 | [`dedupe.py`](dedupe.py) | Finds different names of one saint. |
 | [`curate.py`](curate.py), [`curate.html`](curate.html) | The local site's server, and its approval page. |
 | [`runners.py`](runners.py) | The site's Runners page: queue, settings, progress and logs of the jobs. |
-| [`audit.py`](audit.py), [`audit.html`](audit.html), [`audit_queue.js`](audit_queue.js) | The site's front: numbers, to-do lists, and pages to check and correct the data set; the waiting list that saves answers in the background. |
+| [`audit.py`](audit.py), [`audit.html`](audit.html), [`audit_queue.js`](audit_queue.js), [`audit_pages.js`](audit_pages.js) | The site's front: numbers, to-do lists, and pages to check and correct the data set; the waiting list that saves answers in the background; the pages for pairs, disputes and likely saints. |
+| [`insights.py`](insights.py) | What the site works out across the data: whom an entry may mean, pairs, disputes, and who matters most. |
 | [`saint_rule.py`](saint_rule.py) | Decides clear-cut saints automatically. |
 | [`curation.py`](curation.py) | Reads, checks and adds to `decisions.jsonl`; makes the permanent ids. |
 | [`export.py`](export.py) | Writes the approved catalog and its images for the Android app. |

@@ -83,6 +83,7 @@
 <div id="tip" hidden></div>
 <div id="toast" role="status" hidden></div>
 <script src="/audit_queue.js"></script>
+<script src="/audit_pages.js"></script>
 <script>
 "use strict";
 const $ = id => document.getElementById(id);
@@ -137,8 +138,8 @@ async function read() {
   S = Object.fromEntries(D.saints.map(s => [s.id, s]));
   E = Object.fromEntries(D.entries.map(e => [e.id, e]));
   I = Object.fromEntries(D.icons.map(i => [i.key, i]));
-  [P, F, T, W, TOPIC, SHELF, WROTE, READ] = [D.pages, D.refs, D.ties, D.works, D.topics, D.shelf, D.wrote, D.reads].map(rows => Object.fromEntries(rows.map(r => [r.id, r])));
-  tidyWalk(); tell();
+  [P, F, T, W, TOPIC, SHELF, WROTE, READ, PAIR, DISPUTE] = [D.pages, D.refs, D.ties, D.works, D.topics, D.shelf, D.wrote, D.reads, D.pairs, D.disputes].map(rows => Object.fromEntries(rows.map(r => [r.id, r])));
+  tidyWalk(); tell(); $("joins")?.replaceWith(joinCard());
   // Numbers on these two may follow; a question somebody reads is never drawn again.
   if (show.at === location.hash && ["", "#/", "#/todo"].includes(show.at) && document.activeElement === document.body) show();
 }
@@ -378,12 +379,12 @@ function release() {
 }
 
 // ---- to do, and walking through a list ----
-const queueLink = q => q.kind === "pairs" ? "/approve#pair" : q.kind === "source" ? "#/sources" : "#/todo/" + q.id;
+const queueLink = q => q.kind === "source" ? "#/sources" : "#/todo/" + q.id;
 const pageOf = { saint: id => "#/saint/" + id, entry: id => "#/entry/" + id, icon: id => "#/icon/" + id, page: id => "#/page/" + id, ref: id => "#/ref/" + encodeURIComponent(id), tie: id => "#/tie/" + encodeURIComponent(id),
-  work: id => "#/work/" + id, topic: id => "#/topic/" + id, about: id => "#/about/" + encodeURIComponent(id), shelf: id => "#/shelf/" + encodeURIComponent(id), wrote: id => "#/wrote/" + encodeURIComponent(id), read: id => "#/read/" + encodeURIComponent(id) };
+  work: id => "#/work/" + id, topic: id => "#/topic/" + id, about: id => "#/about/" + encodeURIComponent(id), shelf: id => "#/shelf/" + encodeURIComponent(id), wrote: id => "#/wrote/" + encodeURIComponent(id), read: id => "#/read/" + encodeURIComponent(id), pair: id => "#/pair/" + encodeURIComponent(id), dispute: id => "#/dispute/" + encodeURIComponent(id) };
 const aboutOfId = id => id.split(":").slice(1);        // work_topic:w000001:t000001
 const nameOf = (kind, id) => kind === "work" ? W[id]?.title ?? id : kind === "topic" ? TOPIC[id]?.name ?? id : kind === "about" ? `${W[aboutOfId(id)[0]]?.title}: ${TOPIC[aboutOfId(id)[1]]?.name}`
-  : kind === "shelf" ? shelfText(SHELF[id]) : kind === "wrote" ? wroteText(WROTE[id]) : kind === "read" ? `${W[READ[id]?.work]?.title}: ${READ[id]?.title}` : kind === "entry" ? E[id]?.title : kind === "icon" ? I[id]?.name : kind === "page" ? `${P[id]?.title} (${P[id]?.class})` : kind === "ref" ? F[id]?.name : kind === "tie" ? tieText(T[id]) : S[id]?.name ?? D.overview.release.gone.find(g => g[0] === id)?.[1] ?? id;
+  : kind === "shelf" ? shelfText(SHELF[id]) : kind === "wrote" ? wroteText(WROTE[id]) : kind === "read" ? `${W[READ[id]?.work]?.title}: ${READ[id]?.title}` : kind === "entry" ? E[id]?.title : kind === "icon" ? I[id]?.name : kind === "page" ? `${P[id]?.title} (${P[id]?.class})` : kind === "ref" ? F[id]?.name : kind === "tie" ? tieText(T[id]) : kind === "pair" ? pairText(PAIR[id]) : kind === "dispute" ? disputeText(DISPUTE[id]) : S[id]?.name ?? D.overview.release.gone.find(g => g[0] === id)?.[1] ?? id;
 function start(id, random) {
   const q = D.queues.find(q => q.id === id);
   if (!q) return toast("Nothing left here.");
@@ -410,16 +411,16 @@ function walker(kind, id) {
 }
 const placeText = () => walk ? `${n(walk.at + 1)} of ${n(walk.items.length)} · ${walk.title}` : "";
 function todo(id) {
-  if (!id) return h("div.stack", {}, h("h1", {}, "To do"), h("p.soft", {}, "Most serious first."),
+  if (!id) return h("div.stack", {}, h("h1", {}, "To do"), h("p.soft", {}, "Most serious first."), joinCard(),
     h("div.tight", {}, D.queues.length ? D.queues.map(q => h("a.queue", { href: queueLink(q) }, h("b", {}, n(q.items.length)),
       h("div", {}, h("h2", {}, q.title), h("p.soft.small", {}, q.why)), chip(q.level, { critical: "blocks or breaks", serious: "look soon", warning: "to decide", info: "to fill in" }[q.level]))) : h("p", {}, "Nothing. Well done.")));
   const q = D.queues.find(q => q.id === id);
-  if (!q) return h("div.stack", {}, h("h1", {}, "Nothing left here"), h("a", { href: "#/todo" }, "Back to the list"));
+  if (!q) return h("div.stack", {}, h("h1", {}, "Nothing left here"), id === "pairs" && joinCard(), h("a", { href: "#/todo" }, "Back to the list"));
   const link = (x, i) => pageOf[q.kind] ? h("a", { href: pageOf[q.kind](x), onclick: () => { walk = { title: q.title, kind: q.kind, queue: q.id, items: [...q.items], at: i }; } }, nameOf(q.kind, x))
     : q.kind === "approve" ? h("a", { href: "/approve#saint:" + encodeURIComponent(S[x].name) }, S[x].name)
     : q.kind === "decision" ? h("div.row", {}, h("span", {}, x), h("button.quiet", { onclick: () => undo(x) }, "Withdraw it")) : h("span", {}, x);
   const box = h("div.stack");
-  return h("div.stack", {}, h("a", { href: "#/todo" }, "← To do"), h("h1", {}, q.title), h("p.soft", {}, `${n(q.items.length)}. ${q.why}`),
+  return h("div.stack", {}, h("a", { href: "#/todo" }, "← To do"), h("h1", {}, q.title), h("p.soft", {}, `${n(q.items.length)}. ${q.why}`), id === "pairs" && joinCard(),
     pageOf[q.kind] && h("div", {}, h("button.main", { onclick: () => go(q.title, q.kind, q.items, 0, q.id) }, "Go through them one by one")),
     more(box, q.items, x => h("div.card", { style: "padding:10px 16px" }, link(...x)), true));
 }
@@ -896,11 +897,12 @@ function entry(id) {
   const about = `entry:${e.title}`, said = outbox.answerTo("entry", id)?.decisions[about] ?? e;
   const chosen = [...said.saints], occasion = select(L.occasion, said.occasion);
   const keep = saints => answer("entry", id, { [about]: { saints: [...saints], occasion: occasion.value } }, saints.map(s => nameOf("saint", s)).join(", ") || "About no saint of ours");
+  const leads = e.leads.map(s => S[s]).filter(Boolean), one = likelySaints(e, keep), suggested = [...new Set([...one ? [] : leads, ...alike(e)])].filter(s => !one || !leads.includes(s));
   return h("div.stack", {}, h("a", { href: "#/entries" }, "← Calendar entries"), h("h1", {}, e.title),
     h("div.row", {}, e.ruled && chip("accepted", "decided by you"), e.unlinked && chip("warning", "nobody yet"), out("https://duckduckgo.com/?q=" + encodeURIComponent(e.title + " orthodox"), "Search the web"), e.ruled && h("button.quiet", { onclick: () => undo(about) }, "Undo my decision")),
     h("section.card", {}, h("h2", {}, "Kept on"), h("p", {}, e.days.map((d, i) => [i ? ", " : "", h("a", { href: url("entries", { day: d }) }, day(d))]), " by ", e.churches.map(cap).join(", ")),
       h("label", {}, "Occasion ", occasion)),
-    h("section.card", {}, h("h2", {}, "Which saints it means"), h("p.soft.small", {}, "Several if it names several. Suggestions share a name."), picker(chosen, D.saints, s => s.id, alike(e))),
+    one, h("section.card", {}, h("h2", {}, one ? "Or somebody else" : "Which saints it means"), h("p.soft.small", {}, "Several if it names several. Suggestions share a name."), picker(chosen, D.saints, s => s.id, suggested)),
     foot("entry", id, h("button.main", { onclick: () => chosen.length ? keep(chosen) : toast("Pick a saint first, or say it is about nobody.", true) }, "Save these saints"), key("r", "About no saint of ours", () => keep([]))));
 }
 
@@ -1059,7 +1061,7 @@ async function runLog(id) {
 
 // ---- pages ----
 const NAV = [["", "Overview"], ["todo", "To do"], ["saints", "Saints"], ["entries", "Calendar"], ["works", "Books"], ["topics", "Topics"], ["facts", "Facts"], ["icons", "Icons"], ["sources", "Sources"], ["release", "Release"], ["history", "History"], ["runners", "Runners"]];
-const PARENT = { page: "todo", ref: "todo", tie: "todo", about: "todo", shelf: "todo", wrote: "todo", read: "todo", work: "works", topic: "topics", saint: "saints", entry: "entries", icon: "icons" };
+const PARENT = { page: "todo", ref: "todo", tie: "todo", about: "todo", shelf: "todo", wrote: "todo", read: "todo", pair: "todo", dispute: "todo", work: "works", topic: "topics", saint: "saints", entry: "entries", icon: "icons" };
 let shown = 0;
 async function show() {
   const turn = ++shown, [path, query] = location.hash.replace(/^#\/?/, "").split(/\?(.*)/s), [page, id] = path.split("/"), args = Object.fromEntries(new URLSearchParams(query ?? ""));
@@ -1075,7 +1077,7 @@ async function show() {
     if (page === "facts" && (!facts || oldFacts)) { oldFacts = false; facts = await call("/facts").catch(e => { oldFacts = true; throw e; }); }
     view = page === "runners" ? runnersPage() : page === "todo" ? todo(id) : page === "release" ? release() : page === "history" ? await past(args) : page === "saint" ? await saint(id)
       : page === "entry" ? entry(id) : page === "icon" ? icon(id) : page === "page" ? wikiPage(id) : page === "ref" ? ref(decodeURIComponent(id)) : page === "tie" ? tiePage(decodeURIComponent(id))
-      : page === "work" ? await workPage(id) : page === "topic" ? topicPage(id) : page === "about" ? aboutPage(decodeURIComponent(id)) : page === "shelf" ? shelfPage(decodeURIComponent(id)) : page === "wrote" ? wrotePage(decodeURIComponent(id)) : page === "read" ? readPage(decodeURIComponent(id)) : LISTS[page] ? browse(page, args) : overview();
+      : page === "work" ? await workPage(id) : page === "topic" ? topicPage(id) : page === "about" ? aboutPage(decodeURIComponent(id)) : page === "shelf" ? shelfPage(decodeURIComponent(id)) : page === "wrote" ? wrotePage(decodeURIComponent(id)) : page === "read" ? readPage(decodeURIComponent(id)) : page === "pair" ? pairPage(decodeURIComponent(id)) : page === "dispute" ? disputePage(decodeURIComponent(id)) : LISTS[page] ? browse(page, args) : overview();
   } catch (e) { view = h("p", {}, "This page failed: " + e.message); console.error(e); }
   if (turn !== shown) return;                 // somebody clicked on meanwhile
   const again = show.at === location.hash, y = again ? scrollY : 0; show.at = location.hash; touched = false;
@@ -1087,7 +1089,8 @@ async function show() {
 addEventListener("hashchange", show);
 for (const began of ["input", "click"]) $("main").addEventListener(began, e => { if (!e.target.closest(".foot")) touched = true; });
 addEventListener("keydown", e => {
-  if (e.target.matches("input, select, textarea") || $("dialog").open || e.metaKey || e.ctrlKey || e.altKey || e.repeat) return;
+  // A digit means nothing in a list to choose from, so picking an occasion doesn't stop the number keys.
+  if (e.target.matches("input, textarea") || e.target.matches("select") && !/^\d$/.test(e.key) || $("dialog").open || e.metaKey || e.ctrlKey || e.altKey || e.repeat) return;
   const k = e.key.toLowerCase();
   if (k === "u") return void takeBack();
   if (show.at === location.hash) document.querySelector(`#main [data-key="${CSS.escape(k)}"]`)?.click();      // not the old question's

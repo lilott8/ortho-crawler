@@ -14,6 +14,7 @@ import subprocess
 import threading
 from collections import Counter, defaultdict
 from datetime import date
+from functools import cached_property
 from typing import Dict, Iterable, List, Optional, Tuple
 
 import curation
@@ -21,6 +22,7 @@ import dataset_build
 import dataset_release
 import dataset_sources
 import dedupe
+import insights
 import saint_ids
 import topics
 from dataset import FACTS, combinable, digest, fact_key, moved
@@ -163,6 +165,8 @@ class Model:
         self.pictured = {s for k, d in decisions.items() if k.startswith("icon:")
                          and d["status"] == curation.APPROVED for s in d["saints"]}
         self.saints = {id_: self._row(p) for id_, p in self.people.items()}
+
+    importance = cached_property(insights.importance)
 
     def facts_of(self, sid: str) -> List[dict]:
         """A saint's own facts, and who keeps the calendar entries that mean them."""
@@ -448,7 +452,7 @@ class Model:
                  "state": dataset_sources.standing({"license": s["license"]}, s)} for s in self.by["source"]]
         return sorted(rows, key=lambda r: (r["id"] not in self.unsettled, -r["facts"], r["id"]))
 
-    def queues(self, entries: List[dict], icons: List[dict], pairs: int, pages: List[dict], refs: List[dict],
+    def queues(self, entries: List[dict], icons: List[dict], pairs: List[dict], disputes: List[dict], pages: List[dict], refs: List[dict],
                ties: List[dict], progress: List[dict], books) -> List[dict]:
         """What to do, most serious first. ``kind`` says what the items are."""
         saints = self.saints.values()
@@ -476,8 +480,9 @@ class Model:
             q("icons-lost", "serious", "icon", "Icons showing somebody or a feast that is gone",
               "Renamed, joined or rejected since. The icon is still released, without that link: say again what it shows.",
               self.built.report["lost_links"]),
-            q("disputed", "serious", "saint", "Disputed facts",
-              "Sources or people disagree; released as disputed.", [s["id"] for s in saints if s["disputed"]]),
+            q("disputed", "serious", "dispute", "Disputed facts",
+              "Sources disagree on a birth, a repose or the like. Until you say which is right, all are released as disputed.",
+              [d["id"] for d in disputes]),
             q("changed", "serious", "saint", "Changed since you checked them",
               "Something was imported or edited after the sign-off.",
               [s["id"] for s in saints if s["state"] == "changed" and s["sainthood"] != "not_a_saint"]),
@@ -487,8 +492,12 @@ class Model:
             q("icons-broken", "serious", "icon", "Approved icons without an image file",
               "They can't be published.", [i["key"] for i in icons if not i["file"]
                                            and i["state"] in ("checked", "changed", "unchecked")]),
-            q("pairs", "warning", "pairs", "Pairs of names that may be one saint",
-              "Decided on the approval page.", [None] * pairs),
+            q("pairs", "warning", "pair", "Pairs of names that may be one saint",
+              "Joined names are one saint everywhere. What you decide changes the database when you press “Join or separate them now”.",
+              [p["id"] for p in pairs]),
+            q("likely", "warning", "entry", "Calendar entries with a likely saint",
+              "Their title or day points to somebody. First those that could confirm a candidate, the most important candidate first.",
+              insights.likely(self, [e for e in entries if e["unlinked"] and e["leads"]])),
             q("pages", "warning", "page", "Pages of OrthodoxWiki to match",
               "Each may be about one of our saints, or somebody we lack. Used from the next Enrich and People runs on.",
               [p["id"] for p in pages if not p["decision"]]),
@@ -503,7 +512,7 @@ class Model:
             q("unlinked", "warning", "entry", "Calendar entries without a saint",
               "They name several people, an event, or somebody who may be here under another name. "
               "Link the saints, or say it is about nobody; settle a name on the approval page.",
-              [e["id"] for e in entries if e["unlinked"]]),
+              [e["id"] for e in entries if e["unlinked"] and not e["leads"]]),
             q("candidates", "warning", "saint", "Candidates",
               "No Eastern Orthodox church is known to keep them, so they aren't released. Add the church "
               "that does, or rule them out.", [s["id"] for s in saints if s["sainthood"] == "candidate"
@@ -916,13 +925,21 @@ class Site:
                 "pair": [ident(r), ident(winner)]}
         curation.append(self.decisions_path, entries)
 
-    def summary(self, pairs: int) -> dict:
+    def summary(self, pairs: List[dict]) -> dict:
+        """Everything the pages start from. ``pairs``: those of ``curate.build_pairs`` nobody decided."""
         with self.lock:
             m = self.current()
             entries, icons, pages, refs, (ties, progress) = m.entries(), m.icon_rows(), m.pages(), m.refs(), m.ties()
             works, rows, (wrote, samples) = m.work_rows(), m.topic_rows(), m.authorships()
-            shelf = m.shelf(works)
+            shelf, disputes = m.shelf(works), insights.disputes(m)
+            pairs = insights.pair_rows(m, pairs, *self.data[:2])
+            # Decided ones too, to change the answer.
+            asked = [e for e in entries if e["unlinked"] or e["ruled"]]
+            leads = insights.entry_leads(m, asked)
+            several = insights.several(m, asked, leads)
+            for e in entries:
+                e.update(leads=leads.get(e["id"], []), several=e["id"] in several)
             return {"works": works, "topics": rows, "shelf": shelf, "wrote": wrote, "reads": m.reads(), "saints": list(m.saints.values()), "entries": entries, "icons": icons, "sources": m.sources(),
-                    "places": list(m.place.values()), "pages": pages, "refs": refs, "ties": ties,
-                    "queues": m.queues(entries, icons, pairs, pages, refs, ties, progress, lambda q: m.book_queues(works, rows, shelf, samples, q)),
+                    "places": list(m.place.values()), "pages": pages, "refs": refs, "ties": ties, "pairs": pairs, "disputes": disputes,
+                    "queues": m.queues(entries, icons, pairs, disputes, pages, refs, ties, progress, lambda q: m.book_queues(works, rows, shelf, samples, q)),
                     "overview": {**m.overview(icons, progress), "books": m.book_overview(works, rows, samples)}, "error": self.error}

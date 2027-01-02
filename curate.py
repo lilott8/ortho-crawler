@@ -26,7 +26,8 @@ from storage import Storage
 log = logging.getLogger("ortho_scraper.curate")
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
-PAGES = {"/approve": "curate.html", "/": "audit.html", "/audit_queue.js": "audit_queue.js"}
+PAGES = {"/approve": "curate.html", "/": "audit.html", "/audit_queue.js": "audit_queue.js",
+         "/audit_pages.js": "audit_pages.js"}
 BUSY = "a runner or another change is still writing saints; try again when it is done"
 MAX_BODY = 1024 * 1024         # a whole life, or the sign-off of a saint with many facts
 
@@ -189,8 +190,8 @@ def make_server(items: List[dict], decisions_path: str, port: int,
                 if self.path == "/audit":
                     with lock:
                         done = curation.load(decisions_path)
-                    return self._json(200, site.summary(sum(
-                        i["kind"] == "pair" and not i["auto"] and i["key"] not in done for i in items)))
+                    return self._json(200, site.summary([
+                        i for i in items if i["kind"] == "pair" and not i["auto"] and i["key"] not in done]))
                 if self.path == "/facts":
                     return self._json(200, site.current().fact_rows())
                 if self.path == "/history":

@@ -364,7 +364,8 @@ def build(saints: List[dict], claims: List[dict], bios: List[dict],
                     r.get("topic") in there | {None} and \
                     (r["record"] != "link" or r["person"] != r["other_person"]):      # joined since
                 used.add(key)
-                facts[about] = {"status": "accepted", **r, "evidence": list(r["evidence"])}
+                # Ruled on since it was added: that counts.
+                facts[about] = {"status": "accepted", **r, **{f: d[f] for f in ("status", "note") if f in d}, "evidence": list(r["evidence"])}
         elif kind == "entry" and about in pages:
             for sid in d["saints"]:
                 sid = saint_ids.final(known, sid)
