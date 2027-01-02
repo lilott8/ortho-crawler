@@ -624,21 +624,44 @@ the first run (of `dedupe`, `review` or `curate`) takes a few minutes.
 
 ### Audit the data set (`curate`)
 
-`curate` opens on an overview of the data set exactly as the next release would have it:
-whether that release would pass, how much you have checked, what saints lack, the church
-year, sources, and a to-do list with the most serious things first. Every number opens the
-list behind it. Everything can be searched, filtered and sorted.
+```sh
+./.venv/bin/python main.py curate
+```
 
+`curate` opens on what to do next, worked out from the data set exactly as the next release
+would have it. Every number opens the list behind it.
+
+**Import people and books before you sign anything off** (Runners): an import can change what a
+saint says, and undo your sign-off. The front page says so while either was never imported.
+
+**The front page** says whether the next release would pass, has a "Continue" button for the
+next thing to do, counts today's answers, and lists the queues in groups: what blocks the
+release, who is who, what may be wrong, sign-off, then books and topics, the app and gaps (these
+three are folded). "To do" shows the same, all open. After 20 answers of a kind, a queue also
+says about how long the rest takes. The count and the times are kept in this browser only.
+
+- **Keys.** Every answer button shows its key, and most questions use the same ones:
+  A yes, R no, 1 to 9 pick one, J skip, K back, U take back the last answer. Some have their
+  own: S the same, D two; L leave it disputed; O another one, N new; P "a part of it".
+  A source's license has no key: press "Settle…".
+- **Answers are saved in the background**, so the next question appears at once. The bar below says how many
+  aren't saved yet; keep the page open until then. One that is refused comes back as the next question, with the
+  reason.
+- **Undo** (U) takes back your last answer, and the one before if you press it again; a list you
+  signed off goes back as a whole. It reaches back only until the page is reloaded, and no further
+  than a join, a separation, combining or moving facts, or an answer about an icon. Change those
+  on their own page; every answer is in "History".
 - **To check a saint**, open one (or press "Check the next one"), dispute or reject what is
   wrong, add what is missing with its source, then "Everything is right". Its facts become
   `accepted`. If anything about the saint changes later, only that is unchecked again, and
   the saint returns to the list.
-- **Answers are saved in the background**, so the next question appears at once. The bar below says how many
-  aren't saved yet; keep the page open until then. One that is refused comes back as the next question, with the
-  reason. Every button shows its key: A yes, R no, 1 to 9 pick one, J skip, K back, U take back the last answer.
+- **Short saints** (no life, nothing disputed, at most 6 facts) come 20 to a page, with every fact
+  and its source. Untick what looks wrong, then press A: the others are signed off, and you can
+  look at those you left out afterwards.
 - **Pairs of names that may be one saint**: S the same, D two. The database changes when you press "Join or separate them
-  now" in To do, which runs `dedupe`, so it also joins names that are clearly one saint.
+  now" in "Who is who", which runs `dedupe`, so it also joins names that are clearly one saint.
 - **Disputed facts** asks once for each birth, repose and so on that sources disagree about: pick the right one, or leave it disputed.
+  The others are rejected, except those that agree with it (a year and a day in that year), which are accepted too.
 - **Calendar entries with a likely saint** suggests whom a feast such as "Beheading of St John the Baptist" means. Without that link
   he stays a candidate. An entry that names several people has no number keys.
 - **Icons** work the same way: approving one signs off its title, license, credit and image.
@@ -659,6 +682,10 @@ list behind it. Everything can be searched, filtered and sorted.
   by somebody we lack, and two with one title), **Books to check** (50 of each source) and
   **Writers without a Wikidata item or a book** (give them their item, then run Books and People again).
   A book's page shows who says what, and there you can add a topic, say for whom it is, or join it with another.
+- **Insights** shows what the data says as a whole: who is important but unfinished, where the
+  app and the data set disagree, which saints rest on one source, where calendars give different
+  days, what the picture lacks and how often you found each source right, then the charts. It is
+  worked out when you open it.
 - **Filters** of each list are remembered in the browser. "Facts" leaves out rejected ones
   until you choose another status; "Not checked" also leaves out those you accepted.
 - **A fact filed under the wrong saint**: "Someone else's" beside it, then pick whose it is.

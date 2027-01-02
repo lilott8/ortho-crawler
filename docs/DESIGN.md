@@ -156,6 +156,17 @@ One local site does every task a person has: approve, decide pairs, check, corre
 run jobs ([0017](adr/0017-one-local-review-site.md)). A sign-off covers what was seen, so anything
 that changes later returns to the list.
 
+One person checks everything, so their time is the limit:
+
+- **What next.** The front page groups the queues by what answering does for the release. Sources are
+  checked before sign-off, because one that fails is switched off.
+- **Without waiting.** One key an answer, saved in the background, with undo
+  ([0019](adr/0019-answers-save-in-the-background.md)). Speed never comes from hiding evidence or
+  answering for the person: an entry that names several people has no number keys, and only saints
+  with little to read are signed off 20 at a time.
+- **What the data says.** Insights shows who is important but unfinished, what the picture lacks and
+  how often each source was found right. It is worked out when opened, never during a save.
+
 ## Not done
 
 The phases of the people graph are built. What is left, as of 2027-01-01:
@@ -183,9 +194,6 @@ The phases of the people graph are built. What is left, as of 2027-01-01:
   days don't rest on two sources.
 - Types of saint (martyr, hierarch …) read from titles, and members of groups: tables exist, no import fills them.
 - Better icon sources: only 20 of 355 were good enough to approve.
-- Fast queues and insights for the review site: designed and approved 2027-01-01, not in git yet
-  (worktree `audit-queues`).
-  It was to wait for the people graph, and its counts need checking again.
 
 **Known faults**
 
@@ -194,8 +202,8 @@ The phases of the people graph are built. What is left, as of 2027-01-01:
   second. Ask them, or slow down.
 - A record of the Library of Congress under two of our authors' ids would stop a run (`UNIQUE`).
 - Nothing stops a release that lost a work of the last one; for saints something does.
-- A save on the review site rebuilds everything, 5.6 seconds at last count. Past 5 the plan was to
-  rebuild only what changed.
+- A save on the review site still rebuilds everything, some seconds. Nobody waits for it, but undo does.
+- On the review site, an answer about an icon can't be undone with a key.
 
 ## Decision records
 
@@ -219,3 +227,4 @@ The phases of the people graph are built. What is left, as of 2027-01-01:
 | [0016](adr/0016-influence-waits-for-the-pilot.md) | Influence waits for the Origen pilot |
 | [0017](adr/0017-one-local-review-site.md) | One local review site; jobs run as processes |
 | [0018](adr/0018-app-catalog-is-a-separate-export.md) | The app catalog is a separate, approved-only export |
+| [0019](adr/0019-answers-save-in-the-background.md) | Answers save in the background; short saints are signed off in lists |
