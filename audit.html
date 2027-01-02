@@ -134,7 +134,7 @@ async function call(path, body) {
 let reading = Promise.resolve(), nextRead = null;
 function load() { return nextRead ??= reading = reading.catch(() => {}).then(() => { nextRead = null; return read(); }); }
 async function read() {
-  D = await call("/audit"); oldFacts = oldInsights = true;
+  D = await call("/audit"); oldFacts = true; insightsAsked = null;
   S = Object.fromEntries(D.saints.map(s => [s.id, s]));
   E = Object.fromEntries(D.entries.map(e => [e.id, e]));
   I = Object.fromEntries(D.icons.map(i => [i.key, i]));

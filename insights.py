@@ -397,8 +397,8 @@ def centuries(model) -> List[dict]:
         if f["status"] in (*_LIVE, "disputed") and f.get("date"):
             said[f["person"]]["birth" if f["kind"] == "birth" else "end" if f["kind"] in ("repose", "taken_up") else None].add(_century(f["date"]))
     for id_, s in model.saints.items():
-        # Accounts that disagree on the century say nothing.
-        known = next((c for kind in ("birth", "end") if len(them := said[id_][kind]) == 1 for c in them if c), None)
+        # A vague date says nothing, nor do accounts that disagree on the century.
+        known = next((c for kind in ("birth", "end") if len(them := said[id_][kind] - {None}) == 1 for c in them), None)
         if known:
             out[known]["saints" if s["sainthood"] == "confirmed" else "others"] += 1
     return [{"century": c, "saints": out[c]["saints"], "others": out[c]["others"]} for c in sorted(out)]
@@ -409,7 +409,8 @@ def reliability(model) -> List[dict]:
     sources counts for both. A rewording, or a fact of somebody else, wasn't wrong; what a person added
     by hand was never the source's to get right."""
     out = defaultdict(Counter)
-    for f in (f for kind in model.by.values() for f in kind if "evidence" in f):
+    # A copy: asking ``by`` for a kind that isn't there adds it, and another request may do so meanwhile.
+    for f in (f for kind in list(model.by.values()) for f in kind if "evidence" in f):
         status, key = f["status"], fact_key(f)
         said = [model.decisions.get(model.written.get(f"fact:{x}"), {}) for x in (key, *model.arrived.get(key, ()))]
         if "record" in said[0] or status == "rejected" and {"same_as", "moved_to"} & said[0].keys():

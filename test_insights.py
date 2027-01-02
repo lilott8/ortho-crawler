@@ -13,6 +13,7 @@ from dataset import fact_key
 from dataset_build import _entry_id
 from test_audit import FAST, MAN, approve, books, id_of, queue, site
 from test_people import OW, person, tie
+from test_works import work
 
 BAPTIST, MARY, EUTHYMIUS = ("John the Baptist", "Q20"), ("Mary, mother of Jesus", "Q21"), ("Euthymius the Great", "Q22")
 SEEN = [{"source": "oca.org", "locator": "https://x", "retrieved": "2026-12-30"}]
@@ -215,6 +216,20 @@ def test_what_matters():
                                          euthymius: "1 tie; only a candidate, no feast day"}, "not the writer, nor Mary, whom nothing names"
         assert list(found(s)["important"]) == [john, euthymius]
 
+    # 60 who met John, 12 of them Mary too; Euthymius met John and wrote 30 books, of which 10 count.
+    crowd = [(f"Somebody{n}", f"Q{n}") for n in range(200, 260)]
+    with tempfile.TemporaryDirectory() as d:
+        s = with_saints(d, [BAPTIST, MARY, EUTHYMIUS, *crowd])
+        *data, _ = s.data
+        s.feed(*data, [*(person(f"wikidata:{qid}", name) for name, qid in (BAPTIST, MARY, EUTHYMIUS, *crowd)),
+                       *(tie("wikidata", "wikidata:Q20", "met", f"wikidata:{qid}") for _, qid in (EUTHYMIUS, *crowd)),
+                       *(tie("wikidata", "wikidata:Q21", "met", f"wikidata:{qid}") for _, qid in crowd[:12]),
+                       *(work(n, f"Book {n}", "wikidata:Q22") for n in range(500, 530))])
+        john, mary, euthymius = (id_of(s, x[0]) for x in (BAPTIST, MARY, EUTHYMIUS))
+        got = found(s)["important"]
+        assert [s.current().importance[x] for x in (john, mary, euthymius)] == [(61, 0, 0), (12, 0, 0), (1, 0, 30)]
+        assert len(got) == 50 and list(got)[:3] == [john, mary, euthymius] and "1 tie, 30 books;" in got[euthymius]
+
 
 def test_what_to_trust():
     """The app and the data set, one source, and days that differ."""
@@ -278,8 +293,9 @@ def test_centuries():
     john, mary, euthymius = "John the Baptist", MARY[0], EUTHYMIUS[0]
     with tempfile.TemporaryDirectory() as d:
         s = with_saints(d, [BAPTIST, MARY, EUTHYMIUS], events=[event(john, "birth", "0304~"), event(john, "repose", "0410"),
-                                                              event(mary, "birth", "[0300..0450]"), event(mary, "repose", "-0100")])
-        assert insights.centuries(s.current()) == [{"century": -2, "saints": 0, "others": 1}, {"century": 4, "saints": 0, "others": 1}]
+                                                              event(mary, "birth", "[0300..0450]"), event(mary, "repose", "-0100"),
+                                                              event(EUTHYMIUS[0], "birth", "0304"), event(EUTHYMIUS[0], "birth", "[0300..0450]")])
+        assert insights.centuries(s.current()) == [{"century": -2, "saints": 0, "others": 1}, {"century": 4, "saints": 0, "others": 2}], "a vague date takes nothing from a clear one"
     with tempfile.TemporaryDirectory() as d:
         s = with_saints(d, [EUTHYMIUS, BAPTIST], [(euthymius + " of Melitene", "01-20", "orthocal_greek")],
                         events=[event(john, "birth", "0304"), event(john, "birth", "0504")])

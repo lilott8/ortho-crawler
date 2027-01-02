@@ -151,10 +151,17 @@ async function shortPage() {
 }
 
 // ---- insights: what matters, what lacks, what to trust; then the charts ----
-let INSIGHTS, oldInsights = true;
+// Asked for when the page is opened and something was saved since, not after every save: read() forgets the request.
+let INSIGHTS, insightsAsked = null;
+async function readInsights() {
+  for (;;) {
+    const asked = insightsAsked ??= call("/insights");       // whoever comes back meanwhile waits for the same one
+    try { const got = await asked; if (asked === insightsAsked) return got; }
+    catch (e) { if (asked === insightsAsked) insightsAsked = null; if (!insightsAsked) throw e; }
+  }                                                          // the data changed meanwhile: ask again
+}
 async function insightsPage(id) {
-  // Read when the page is opened and something was saved since, not after every save.
-  if (oldInsights) { oldInsights = false; INSIGHTS = await call("/insights").catch(e => { oldInsights = true; throw e; }); }
+  INSIGHTS = await readInsights();
   if (id) return todo(id, INSIGHTS.findings);
   const o = D.overview, all = o.sainthood.confirmed ?? 0;
   const confirmed = more => url("saints", { sainthood: "confirmed", ...more });
