@@ -205,6 +205,8 @@ The phases of the people graph are built. What is left, as of 2027-01-01:
 - A save on the review site still rebuilds everything, some seconds. Nobody waits for it, but undo does.
 - The review site learns of a run started in a terminal only when it is restarted. Until then, undo takes
   back a pair answer even if that run has joined the two.
+- Rare: a birth or repose with several dates that only partly fit, some imported and two added by hand and left
+  disputed. Picking one can turn both of yours into accepted without asking about each (`insights.disputes`).
 
 ## Decision records
 
