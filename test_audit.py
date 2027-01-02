@@ -120,6 +120,46 @@ def test_sign_off():
         assert s.current().saint(sid)["state"] == "checked", "as it was when checked"
 
 
+def test_short():
+    with tempfile.TemporaryDirectory() as d:
+        s = site(d)
+        boris, michael, pionius = (id_of(s, x) for x in ("Boris", "Michael", "Pionius"))
+        nicholas, undecided = id_of(s, "Nicholas"), id_of(s, "Undecided")
+        seen = [{"source": "oca.org", "locator": "https://x", "retrieved": "2026-12-30"}]
+
+        def split():
+            short, rest = queue(s, "short"), queue(s, "unchecked")
+            m = s.current()
+            assert short == m.short() and not set(short) & set(rest)
+            assert set(short + rest) >= {x["id"] for x in m.saints.values()
+                                         if x["sainthood"] == "confirmed" and x["state"] == "unchecked"}
+            return short
+
+        def name(i):
+            return {"record": "name", "person": michael, "text": f"Name {i}", "kind": "variant", "evidence": seen}
+        assert set(split()) == {boris, michael, pionius}, "not Nicholas, who has a life, nor a candidate"
+        assert undecided not in queue(s, "short")
+
+        s.save({f"checked:{boris}": {"facts": s.current().check_of(boris)}})
+        assert boris not in split()
+        s.save({f"name:{boris}": {"name": "Boris and Gleb, brothers"}})
+        assert boris in split() and boris in queue(s, "changed"), "changed since checked may be signed in a list too"
+        s.save({}, [{"record": "text", "person": boris, "kind": "life", "body": "A life.", "language": "en", "license": "CC0",
+                     "attribution": "x", "evidence": seen}])
+        assert boris not in split()
+
+        fact = next(f for f in s.saint(pionius)["facts"] if f["record"] == "commemoration_saint")
+        s.save({f"fact:{fact['id']}": {"status": "disputed", "note": "x"}})
+        assert pionius not in split()
+
+        assert len(s.current().check_of(michael)) - 1 == 3
+        s.save({}, [name(i) for i in range(3)])
+        assert michael in split(), "six facts are short"
+        s.save({}, [name(3)])
+        assert michael not in split() and michael in queue(s, "unchecked"), "seven aren't"
+        assert nicholas in queue(s, "unchecked")
+
+
 def test_edits():
     with tempfile.TemporaryDirectory() as d:
         s = site(d)
@@ -964,6 +1004,10 @@ def test_server():
         assert call("POST", "/save", {**name, "again": True}) == (200, {"before": {f"name:{sid}": None}})
         assert call("GET", f"/saint/{sid}")[1]["name"] == "Zoë <b>"
         assert call("GET", "/saint/s000500")[0] == 404
+        status, found = call("GET", f"/saints/{sid},s000500,{id_of(s, 'Boris')}")
+        assert status == 200 and [x["id"] for x in found] == [sid, id_of(s, "Boris")] and found[0]["check"]
+        assert call("GET", "/saints/" + ",".join([sid] * 20))[0] == 200
+        assert call("GET", "/saints/" + ",".join([sid] * 21))[0] == 400
 
         nicholas = id_of(s, "Nicholas")
         join = {"main": nicholas, "others": [id_of(s, "Pionius")]}

@@ -215,6 +215,17 @@ class Model:
 
     # --- lists ---
 
+    def short(self) -> List[str]:
+        """Confirmed saints with so little to read that 20 fit on one page, sorted to read alike."""
+        found = []
+        for s in self.saints.values():
+            if s["sainthood"] != "confirmed" or s["state"] == "checked" or s["disputed"] or "text" not in s["missing"]:
+                continue
+            said = [f for f in self.facts_of(s["id"]) if f["status"] in SAID]      # what signing off says was seen
+            if len(said) <= 6:
+                found.append((sorted({e["source"] for f in said for e in f["evidence"]}), s["churches"], s["name"], s["id"]))
+        return [x[-1] for x in sorted(found)]
+
     def entries(self) -> List[dict]:
         nobody = set(self.built.report["unlinked"])
         out = []
@@ -464,6 +475,8 @@ class Model:
         def q(id_, level, kind, title, why, items):
             return {"id": id_, "level": level, "kind": kind, "title": title, "why": why, "items": items}
 
+        short = self.short()
+        listed = set(short)
         open_ties = {t["id"] for t in ties if t["status"] in ("imported", "suggested")}
 
         def missing(field):
@@ -539,8 +552,10 @@ class Model:
               missing("text")),
             q("no-wikidata", "info", "saint", "Confirmed saints without a Wikidata id",
               "Harder for others to match with their own data.", missing("wikidata")),
+            q("short", "info", "saint", "Short saints to sign off in lists",
+              "No life, nothing disputed and at most 6 facts: 20 are read and signed off on one page.", short),
             q("unchecked", "info", "saint", "Confirmed saints nobody has checked",
-              "The sign-off itself.", [s["id"] for s in confirmed if s["state"] == "unchecked"])]
+              "The sign-off itself, one page each.", [s["id"] for s in confirmed if s["state"] == "unchecked" and s["id"] not in listed])]
         return [x for x in found if x["items"]]
 
     def overview(self, icons: List[dict], progress: List[dict]) -> dict:

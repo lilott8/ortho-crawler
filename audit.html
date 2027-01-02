@@ -380,7 +380,7 @@ function release() {
 }
 
 // ---- to do, and walking through a list ----
-const queueLink = q => q.kind === "source" ? "#/sources" : "#/todo/" + q.id;
+const queueLink = q => q.kind === "source" ? "#/sources" : q.id === "short" ? "#/short" : "#/todo/" + q.id;
 const pageOf = { saint: id => "#/saint/" + id, entry: id => "#/entry/" + id, icon: id => "#/icon/" + id, page: id => "#/page/" + id, ref: id => "#/ref/" + encodeURIComponent(id), tie: id => "#/tie/" + encodeURIComponent(id),
   work: id => "#/work/" + id, topic: id => "#/topic/" + id, about: id => "#/about/" + encodeURIComponent(id), shelf: id => "#/shelf/" + encodeURIComponent(id), wrote: id => "#/wrote/" + encodeURIComponent(id), read: id => "#/read/" + encodeURIComponent(id), pair: id => "#/pair/" + encodeURIComponent(id), dispute: id => "#/dispute/" + encodeURIComponent(id) };
 const aboutOfId = id => id.split(":").slice(1);        // work_topic:w000001:t000001
@@ -670,7 +670,6 @@ async function saint(id) {
     : f.person === s.id && f.status !== "rejected" && !f.evidence.some(e => e.locator.startsWith("feast:")) && h("button.quiet", { onclick: () => moveFact(f, s) }, "Someone else’s…");
   const fact = (f, says) => drawFact(f, says, whose);
   const section = (title, record, rows, empty) => h("section.card", {}, h("div.row", {}, h("h2", {}, title), record && h("button.quiet.push", { onclick: () => addFact(s.id, record) }, "+ Add")), rows.length ? h("div", {}, rows) : h("p.soft.small", {}, empty));
-  const place = f => D.places.find(p => p.id === f.place)?.name;
   // Somebody new from a source, whose Wikidata item it doesn't know.
   const source = !s.qid && D.refs.find(r => r.now === s.id && !r.decision?.is);
   const lack = { birth: ["life_event", { kind: "birth" }], repose: ["life_event", { kind: "repose" }], place: ["life_event", {}], church: ["veneration", {}], type: ["classification", {}], names: ["name", {}], text: ["text", {}] };
@@ -689,8 +688,8 @@ async function saint(id) {
     h("div.cols", {},
       h("div.stack", {},
         section("Life", "text", of("text").map(f => h(`div.fact.${f.status}`, { style: "display:block" }, h("div.tight", {}, h("p.life", {}, f.body), h("p.soft.small", {}, `${f.license} · ${f.attribution}`), about(f), evidence(f)), actions(f, whose))), "No text about them yet."),
-        section("Feasts", null, of("commemoration_saint").map(f => h("div.tight", {}, fact(f, h("a", { href: "#/entry/" + f.commemoration }, f.entry_title)),
-          h("div", { style: "padding-left:20px" }, s.facts.filter(o => o.record === "observance" && o.commemoration === f.commemoration).map(o => fact(o, `${day(o.day)} · ${cap(o.church)} · ${cap(o.occasion)}`))))), "No church calendar has them."),
+        section("Feasts", null, of("commemoration_saint").map(f => h("div.tight", {}, fact(f, factSays(f, s)),
+          h("div", { style: "padding-left:20px" }, s.facts.filter(o => o.record === "observance" && o.commemoration === f.commemoration).map(o => fact(o, factSays(o, s)))))), "No church calendar has them."),
         s.qid && !s.dated && s.stated.map(x => h("div.fact", {}, h("div", {}, h("div.says", {}, `“${x.says}”`), h("p.soft.small", {}, out(x.page, "The article"))),
           h("button", { onclick: async () => { const { key, ...old } = d.feast ?? {}; if (await save({ decisions: { [`feast:${s.qid}`]: { ...old, days: [x.day], note: `${x.says} ${x.page}` } } })) show(); } }, `Use ${day(x.day)}`))),
         s.qid && !s.dated && h("div.row", {}, d.nofeast ? [h("span.small", {}, "No feast day: " + words(d.nofeast.reason) + (d.nofeast.note ? ". " + d.nofeast.note : "")), h("button.quiet", { onclick: () => undo(d.nofeast.key) }, "Undo")]
@@ -702,15 +701,14 @@ async function saint(id) {
           return save({ decisions: { [`feast:${s.qid}`]: e } });
         }, "Gregorian observance. The app follows after the next run of saints.") }, "Correct feast days"), d.feast && h("button.quiet", { onclick: () => undo(d.feast.key) }, "Undo correction"))),
       h("div.stack", {},
-        section("Birth, repose and more", "life_event", of("life_event").map(f => fact(f, [cap(f.kind), f.date, f.calendar && `(${f.calendar})`, place(f), f.manner, f.as_written && `“${f.as_written}”`].filter(Boolean).join(" · "))), "Unknown."),
-        section("Churches", "veneration", of("veneration").map(f => fact(f, [cap(f.church), words(f.veneration), words(f.title), f.glorified].filter(Boolean).join(" · "))), s.churches.length ? "Only through the feasts: " + s.churches.map(cap).join(", ") : "None known."),
-        section("Type", "classification", of("classification").map(f => fact(f, cap(f.type))), "Unknown."),
-        section("What they were", null, [...of("gender").map(f => fact(f, cap(f.value))), ...of("role").map(f => fact(f, [cap(f.role), f.office, (f.since || f.until) && `${f.since ?? "?"} to ${f.until ?? "?"}`].filter(Boolean).join(" · ")))], "No office or role known."),
-        section("Other names", "name", of("name").map(f => fact(f, [f.text, f.kind !== "variant" && f.kind, f.language].filter(Boolean).join(" · "))), "None."),
-        section("Links", "link", of("link").map(f => { const who = id => id === s.id ? s.name : h("a", { href: "#/saint/" + id }, S[id]?.name ?? id);
-          return fact(f, [who(f.person), ` ${tie(f.kind)} `, who(f.other_person)]); }), "None."),
+        section("Birth, repose and more", "life_event", of("life_event").map(f => fact(f, factSays(f, s))), "Unknown."),
+        section("Churches", "veneration", of("veneration").map(f => fact(f, factSays(f, s))), s.churches.length ? "Only through the feasts: " + s.churches.map(cap).join(", ") : "None known."),
+        section("Type", "classification", of("classification").map(f => fact(f, factSays(f, s))), "Unknown."),
+        section("What they were", null, [...of("gender"), ...of("role")].map(f => fact(f, factSays(f, s))), "No office or role known."),
+        section("Other names", "name", of("name").map(f => fact(f, factSays(f, s))), "None."),
+        section("Links", "link", of("link").map(f => fact(f, factSays(f, s))), "None."),
         (of("authorship").length > 0 || source) && h("section.card", {}, h("div.row", {}, h("h2", {}, `Books: ${n(of("authorship").filter(f => f.status !== "rejected").length)}`),
-          source && h("button.quiet.push", { onclick: () => wikidataItem(s, source) }, "Their Wikidata item…")), h("div", {}, of("authorship").map(f => fact(f, [h("a", { href: "#/work/" + f.work }, W[f.work]?.title ?? f.work), f.role !== "author" && ` · ${words(f.role)}`])))),
+          source && h("button.quiet.push", { onclick: () => wikidataItem(s, source) }, "Their Wikidata item…")), h("div", {}, of("authorship").map(f => fact(f, factSays(f, s))))),
         s.more_books.length > 0 && h("section.card", {}, h("details", {}, h("summary", {}, `${n(s.more_books.length)} more books at Open Library`), h("p.soft.small", {}, "Only it has them. About one in four isn't a book of its own, or not theirs."),
           s.more_books.map(b => h("div.fact", {}, h("div", {}, out(b.url, b.title)), h("div.row", {}, h("button.quiet", { onclick: () => decide({ ["work:" + b.ref]: { new: true } }, "Added") }, "Add"),
             h("button.quiet", { onclick: () => decide({ ["work:" + b.ref]: { nobook: true } }, "Left out. “Books to settle” has it, to undo") }, "Not one")))))),
@@ -1062,7 +1060,7 @@ async function runLog(id) {
 
 // ---- pages ----
 const NAV = [["", "Overview"], ["todo", "To do"], ["saints", "Saints"], ["entries", "Calendar"], ["works", "Books"], ["topics", "Topics"], ["facts", "Facts"], ["icons", "Icons"], ["sources", "Sources"], ["release", "Release"], ["history", "History"], ["runners", "Runners"]];
-const PARENT = { page: "todo", ref: "todo", tie: "todo", about: "todo", shelf: "todo", wrote: "todo", read: "todo", pair: "todo", dispute: "todo", work: "works", topic: "topics", saint: "saints", entry: "entries", icon: "icons" };
+const PARENT = { page: "todo", ref: "todo", tie: "todo", about: "todo", shelf: "todo", wrote: "todo", read: "todo", pair: "todo", dispute: "todo", short: "todo", work: "works", topic: "topics", saint: "saints", entry: "entries", icon: "icons" };
 let shown = 0;
 async function show() {
   const turn = ++shown, [path, query] = location.hash.replace(/^#\/?/, "").split(/\?(.*)/s), [page, id] = path.split("/"), args = Object.fromEntries(new URLSearchParams(query ?? ""));
@@ -1078,7 +1076,7 @@ async function show() {
     if (page === "facts" && (!facts || oldFacts)) { oldFacts = false; facts = await call("/facts").catch(e => { oldFacts = true; throw e; }); }
     view = page === "runners" ? runnersPage() : page === "todo" ? todo(id) : page === "release" ? release() : page === "history" ? await past(args) : page === "saint" ? await saint(id)
       : page === "entry" ? entry(id) : page === "icon" ? icon(id) : page === "page" ? wikiPage(id) : page === "ref" ? ref(decodeURIComponent(id)) : page === "tie" ? tiePage(decodeURIComponent(id))
-      : page === "work" ? await workPage(id) : page === "topic" ? topicPage(id) : page === "about" ? aboutPage(decodeURIComponent(id)) : page === "shelf" ? shelfPage(decodeURIComponent(id)) : page === "wrote" ? wrotePage(decodeURIComponent(id)) : page === "read" ? readPage(decodeURIComponent(id)) : page === "pair" ? pairPage(decodeURIComponent(id)) : page === "dispute" ? disputePage(decodeURIComponent(id)) : LISTS[page] ? browse(page, args) : overview();
+      : page === "work" ? await workPage(id) : page === "topic" ? topicPage(id) : page === "about" ? aboutPage(decodeURIComponent(id)) : page === "shelf" ? shelfPage(decodeURIComponent(id)) : page === "wrote" ? wrotePage(decodeURIComponent(id)) : page === "read" ? readPage(decodeURIComponent(id)) : page === "pair" ? pairPage(decodeURIComponent(id)) : page === "dispute" ? disputePage(decodeURIComponent(id)) : page === "short" ? await shortPage() : LISTS[page] ? browse(page, args) : overview();
   } catch (e) { view = h("p", {}, "This page failed: " + e.message); console.error(e); }
   if (turn !== shown) return;                 // somebody clicked on meanwhile
   const again = show.at === location.hash, y = again ? scrollY : 0; show.at = location.hash; touched = false;
@@ -1091,7 +1089,8 @@ addEventListener("hashchange", show);
 for (const began of ["input", "click"]) $("main").addEventListener(began, e => { if (!e.target.closest(".foot")) touched = true; });
 addEventListener("keydown", e => {
   // A digit means nothing in a list to choose from, so picking an occasion doesn't stop the number keys.
-  if (e.target.matches("input, textarea") || e.target.matches("select") && !/^\d$/.test(e.key) || $("dialog").open || e.metaKey || e.ctrlKey || e.altKey || e.repeat) return;
+  // A tick box takes no letters, so the keys go on working after one was clicked.
+  if (e.target.matches("input:not([type=checkbox]), textarea") || e.target.matches("select") && !/^\d$/.test(e.key) || $("dialog").open || e.metaKey || e.ctrlKey || e.altKey || e.repeat) return;
   const k = e.key.toLowerCase();
   if (k === "u") return void takeBack();
   if (show.at === location.hash) document.querySelector(`#main [data-key="${CSS.escape(k)}"]`)?.click();      // not the old question's

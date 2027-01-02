@@ -1,4 +1,5 @@
-// Questions of the audit site: two names that may be one saint, accounts that disagree, and whom an entry means.
+// Questions of the audit site: two names that may be one saint, accounts that disagree, whom an entry means,
+// and short saints signed off a list at a time.
 // Plain script, loaded before the one in audit.html, whose helpers and data it uses once a page is drawn.
 "use strict";
 let PAIR = {}, DISPUTE = {};
@@ -79,4 +80,72 @@ function likelySaints(e, keep) {
   if (!e.leads.length || e.several) return null;
   return h("section.card", {}, h("h2", {}, "May be"), h("div", {}, e.leads.map((id, i) => { const s = S[id]; return h("div.fact", {}, h("div", {}, h("div.says", {}, h("a", { href: "#/saint/" + id }, nameOf("saint", id)), " ", s && chip(s.sainthood)),
     h("p.soft.small", {}, [s?.days.length ? "feast " + s.days.map(day).join(", ") : "no feast linked yet", s?.churches.map(cap).join(", "), s?.qid, id].filter(Boolean).join(" · "))), key(String(i + 1), "This one", () => keep([id]))); })));
+}
+
+// ---- a fact in words, as its section of a saint's page and a list to sign off show it ----
+function factSays(f, s) {
+  const who = id => id === s.id ? s.name : h("a", { href: "#/saint/" + id }, S[id]?.name ?? id), join = (...x) => x.filter(Boolean).join(" · ");
+  switch (f.record) {
+    case "commemoration_saint": return h("a", { href: "#/entry/" + f.commemoration }, f.entry_title);
+    case "observance": return join(day(f.day), cap(f.church), cap(f.occasion));
+    case "life_event": return join(cap(f.kind), f.date, f.calendar && `(${f.calendar})`, D.places.find(p => p.id === f.place)?.name, f.manner, f.as_written && `“${f.as_written}”`);
+    case "veneration": return join(cap(f.church), words(f.veneration), words(f.title), f.glorified);
+    case "classification": return cap(f.type);
+    case "gender": return cap(f.value);
+    case "role": return join(cap(f.role), f.office, (f.since || f.until) && `${f.since ?? "?"} to ${f.until ?? "?"}`);
+    case "name": return join(f.text, f.kind !== "variant" && f.kind, f.language);
+    case "link": return [who(f.person), ` ${tie(f.kind)} `, who(f.other_person)];
+    case "authorship": return [h("a", { href: "#/work/" + f.work }, W[f.work]?.title ?? f.work), f.role !== "author" && ` · ${words(f.role)}`];
+    default: return f.says;
+  }
+}
+
+// ---- short saints, signed off a list at a time ----
+// Kept while the page is open: boxes unticked, who was left out of a signed list, and the lists signed.
+const SHORT = { off: new Set(), passed: new Set(), signed: [], group: 0 };
+
+async function shortPage() {
+  // A list that was taken back, or refused as a whole, is to do again, with the same ticks.
+  SHORT.signed = SHORT.signed.filter(l => {
+    if (!l.items.length || l.items.some(i => outbox.stateOf(i))) return true;
+    for (const id of l.left) SHORT.passed.delete(id);
+    return false;
+  });
+  // Not the ones signed a moment ago, which the data doesn't show yet.
+  const open = (D.queues.find(q => q.id === "short")?.items ?? []).filter(id => !SHORT.passed.has(id) && !outbox.answerTo("saint", id));
+  const saints = open.length ? await call("/saints/" + open.slice(0, 20).join(",")) : [];
+  const left = [...SHORT.passed].filter(id => S[id] && S[id].state !== "checked" && !outbox.answerTo("saint", id));
+  const look = left.length > 0 && h("button", { onclick: () => go("Left out of a list", "saint", left, 0) }, `Look at the ${n(left.length)} you left out`);
+  const head = [h("a", { href: "#/todo" }, "← To do"), h("h1", {}, "Sign off short saints")];
+  if (!saints.length) return h("div.stack", {}, head, h("p", {}, "No short saints are left to sign off here. ", h("a", { href: "#/todo" }, "Back to To do")), look && h("div", {}, look), foot("short", ""));
+
+  const ticked = () => saints.filter(s => !SHORT.off.has(s.id));
+  const label = () => ticked().length ? `Sign off ${n(ticked().length)} ticked` : "Sign off none, show the next";
+  const button = key("a", label(), () => {
+    if (show.at !== location.hash) return;                // the next list isn't drawn yet
+    if (busy) return toast("Still saving the last change; then press again.");
+    const group = ++SHORT.group, out = saints.filter(s => SHORT.off.has(s.id)).map(s => s.id);
+    // One answer each, so that a saint that changed meanwhile is refused alone.
+    const items = ticked().map(s => ({ kind: "saint", id: s.id, decisions: { [`checked:${s.id}`]: { facts: s.check } }, said: "Signed off", name: s.name, at: location.hash, group }));
+    SHORT.signed.push({ items, left: out });
+    for (const id of out) SHORT.passed.add(id);
+    for (const item of items) { refusals.delete(`saint ${item.id}`); outbox.add(item); }
+    toast(`Signed off ${n(items.length)}` + (out.length ? `, left out ${n(out.length)}` : ""));
+    show.at = null; show();                               // from the top, and no key answers this list again
+  }, true);
+  // Every fact a sign-off says was seen, and nothing else: none rejected or only suggested.
+  const card = s => {
+    const tick = h("input", { type: "checkbox" }), refused = refusals.get(`saint ${s.id}`);
+    tick.checked = !SHORT.off.has(s.id);
+    tick.addEventListener("change", () => { SHORT.off[tick.checked ? "delete" : "add"](s.id); button.textContent = `${label()} (A)`; });
+    if (refused) refused.seen = true;
+    return h("section.card", {}, h("div.row", {}, h("label.row.tick", {}, tick, h("h2", {}, s.name)), h("span.soft.small", {}, `${s.kind} · ${s.id}`), s.state === "changed" && chip("changed"), h("a.small.push", { href: "#/saint/" + s.id }, "Their page")),
+      refused && h("p.small", { role: "alert", style: "color:var(--critical)" }, `Your sign-off wasn’t saved: ${refused.reason}. This is how they are now.`),
+      s.sainthood_note && h("p.small", {}, "Why: " + s.sainthood_note),
+      h("div", {}, s.facts.filter(f => f.id in s.check).map(f => h("div.fact", {}, h("div", {},
+        h("div.says", {}, h("span.soft", {}, `${KIND[f.record] ?? cap(f.record)}: `), factSays(f, s), f.record === "observance" && ` · ${f.entry_title}`),
+        f.body && h("p.life", {}, f.body), about(f), evidence(f)), chip(f.status, f.status === "accepted" ? "checked" : null)))));
+  };
+  return h("div.stack", {}, head, h("p.soft", {}, `${n(open.length)} to go. Untick what looks wrong: it stays unchecked, for a closer look afterwards.`),
+    h("div.grid", {}, saints.map(card)), foot("short", "", button, look));
 }

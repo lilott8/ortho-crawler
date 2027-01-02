@@ -154,7 +154,7 @@ def make_server(items: List[dict], decisions_path: str, port: int,
                     kind = "javascript" if self.path.endswith(".js") else "html"
                     return self._reply(200, fh.read(), f"text/{kind}; charset=utf-8")
             if site and (self.path in ("/audit", "/facts", "/history", "/lists")
-                         or self.path.startswith(("/saint/", "/work/"))):
+                         or self.path.startswith(("/saint/", "/saints/", "/work/"))):
                 return self._audit()
             if runs and self.path == "/runs":
                 try:
@@ -198,6 +198,11 @@ def make_server(items: List[dict], decisions_path: str, port: int,
                     return self._json(200, audit.history(decisions_path))
                 if self.path == "/lists":
                     return self._json(200, LISTS)
+                if self.path.startswith("/saints/"):      # a list to sign off: never more than a page of it
+                    ids = self.path[len("/saints/"):].split(",")
+                    if len(ids) > 20:
+                        return self._json(400, {"error": "At most 20 saints at a time."})
+                    return self._json(200, [x for x in map(site.saint, ids) if x])
                 if self.path.startswith("/work/"):
                     work = site.work(self.path[len("/work/"):])
                     return self._json(200 if work else 404, work or {"error": "There is no such book."})
