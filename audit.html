@@ -185,15 +185,15 @@ function answer(kind, id, decisions, said) {
   if (show.at !== location.hash) return false;        // the next question isn't drawn yet: this would answer the old one
   if (busy) { toast("Still saving the last change; then answer again."); return false; }
   refusals.delete(`${kind} ${id}`); $("refusal")?.remove();
-  const again = outbox.answerTo(kind, id);            // answered anew before it was read: one answer today
-  outbox.add({ kind, id, decisions, said, name: nameOf(kind, id), at: location.hash, counted: again?.counted ?? pace.count(kind, took()) });
+  const item = { kind, id, decisions, said, name: nameOf(kind, id), at: location.hash };
+  pace.answered(outbox, item, took()); outbox.add(item);
   toast(said);
   if (walk?.kind === kind && walk.items[walk.at] === id) step(1);
   return true;
 }
 function sendBack(item, reason) {
   sendBack.count = (sendBack.count ?? 0) + 1;
-  if (item.counted) pace.uncount(item.counted);
+  pace.gone(outbox, item);
   const r = { item, reason }, here = show.question === `${item.kind} ${item.id}` && show.at === location.hash;
   refusals.set(`${item.kind} ${item.id}`, r);
   if (here) $("main").prepend(whyRefused(r)); else comeNext(item);
@@ -226,7 +226,7 @@ async function takeBack() {
     if (outbox.waiting) toast(outbox.problem ? `Can't take it back yet: ${outbox.problem}. It is tried again.` : "Taking it back…");
     const items = await undone;
     if (!items) return toast("Nothing more to take back here. Your decisions are in History.");
-    for (const i of items) if (i.counted) pace.uncount(i.counted);
+    for (const i of items) pace.gone(outbox, i);
     const [item] = items, mine = walk && walk.kind === item.kind, stand = items.stand?.length > 0,
       said = "Taken back: " + called(items) + (stand ? `. Not taken back: ${items.stand.map(i => i.name).join(", ")}. The site went away while that was saved, so what was decided before isn't known; answer again instead` : "");
     // Back to that question, unless somebody went on or began something else meanwhile.
@@ -361,13 +361,13 @@ function todo(id, findings) {
   if (!id) return h("div.stack", {}, h("h1", {}, "To do"), h("p.soft", {}, "By what answering does for the release. ", todayText()), queueGroups(false));
   const q = (findings ?? D.queues).find(q => q.id === id), home = findings ? "#/insights" : "#/todo", queue = findings ? undefined : id;
   if (!q) return h("div.stack", {}, h("h1", {}, "Nothing left here"), id === "pairs" && joinCard(), h("a", { href: home }, "Back to the list"));
-  const link = (x, i) => pageOf[q.kind] ? h("a", { href: pageOf[q.kind](x), onclick: () => { walk = { title: q.title, kind: q.kind, queue, home, items: [...q.items], at: i }; } }, nameOf(q.kind, x))
+  const link = (x, i) => pageOf[q.kind] ? h("a", { href: pageOf[q.kind](x), onclick: () => { walk = { title: q.title, kind: q.kind, queue, home, items: [...items], at: i }; } }, nameOf(q.kind, x))
     : q.kind === "approve" ? h("a", { href: "/approve#saint:" + encodeURIComponent(S[x].name) }, S[x].name)
     : q.kind === "decision" ? h("div.row", {}, h("span", {}, x), h("button.quiet", { onclick: () => undo(x) }, "Withdraw it")) : h("span", {}, x);
-  const box = h("div.stack");
-  return h("div.stack", {}, h("a", { href: home }, findings ? "← Insights" : "← To do"), h("h1", {}, q.title), h("p.soft", {}, `${n(q.items.length)}. ${q.why}`), id === "pairs" && joinCard(),
-    pageOf[q.kind] && h("div", {}, h("button.main", { onclick: () => go(q.title, q.kind, q.items, 0, queue, home) }, "Go through them one by one")),
-    more(box, q.items, x => h("div.card", { style: "padding:10px 16px" }, link(...x), q.notes?.[x[0]] && h("p.soft.small", {}, q.notes[x[0]])), true));
+  const box = h("div.stack"), items = findings ? q.items : left(q);      // as many as its row says
+  return h("div.stack", {}, h("a", { href: home }, findings ? "← Insights" : "← To do"), h("h1", {}, q.title), h("p.soft", {}, `${n(items.length)}. ${q.why}`), id === "pairs" && joinCard(),
+    pageOf[q.kind] && h("div", {}, h("button.main", { onclick: () => go(q.title, q.kind, items, 0, queue, home) }, "Go through them one by one")),
+    more(box, items, x => h("div.card", { style: "padding:10px 16px" }, link(...x), q.notes?.[x[0]] && h("p.soft.small", {}, q.notes[x[0]])), true));
 }
 // Rows in portions: thousands at once would make the page slow.
 function more(box, rows, draw, numbered) {
@@ -855,9 +855,10 @@ function icon(id) {
   const people = D.saints.filter(s => s.qid && s.app === "approved" && !s.missing.includes("text")), chosen = [...i.saints], feasts = [...i.feasts];
   const nobody = h("input", { type: "checkbox" }); nobody.checked = i.nobody;
   const name = h("input", { value: i.name, "aria-label": "Name shown", style: "width:100%" });
+  const asked = !["checked", "rejected"].includes(i.state);     // saved again, say for the name shown, is no new answer
   const set = async status => {
     if (status === "approved" && !chosen.length && !feasts.length && !nobody.checked) return toast("Say who or which feast it shows, or that it shows nobody in particular.", true);
-    if (await save({ key: id, status, name: name.value, saints: chosen, feasts, nobody: nobody.checked, check: i.check }, "Saved", "/decide")) { pace.count("icon", took()); walk?.kind === "icon" ? step(1) : show(); } };
+    if (await save({ key: id, status, name: name.value, saints: chosen, feasts, nobody: nobody.checked, check: i.check }, "Saved", "/decide")) { if (asked) pace.count("icon", took()); walk?.kind === "icon" ? step(1) : show(); } };
   const line = (label, value) => h("tr", {}, h("th", {}, label), h("td", {}, value || h("span.soft", {}, "Blank")));
   return h("div.stack", {}, h("a", { href: "#/icons" }, "← Icons"), h("div.row", {}, h("h1", {}, i.name), chip(i.state), i.on && h("span.soft.small", {}, `signed off ${i.on}`)),
     i.held && h("p", {}, "Held back: " + words(i.held)),

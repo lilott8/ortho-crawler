@@ -287,6 +287,53 @@ const checks = {
     pace.count("pair", 5); pace.count("pair", 5);
     assert.equal(pace.answers, 2, "kept while the page is open");
   },
+  async "today: an answer counts once, and for as long as one of it stands"() {
+    const kept = {}, store = { getItem: k => kept[k] ?? null, setItem: (k, v) => { kept[k] = v; } };
+    const start = () => {
+      for (const k in kept) delete kept[k];
+      const t = make({ hold: true }), pace = new Pace(() => store, () => "d");
+      t.box.tell.refused = item => pace.gone(t.box, item);
+      t.answer = (k, v) => { const item = { kind: "tie", id: k, decisions: { [k]: { v } }, said: v }; pace.answered(t.box, item, 1); t.box.add(item); };
+      t.undo = async () => { t.hold = false; await t.go(); for (const i of await t.box.undo() ?? []) pace.gone(t.box, i); return pace.answers; };
+      return [t, pace];
+    };
+    // Saved, not read again yet, then answered differently and refused: the first stands.
+    let [t, pace] = start();
+    t.answer("a", "first"); await tick(); t.answer("a", "second");
+    assert.equal(pace.answers, 1);
+    await t.go(); t.bad.a = true; await t.go(); await t.box.settled();
+    assert.deepEqual(t.file, { a: { v: "first" } }); assert.equal(pace.answers, 1);
+    t.bad = {}; t.answer("b", "yes"); await tick(); await t.go(); await t.box.settled();
+    assert.equal(await t.undo(), 1); assert.equal(await t.undo(), 0, "the first, taken back");
+
+    // Replaced before it was sent, and the one that counts is refused: nothing stands.
+    [t, pace] = start();
+    t.answer("b", "yes"); await tick(); t.answer("a", "first"); t.answer("a", "second");
+    assert.equal(pace.answers, 2); t.bad.a = true;
+    await t.go(); await t.go(); await t.box.settled();
+    assert.equal(pace.answers, 1);
+
+    // Both given before the first save ended: one U takes both back, and the one count.
+    [t, pace] = start();
+    t.answer("a", "first"); await tick(); t.answer("a", "second"); await t.go(); await t.go(); await t.box.settled();
+    assert.equal(await t.undo(), 0);
+
+    // The second given after the save, the data not read again (that failed): taken back one at a time.
+    [t, pace] = start();
+    const quiet = console.error; console.error = () => {};
+    t.box.tell.saved = async () => { throw new Error("no data"); };
+    t.answer("a", "first"); await tick(); await t.go(); await t.box.settled();
+    t.answer("a", "second"); await tick(); await t.go(); await t.box.settled();
+    assert.equal(pace.answers, 1);
+    assert.equal(await t.undo(), 1, "the first stands"); assert.equal(await t.undo(), 0);
+    console.error = quiet;
+
+    // Replaced while waiting, taken back at once: the other answer's count stays.
+    [t, pace] = start();
+    t.answer("b", "yes"); await tick(); t.answer("a", "first"); t.answer("a", "second");
+    for (const i of await t.box.undo()) pace.gone(t.box, i);
+    assert.equal(pace.answers, 1);
+  },
   async "a page that fails to draw doesn't stop the saving"() {
     const t = make({ bad: { a: true } }), quiet = console.error; console.error = () => {};
     t.box.tell.refused = () => { throw new Error("oops"); };

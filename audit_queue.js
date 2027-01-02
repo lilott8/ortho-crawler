@@ -93,6 +93,8 @@ class Outbox {
 
   // What was answered to a question, as long as the page's data doesn't show it.
   answerTo(kind, id) { return this.#log.findLast(r => !r.taken && !r.read && r.item.kind === kind && r.item.id === id)?.item; }
+  // Whether an answer that stands is counted as `counted`.
+  holds(counted) { return this.#log.some(r => !r.taken && r.item.counted === counted); }
   // "waiting" or "saved"; null if it was undone, refused or replaced.
   stateOf(item) { const r = this.#log.find(r => r.item === item && !r.taken); return !r ? null : r.state === "saved" ? "saved" : "waiting"; }
 
@@ -203,6 +205,10 @@ class Pace {
     this.#write({ day, count: (d.day === day ? d.count : 0) + n, times });
     return day;
   }
+  // Counts an answer as it is given to `box`. Given anew before the data showed the last one, it is that one still.
+  answered(box, item, seconds) { item.counted = box.answerTo(item.kind, item.id)?.counted ?? { day: this.count(item.kind, seconds) }; }
+  // An answer that was refused or taken back stops counting, unless another that was one with it stands.
+  gone(box, { counted }) { if (counted?.day && !box.holds(counted)) { this.uncount(counted.day); counted.day = null; } }
   uncount(day) { const d = this.#read(); if (d.day === day && d.count) this.#write({ ...d, count: d.count - 1 }); }
   get answers() { const d = this.#read(); return d.day === this.today() ? d.count : 0; }
   // About how many seconds `many` more take, from the median; null before 20 answers of the kind.

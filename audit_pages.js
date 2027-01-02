@@ -129,8 +129,8 @@ async function shortPage() {
     const items = ticked().map(s => ({ kind: "saint", id: s.id, decisions: { [`checked:${s.id}`]: { facts: s.check } }, said: "Signed off", name: s.name, at: location.hash, group }));
     SHORT.signed.push({ items, left: out });
     for (const id of out) SHORT.passed.add(id);
-    const counted = items.length > 0 && pace.count("short", took(), items.length);
-    for (const item of items) { refusals.delete(`saint ${item.id}`); outbox.add({ ...item, counted }); }
+    const day = items.length > 0 && pace.count("short", took(), items.length);
+    for (const item of items) { item.counted = { day }; refusals.delete(`saint ${item.id}`); outbox.add(item); }
     toast(`Signed off ${n(items.length)}` + (out.length ? `, left out ${n(out.length)}` : ""));
     show.at = null; show();                               // from the top, and no key answers this list again
   }, true);
@@ -154,11 +154,14 @@ async function shortPage() {
 // ---- the front page: what to do next ----
 const GROUP_TITLES = ["Blocks the release", "Who is who", "May be wrong", "Sign-off", "Books and topics", "The app", "Gaps"];
 const LEVEL = { critical: "blocks or breaks", serious: "look soon", warning: "to decide", info: "to fill in" };
-// What is left of a list: an answer that waits, or that the data doesn't show yet, isn't to do.
-const left = q => q.items.filter(id => !outbox.answerTo(q.kind, id));
+// The queues where one key's answer takes the item out. Only these say how long they take, and drop what is
+// answered before the data shows it: elsewhere a sign-off would claim work that it doesn't do.
+const ONE_KEY = /^(pairs|likely|unlinked|pages|people|disputed|changed|unchecked|short|ties:.*|topics|work_topics|read|works|works:.*|icons-changed|icons-unchecked|icons-undecided)$/;
+const left = q => ONE_KEY.test(q.id) ? q.items.filter(id => !outbox.answerTo(q.kind, id)) : q.items;
 const todayText = () => `Today: ${n(pace.answers)} ${pace.answers === 1 ? "answer" : "answers"}.`;
 function queueRow(q) {
-  const many = left(q).length, time = pace.left(q.id === "short" ? "short" : q.kind, many);     // a saint in a list takes less than on their page
+  const many = left(q).length;
+  const time = ONE_KEY.test(q.id) ? pace.left(q.id === "short" ? "short" : q.kind, many) : null;     // a saint in a list takes less than on their page
   return h("a.queue", { href: queueLink(q) }, h("b", {}, n(many)), h("div", {}, h("h2", {}, q.title), h("p.soft.small", {}, q.why)),
     h("span", {}, chip(q.level, LEVEL[q.level]), time != null && h("span.soft.small", {}, `about ${span(time)} left`)));
 }
