@@ -5,15 +5,19 @@ nothing. Names only make suggestions here; a person answers them.
 
 from __future__ import annotations
 
+import calendar
 import re
 from collections import Counter, defaultdict
 from functools import lru_cache
 from typing import Dict, FrozenSet, Iterable, List, NamedTuple, Optional, Set, Tuple
 
 import curation
-from dataset import fact_key
+import topics
+from dataset import EDTF, digest, fact_key
 from dataset_build import _at_odds
 from dedupe import _EVENT, _GREAT_SEES, _NEWER, _WORD, _shared, fold, fold_first, is_group, read_name, told_apart, why
+
+_LIVE = ("imported", "accepted")
 
 # --- Who matters most ---------------------------------------------------------
 
@@ -295,3 +299,129 @@ def disputes(model) -> List[dict]:
                     "rest": {fact_key(f): {k: v for k, v in said[fact_key(f)].items() if k not in ("status", "note")} for f in facts},
                     "agree": agree, "still": still})
     return out
+
+
+# --- The data as a whole -------------------------------------------------------------
+
+IMPORTANT = 50
+CALENDARS = ("oca.org", "orthocal.info")        # the sources most saints rest on
+
+
+def _count(n: int, one: str, many: str) -> List[str]:
+    return [f"{n:,} {one if n == 1 else many}"] if n else []
+
+
+def _unfinished(model) -> Dict[str, str]:
+    """{id: why they matter; what is unfinished}, the most important first."""
+    lacks = {"text": "no life", "feast": "no feast day"}
+    open_ = {id_: ["only a candidate"] * (s["sainthood"] == "candidate") + [said for k, said in lacks.items() if k in s["missing"]]
+             for id_, s in model.saints.items() if s["sainthood"] != "not_a_saint"}
+    first = sorted((id_ for id_, what in open_.items() if what and weight(model.importance[id_])),
+                   key=lambda id_: (-weight(model.importance[id_]), id_))[:IMPORTANT]
+
+    def counts(ties, lives, books):
+        return _count(ties, "tie", "ties") + ([f"named in {lives:,} {'life' if lives == 1 else 'lives'}"] if lives else []) + _count(books, "book", "books")
+    return {id_: f"{', '.join(counts(*model.importance[id_]))}; {', '.join(open_[id_])}" for id_ in first}
+
+
+def _day(day: str) -> str:
+    month, _, d = day.partition("-")
+    return f"{calendar.month_abbr[int(month)]} {int(d)}" if month.isdigit() else day
+
+
+def _days_apart(model) -> Tuple[Dict[str, str], int]:
+    """({saint: the days each calendar gives, none of them given by two}, how many are in two or more)."""
+    entries, kept = defaultdict(set), defaultdict(lambda: defaultdict(set))
+    for f in model.by["observance"]:
+        if f["status"] in _LIVE:
+            entries[f["commemoration"]].add((f["church"], f["day"]))
+    for f in model.by["commemoration_saint"]:
+        if f["status"] in _LIVE:
+            for church, day in entries.get(f["commemoration"], ()):
+                kept[f["person"]][church].add(day)
+    several = {id_: by for id_, by in kept.items() if len(by) > 1 and model.saints[id_]["sainthood"] == "confirmed"}
+    return {id_: "; ".join(f"{'OCA' if c == 'oca' else c.replace('_', ' ').capitalize()}: {', '.join(map(_day, sorted(days)))}" for c, days in sorted(by.items()))
+            for id_, by in several.items() if sum(map(len, by.values())) == len(set().union(*by.values()))}, len(several)
+
+
+def findings(model) -> List[dict]:
+    """What the data says as a whole, each shaped like a queue: its number is that of its items. ``notes``: {item: why}."""
+    saints = model.saints
+
+    def by_weight(ids):
+        return sorted(ids, key=lambda id_: (-weight(model.importance[id_]), id_))
+
+    def f(id_, kind, title, why, items, notes=None):
+        return {"id": id_, "kind": kind, "title": title, "why": why, "items": list(items), "notes": notes or {}}
+    unfinished, (apart, several) = _unfinished(model), _days_apart(model)
+    approved = [id_ for id_, s in saints.items() if s["app"] == curation.APPROVED]
+    wrote = {x["person"] for x in model.by["authorship"] if x["status"] in _LIVE} | {
+        x["person"] for x in model.by["role"] if x["role"] in ("writer", "hymnographer") and x["status"] in _LIVE}
+    genders = Counter(saints[id_]["gender"] for id_ in wrote)
+    here = topics.approved(model.lines, model.decisions)
+    used = {x["topic"] for x in model.by["work_topic"] if x["status"] in _LIVE}
+    # Those held out stay unseen: whoever drafts topics mustn't know them.
+    asked = [r for r in topics.score(model.questions, here, model.built.records).rows if not r["held_out"]]
+    unanswered = {r["question"]: "; ".join(([] if r["approved"] else ["not approved by you yet"]) + [
+        "finds " + ", ".join(r["found"]) if r["found"] else "no topic found"]) for r in asked if not r["passed"]}
+    found = [
+        f("important", "saint", "Important but unfinished", f"Only candidates, or without a life or a feast day. At most {IMPORTANT}, those first who have the "
+          "most ties, books (10 count at most) and lives of others that name them.", unfinished, unfinished),
+        f("app", "saint", "Approved for the app, no Orthodox church known", f"Of {len(approved):,} saints approved for the app. It shows them; the data set doesn't release them.",
+          by_weight(id_ for id_ in approved if saints[id_]["sainthood"] != "confirmed")),
+        *(f(f"rests:{source}", "saint", f"Rests on {source} alone", f"Confirmed saints the next release would lose if {source} were held back.",
+            by_weight(model.lost_without(source))) for source in CALENDARS),
+        f("days", "saint", "Calendars disagree on the day", f"Of {several:,} confirmed saints in two or more calendars, those with no day that two of them give.", by_weight(apart), apart),
+        f("women", "saint", "Women among the writers", f"Of {len(wrote):,} people who wrote something; {genders['unknown']:,} of them have no gender in Wikidata.",
+          by_weight(id_ for id_ in wrote if saints[id_]["gender"] == "female")),
+        f("bare-topics", "topic", "Approved topics without a book", "Who looks there finds nothing.", [t["id"] for t in here if t["id"] not in used]),
+        f("unanswered", "text", "Questions not answered yet", f"Of {len(asked):,} in dataset/questions.jsonl. One is answered when it finds a topic you approved, and a book it expects.",
+          unanswered, unanswered)]
+    return [x for x in found if x["items"]]
+
+
+def _century(date: str) -> Optional[int]:
+    """-2 is the 2nd century BC. None if the date could be in two."""
+    if not EDTF.match(date) or date.startswith("[.."):
+        return None
+    # Year 0000 is 1 BC. "03XX" is the 4th century, though 0300 is the last year of the 3rd.
+    years = [int(y.replace("XX", "50")) for y in re.findall(r"(?:^|(?<=[\[,.]))-?\d\d(?:\d\d|XX)", date)]
+    them = {(y - 1) // 100 + 1 if y > 0 else -(-y // 100 + 1) for y in years}
+    return them.pop() if len(them) == 1 else None
+
+
+def centuries(model) -> List[dict]:
+    """How many were born in each century, or died, if no birth says which. Who has no such date counts nowhere."""
+    said, out = defaultdict(lambda: defaultdict(set)), defaultdict(Counter)
+    for f in model.by["life_event"]:
+        if f["status"] in (*_LIVE, "disputed") and f.get("date"):
+            said[f["person"]]["birth" if f["kind"] == "birth" else "end" if f["kind"] in ("repose", "taken_up") else None].add(_century(f["date"]))
+    for id_, s in model.saints.items():
+        # Accounts that disagree on the century say nothing.
+        known = next((c for kind in ("birth", "end") if len(them := said[id_][kind]) == 1 for c in them if c), None)
+        if known:
+            out[known]["saints" if s["sainthood"] == "confirmed" else "others"] += 1
+    return [{"century": c, "saints": out[c]["saints"], "others": out[c]["others"]} for c in sorted(out)]
+
+
+def reliability(model) -> List[dict]:
+    """How many facts of each source a person accepted or rejected, and how many are disputed. One with two
+    sources counts for both. A rewording, or a fact of somebody else, wasn't wrong; what a person added
+    by hand was never the source's to get right."""
+    out = defaultdict(Counter)
+    for f in (f for kind in model.by.values() for f in kind if "evidence" in f):
+        status, key = f["status"], fact_key(f)
+        said = [model.decisions.get(model.written.get(f"fact:{x}"), {}) for x in (key, *model.arrived.get(key, ()))]
+        if "record" in said[0] or status == "rejected" and {"same_as", "moved_to"} & said[0].keys():
+            continue
+        if status == "disputed" or status in ("accepted", "rejected") and any(d.get("status") == status for d in said) \
+                or status == "accepted" and (key, digest(f)) in model.passed:
+            for source in {e["source"] for e in f["evidence"]} - {"decisions"}:
+                out[source][status] += 1
+    return [{"source": source, **{k: n[k] for k in ("accepted", "rejected", "disputed")}}
+            for source, n in sorted(out.items(), key=lambda x: (-sum(x[1].values()), x[0]))]
+
+
+def overall(model) -> dict:
+    """The page Insights. Read it from the model, which keeps it."""
+    return {"findings": findings(model), "centuries": centuries(model), "reliability": reliability(model)}

@@ -431,10 +431,10 @@ def test_pages_open_during_a_save():
         held.wait()
         try:
             got = []
-            reader = threading.Thread(target=lambda: got.extend((s.saint(sid)["name"], s.work("w000000"))), daemon=True)
+            reader = threading.Thread(target=lambda: got.extend((s.saint(sid)["name"], s.work("w000000"), bool(s.insights()["findings"]))), daemon=True)
             reader.start()
             reader.join(1)
-            assert got == [name, None], "the last model, with its own rows"
+            assert got == [name, None, True], "the last model, with its own rows"
         finally:
             done.set()
             saver.join()
@@ -994,6 +994,8 @@ def test_server():
         gone = {**approve, "feasts": ["c-0123456789ab"]}
         assert call("POST", "/decide", gone)[0] == 200
         assert queue(s, "icons-lost") == [key] and not queue(s, "unused")
+        status, seen = call("GET", "/insights")
+        assert status == 200 and set(seen) == {"findings", "centuries", "reliability"} and "rests:orthocal.info" in [f["id"] for f in seen["findings"]]
         assert call("GET", "/facts")[1] and call("GET", "/lists")[1]["church"]
         sid = id_of(s, "Undecided")
         name = {"decisions": {f"name:{sid}": {"name": "Zoë <b>"}}}

@@ -4,13 +4,15 @@ Run: ./.venv/bin/python test_insights.py
 
 from __future__ import annotations
 
+import json
 import tempfile
 
 import curation
 import insights
 from dataset import fact_key
 from dataset_build import _entry_id
-from test_audit import id_of, queue, site
+from test_audit import FAST, MAN, approve, books, id_of, queue, site
+from test_people import OW, person, tie
 
 BAPTIST, MARY, EUTHYMIUS = ("John the Baptist", "Q20"), ("Mary, mother of Jesus", "Q21"), ("Euthymius the Great", "Q22")
 SEEN = [{"source": "oca.org", "locator": "https://x", "retrieved": "2026-12-30"}]
@@ -189,9 +191,143 @@ def test_disputes():
             raise AssertionError("no such status")
 
 
+def found(s):
+    """{finding: {item: its note}}, and that each has the shape of a queue."""
+    out = {}
+    for f in s.insights()["findings"]:
+        assert f["title"] and f["why"] and f["items"] and len(set(f["items"])) == len(f["items"]) and set(f["notes"]) <= set(f["items"]), f
+        out[f["id"]] = {i: f["notes"].get(i) for i in f["items"]}
+    return out
+
+
+def test_what_matters():
+    with tempfile.TemporaryDirectory() as d:
+        s = with_saints(d, [BAPTIST, MARY, EUTHYMIUS])
+        rows, claims, bios, icons, _ = s.data
+        bios.append({"id": next(r["id"] for r in rows if r["qid"] == "Q22"), "bio_license": "CC-BY-SA-4.0", "bio_attribution": bios[0]["bio_attribution"],
+                     "bio_text": "He loved John the Baptist."})
+        modern = [person("wikidata:Q100", "Modern Writer", roles=[{"role": "writer"}]), *(person(f"wikidata:{qid}", name) for name, qid in (BAPTIST, EUTHYMIUS))]
+        ties = [tie("wikidata", "wikidata:Q20", "met", f"wikidata:Q{n}") for n in (100, 22)]
+        s.feed(rows, claims, bios, icons, [*modern, *ties])
+        john, euthymius, writer = id_of(s, "John the Baptist"), id_of(s, "Euthymius"), id_of(s, "Modern Writer")
+        assert s.current().saints[writer]["sainthood"] == "not_a_saint" and s.current().importance[writer][0] == 1
+        assert found(s)["important"] == {john: "2 ties, named in 1 life; only a candidate, no life, no feast day",
+                                         euthymius: "1 tie; only a candidate, no feast day"}, "not the writer, nor Mary, whom nothing names"
+        assert list(found(s)["important"]) == [john, euthymius]
+
+
+def test_what_to_trust():
+    """The app and the data set, one source, and days that differ."""
+    kept = [("Olga of Kiev", "07-11", "oca"), ("Alexius of Kiev", "03-18", "oca"), ("Alexius of Kiev", "03-18", "orthocal_greek"),
+            ("Raphael of Brooklyn", "02-27", "orthocal_slavic"), ("Raphael of Brooklyn", "11-02", "orthocal_greek")]
+    with tempfile.TemporaryDirectory() as d:
+        s = with_saints(d, [BAPTIST, MARY], **{"saint:Q20": {"status": "approved", "name": "John the Baptist"}})
+        rows, claims, *rest = s.data
+        for n, name in enumerate(dict.fromkeys(x[0] for x in kept), 100):
+            days = [(day, source) for who, day, source in kept if who == name]
+            rows.append({"id": n, "canonical_name": name, "qid": None, "merged_into": None, "alt_names": [], "feast_day": sorted({x for x, _ in days}), "description": None, "bio_text": None})
+            claims += [{"saint_id": n, "claimed_as": name, "field": "feast_day", "value": day, "source": source, "observed_at": "2026-12-20 10:00:00"} for day, source in days]
+        s.feed(rows, claims, *rest)
+        john, olga, alexius, raphael, nicholas = (id_of(s, x) for x in ("John the Baptist", "Olga", "Alexius", "Raphael", "Nicholas"))
+        got = found(s)
+        assert list(got["app"]) == [john], "not Nicholas, whom a church keeps, nor Mary, whom nobody approved"
+        assert list(got["rests:oca.org"]) == [olga]
+        assert raphael in got["rests:orthocal.info"] and not {olga, alexius} & set(got["rests:orthocal.info"])
+        assert nicholas not in got["rests:orthocal.info"], "a person added a day"
+        assert got["days"] == {raphael: "Greek tradition: Nov 2; Slavic tradition: Feb 27"}, "not Alexius, on one day in both"
+
+        # The number is what the release loses.
+        before, rests = set(s.current().next), {x: set(got[f"rests:{x}"]) for x in insights.CALENDARS}
+        for source, lost in rests.items():
+            s.save({f"source:{source}": {"may_release": "unknown", "show": False, "on": "2027-01-01"}})
+            assert before - set(s.current().next) == lost
+            assert f"rests:{source}" not in found(s), "nothing more to lose"
+            s.save({f"source:{source}": {"undo": True}})
+
+
+def test_what_lacks():
+    with tempfile.TemporaryDirectory() as d:
+        s = books(d)
+        arius = id_of(s, "Arius")
+        got = found(s)
+        assert "women" not in got and "bare-topics" not in got, "nobody is known to be a woman, no topic is approved"
+        assert got["unanswered"] == {"Why we fast?": "not approved by you yet; no topic found"}
+        assert "A secret?" not in str(s.insights())
+        *data, records = s.data
+        s.feed(*data, [*records, person("wikidata:Q300", "Cassia", gender="female", roles=[{"role": "hymnographer"}]),
+                       person("wikidata:Q301", "Macrina", gender="female", roles=[{"role": "teacher"}])])
+        bare = {**MAN, "id": "t000003", "name": "Nothing", "headings": [], "title_words": [], "wordings": []}
+        with open(s.topics_path, "a", encoding="utf-8") as fh:
+            fh.write(json.dumps(bare) + "\n")
+        s.save(approve(FAST, bare))
+        got = found(s)
+        assert list(got["women"]) == [id_of(s, "Cassia")] and arius not in got["women"], "Macrina wrote nothing"
+        assert list(got["bare-topics"]) == ["t000003"] and next(f["kind"] for f in s.insights()["findings"] if f["id"] == "bare-topics") == "topic"
+        assert got["unanswered"] == {"Why we fast?": "not approved by you yet; finds Fasting"}, "the book it expects is only suggested"
+        fasting = next(w for w in s.summary([])["works"] if w["title"] == "On Fasting")
+        s.save({f"fact:work_topic:{fasting['id']}:{FAST['id']}": {"status": "accepted", "note": "x"}})
+        assert "unanswered" not in found(s)
+
+
+def test_centuries():
+    assert [insights._century(x) for x in ("0304~", "03XX", "0300", "0301-05", "-0100", "-0099", "0000", "-01XX", "[0301..0350]")] == [4, 4, 3, 4, -2, -1, -1, -2, 4]
+    assert [insights._century(x) for x in ("[0300..0450]", "[..0787]", "soon")] == [None] * 3
+
+    def event(name, kind, date):
+        return name, json.dumps({"kind": kind, "date": date})
+    john, mary, euthymius = "John the Baptist", MARY[0], EUTHYMIUS[0]
+    with tempfile.TemporaryDirectory() as d:
+        s = with_saints(d, [BAPTIST, MARY, EUTHYMIUS], events=[event(john, "birth", "0304~"), event(john, "repose", "0410"),
+                                                              event(mary, "birth", "[0300..0450]"), event(mary, "repose", "-0100")])
+        assert insights.centuries(s.current()) == [{"century": -2, "saints": 0, "others": 1}, {"century": 4, "saints": 0, "others": 1}]
+    with tempfile.TemporaryDirectory() as d:
+        s = with_saints(d, [EUTHYMIUS, BAPTIST], [(euthymius + " of Melitene", "01-20", "orthocal_greek")],
+                        events=[event(john, "birth", "0304"), event(john, "birth", "0504")])
+        s.save({f"entry:{euthymius} of Melitene": {"saints": [id_of(s, EUTHYMIUS[0])], "occasion": "repose"}})
+        own = {"record": "life_event", "person": id_of(s, EUTHYMIUS[0]), "kind": "repose", "date": "0473", "evidence": SEEN}
+        s.save({}, [own])
+        assert insights.centuries(s.current()) == [{"century": 5, "saints": 1, "others": 0}], "accounts a century or more apart say nothing"
+
+
+def test_reliability():
+    def of(s):
+        return {r.pop("source"): r for r in s.insights()["reliability"]}
+    with tempfile.TemporaryDirectory() as d:
+        s = with_saints(d, [BAPTIST, MARY], [("Olga of Kiev", "07-11", "oca")], [(BAPTIST[0], x) for x in ("John Baptist", "The Forerunner", "Yahya", "Mother of God")],
+                        [(BAPTIST[0], f'{{"kind": "birth", "date": "{x}"}}') for x in ("0304", "0310")])
+        john, mary = id_of(s, BAPTIST[0]), id_of(s, MARY[0])
+        assert of(s) == {"wikidata": {"accepted": 0, "rejected": 0, "disputed": 2}}, "nobody judged the rest, nor the days a person gave"
+        name = {f["text"]: f"fact:{fact_key(f)}" for f in s.current().by["name"] if f["person"] == john}
+        s.save({name["John Baptist"]: {"same_as": name["Yahya"][len("fact:"):]}, name["Mother of God"]: {"moved_to": mary}})
+        assert of(s)["wikidata"] == {"accepted": 0, "rejected": 0, "disputed": 2}, "a rewording, and somebody else's, weren't wrong"
+        s.save({name["Yahya"]: {"status": "accepted", "note": "x"}, name["The Forerunner"]: {"status": "rejected", "note": "x"}})
+        assert of(s)["wikidata"] == {"accepted": 1, "rejected": 1, "disputed": 2}
+
+        # Signing off accepts what is there, whatever its source. What somebody added says nothing of a source.
+        olga = id_of(s, "Olga")
+        s.save({}, [{"record": "name", "person": olga, "text": "Helga", "kind": "variant", "language": None, "evidence": SEEN}])
+        assert "oca.org" not in of(s)
+        s.save({f"checked:{olga}": {"facts": s.current().check_of(olga)}})
+        assert of(s)["oca.org"] == {"accepted": 2, "rejected": 0, "disputed": 0}, "whom the entry means, and its day"
+
+    # One fact that two sources give counts for both.
+    with tempfile.TemporaryDirectory() as d:
+        s = with_saints(d, [BAPTIST, MARY])
+        *data, _ = s.data
+        s.feed(*data, [*(person(f"wikidata:{qid}", name) for name, qid in (BAPTIST, MARY)), *(tie(x, "wikidata:Q20", "met", "wikidata:Q21") for x in ("wikidata", OW))])
+        met, = s.current().by["link"]
+        s.save({f"fact:{fact_key(met)}": {"status": "rejected", "note": "x"}})
+        assert of(s) == {x: {"accepted": 0, "rejected": 1, "disputed": 0} for x in ("wikidata", OW)}
+
+
 if __name__ == "__main__":
     test_entries()
     test_importance()
     test_pairs()
     test_disputes()
+    test_what_matters()
+    test_what_to_trust()
+    test_what_lacks()
+    test_centuries()
+    test_reliability()
     print("ok")

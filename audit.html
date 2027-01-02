@@ -134,7 +134,7 @@ async function call(path, body) {
 let reading = Promise.resolve(), nextRead = null;
 function load() { return nextRead ??= reading = reading.catch(() => {}).then(() => { nextRead = null; return read(); }); }
 async function read() {
-  D = await call("/audit"); oldFacts = true;
+  D = await call("/audit"); oldFacts = oldInsights = true;
   S = Object.fromEntries(D.saints.map(s => [s.id, s]));
   E = Object.fromEntries(D.entries.map(e => [e.id, e]));
   I = Object.fromEntries(D.icons.map(i => [i.key, i]));
@@ -309,7 +309,6 @@ function overview() {
   const o = D.overview, all = o.sainthood.confirmed ?? 0, r = o.release, lost = D.queues.find(q => q.id === "lost"), flagged = D.queues.find(q => q.id === "licenses");
   const blocked = D.error || lost || flagged, checked = o.state.checked ?? 0;
   const confirmed = more => url("saints", { sainthood: "confirmed", ...more });
-  const card = (title, sub, ...body) => h("section.card", {}, h("div", {}, h("h2", {}, title), sub && h("p.soft.small", {}, sub)), ...body);
   return h("div.stack", {},
     h("section.card.banner", { c: blocked ? "var(--critical)" : "var(--good)" },
       h("div.row", {}, h("h2", {}, blocked ? "✕ The next release is blocked" : "✓ The next release would pass its checks"),
@@ -325,48 +324,7 @@ function overview() {
           ["Not checked", o.state.unchecked ?? 0, "var(--edge)", confirmed({ state: "unchecked" })]]),
         h("div.row", {}, h("button.main", { onclick: () => start("unchecked") }, "Check the next one"), h("button", { onclick: () => start("unchecked", true) }, "Surprise me"))),
       h("section.card", {}, h("div.row", {}, h("h2", {}, "Needs you most"), h("a.push", { href: "#/todo" }, "All of it")),
-        h("div", {}, D.queues.slice(0, 6).map(q => h("div.row", { style: "padding:5px 0" }, chip(q.level, n(q.items.length)), h("a", { href: queueLink(q) }, q.title)))))),
-    h("div.tiles", {}, [["Confirmed saints", all, confirmed()], ["Candidates", o.sainthood.candidate, url("saints", { sainthood: "candidate" })],
-      ["Not saints", o.sainthood.not_a_saint, url("saints", { sainthood: "not_a_saint" })], ["Calendar entries", D.entries.length, "#/entries"],
-      ["Facts", o.facts, "#/facts"], ["Icons", D.icons.length, "#/icons"]].map(([t, v, href]) => h("a.tile", { href }, h("b", {}, n(v)), h("span", {}, t)))),
-    h("div.grid", {},
-      card("How complete confirmed saints are", "Click one to see who lacks it.", bars(o.fields.map(f => [f.title, f.have, confirmed({ missing: f.id }),
-        `${f.title}: ${n(f.have)} have it, ${n(all - f.have)} don't`]), all)),
-      card("Facts by kind", `${n(o.facts)} facts, ${n(o.status.accepted)} checked, ${n(o.status.disputed)} disputed, ${n(o.status.rejected)} rejected.`,
-        h("div.scroll", {}, h("table", {}, h("thead", {}, h("tr", {}, ["Kind", "Not checked", "Checked", "Disputed", "Rejected"].map((t, i) => h(i ? "th.n" : "th", {}, t)))),
-          h("tbody", {}, Object.entries(o.kinds).map(([k, c]) => h("tr", {}, h("td", {}, h("a", { href: url("facts", { kind: k }) }, KIND[k] ?? cap(k))),
-            ["imported", "accepted", "disputed", "rejected"].map(s => h("td.n", {}, n(c[s])))))))))),
-    h("div.grid", {}, calendar(),
-      card("Kept by which tradition", "Confirmed saints; orthocal names a tradition, not a church.", segments([["Both", o.traditions.both, "var(--s1)"],
-        ["Slavic only", o.traditions.slavic, "var(--s2)"], ["Greek only", o.traditions.greek, "var(--s3)"], ["Neither named", o.traditions.neither, "var(--edge)"]]),
-        h("h3", {}, "Saints per church"), bars(o.churches.map(([c, v]) => [cap(c), v, confirmed({ church: c })]))),
-      card("Where facts come from", "Citations per source.", bars(o.sources.map(([s, v]) => [s, v, url("facts", { source: s })])),
-        h("h3", {}, "Sources behind each fact"), segments([["One", o.evidence[1] ?? 0, "var(--h1)"], ["Two", o.evidence[2] ?? 0, "var(--h2)"], ["Three or more", o.evidence[3] ?? 0, "var(--h4)"]])),
-      card("Women and men", "By Wikidata; angels and groups are left out.", ["saints", "others"].map(k => { const g = o.gender[k]; return [h("h3", {}, k === "saints" ? "Confirmed saints" : "Everybody else"),
-        segments([["Women", g.female ?? 0, "var(--s1)"], ["Men", g.male ?? 0, "var(--s2)"], ["Unknown", g.unknown ?? 0, "var(--edge)"]])]; })),
-      o.ties.length > 0 && card("Ties between people", "A source is good enough when 95% of those checked are right.", h("table", {}, h("thead", {}, h("tr", {}, ["Source", "Ties", "Checked", "Right"].map((t, i) => h(i ? "th.n" : "th", {}, t)))),
-        h("tbody", {}, o.ties.map(t => h("tr", {}, h("td", {}, t.checked < t.sample ? h("a", { href: "#/todo/ties:" + t.source }, t.source) : t.source), h("td.n", {}, n(t.all)), h("td.n", {}, `${t.checked} of ${t.sample}`), h("td.n", {}, t.checked ? pct(t.right, t.checked) : "–")))))),
-      bookCard(card, o.books), questionCard(card, o.books),
-      card("What is commemorated", "Entries by occasion; unspecified ones only name somebody.", bars(o.occasions.map(([k, v]) => [cap(k), v, url("entries", { occasion: k })]))),
-      card("Icons", "Not in the data set yet; approved ones go to the app.", bars(Object.entries(o.icons).map(([k, v]) => [cap(LABEL[k] ?? k), v, url("icons", { state: k })])),
-        h("h3", {}, "Licenses"), bars(o.licenses.map(([k, v]) => [k, v, url("icons", { license: k })]))),
-      card("When each source was last read", "From the database as it was when this site started or a runner ended; restart it after an import from a terminal.",
-        h("table", {}, h("tbody", {}, Object.entries(o.read).sort((a, b) => a[1] < b[1] ? -1 : 1).map(([s, d]) => h("tr", {}, h("td", {}, s), h("td.n", {}, d))))))));
-}
-function bookCard(card, b) {
-  return b.works > 0 && card("Books", `${n(b.works)} books by ${n(b.writers)} people; ${n(b.about)} have a topic, ${n(b.read)} can be read for free.`, h("h3", {}, "Books per author"), bars(b.authors.map(([id, v]) => [S[id]?.name ?? id, v, "#/saint/" + id])),
-    h("h3", {}, "Women and men among the authors"), segments([["Women", b.gender.female ?? 0, "var(--s1)"], ["Men", b.gender.male ?? 0, "var(--s2)"], ["Unknown", b.gender.unknown ?? 0, "var(--edge)"]]),
-    b.samples.length > 0 && h("table", {}, h("thead", {}, h("tr", {}, ["Source", "Books", "Checked", "Right"].map((t, i) => h(i ? "th.n" : "th", {}, t)))),
-      h("tbody", {}, b.samples.map(t => h("tr", {}, h("td", {}, t.checked < t.sample ? h("a", { href: "#/todo/works:" + t.source }, t.source) : t.source), h("td.n", {}, n(t.all)), h("td.n", {}, `${t.checked} of ${t.sample}`), h("td.n", {}, t.checked ? pct(t.right, t.checked) : "–"))))));
-}
-function questionCard(card, b) {
-  const s = b.score;
-  if (b.damaged) return card("Questions the books answer", "", h("p", {}, chip("critical", "can't be read"), " " + b.damaged));
-  return card("Questions the books answer", "Only topics you approved and facts nobody doubts count.", h("div.hero", {}, `${n(s.passed)} of ${n(s.of)}`),
-    s.approved < s.of && h("p", {}, chip("warning", "provisional"), ` ${n(s.of - s.approved)} of the ${n(s.of)} questions aren't approved by you yet (dataset/questions.jsonl).`),
-    h("p.soft.small", {}, b.held_out.of ? `Held out: ${n(b.held_out.passed)} of ${n(b.held_out.of)}.` : "No held-out questions yet: ten are for you to write, without showing them to whoever drafts topics."),
-    h("details", {}, h("summary", {}, "Each question"), s.rows.map(r => h("p.small", {}, r.passed ? "✓ " : "✕ ", r.question, h("span.soft", {}, ` ${r.found.join(", ") || "no topic found"}${r.book ? `; book in place ${r.book}` : "; no expected book"}`)))),
-    b.without.length > 0 && h("details", {}, h("summary", {}, `Topics without books: ${n(b.without.length)}`), h("p.small", {}, b.without.map((t, i) => [i ? ", " : "", h("a", { href: "#/topic/" + t }, TOPIC[t]?.name ?? t)]))));
+        h("div", {}, D.queues.slice(0, 6).map(q => h("div.row", { style: "padding:5px 0" }, chip(q.level, n(q.items.length)), h("a", { href: queueLink(q) }, q.title)))))));
 }
 function release() {
   const r = D.overview.release, list = (title, rows, empty) => h("section.card", {}, h("h2", {}, `${title}: ${n(rows.length)}`),
@@ -391,17 +349,17 @@ function start(id, random) {
   if (!q) return toast("Nothing left here.");
   go(q.title, q.kind, q.items, random ? Math.floor(Math.random() * q.items.length) : 0, q.id);
 }
-// `queue`: its id, if the list is one of those to do. What is answered already, but not in the data yet, isn't asked again.
-function go(title, kind, items, at, queue) {
+// `queue`: its id, if the list is one of those to do. `home`: where its end leads. What is answered already, but not in the data yet, isn't asked again.
+function go(title, kind, items, at, queue, home) {
   const first = items[at]; if (queue) items = items.filter(id => !outbox.answerTo(kind, id));
   if (!items.length) return toast("Nothing left here.");
-  walk = { title, kind, queue, items: [...items], at: Math.max(0, items.indexOf(first)) }; location.hash = pageOf[kind](walk.items[walk.at]);
+  walk = { title, kind, queue, home, items: [...items], at: Math.max(0, items.indexOf(first)) }; location.hash = pageOf[kind](walk.items[walk.at]);
 }
 function step(by) {
   if (!walk || busy) return;
   const at = walk.at + by;
   if (at < 0) return;
-  if (at >= walk.items.length) { toast("End of the list."); location.hash = "#/todo"; return; }
+  if (at >= walk.items.length) { toast("End of the list."); location.hash = walk.home ?? "#/todo"; return; }
   walk.at = at; location.hash = pageOf[walk.kind](walk.items[at]);
 }
 function walker(kind, id) {
@@ -411,19 +369,20 @@ function walker(kind, id) {
   return [back, key("j", "Skip →", () => step(1)), h("span.place.soft.small", {}, placeText())];
 }
 const placeText = () => walk ? `${n(walk.at + 1)} of ${n(walk.items.length)} · ${walk.title}` : "";
-function todo(id) {
+// One list. Also a finding of the page Insights, which is none of those to do: nothing in it has to be answered.
+function todo(id, findings) {
   if (!id) return h("div.stack", {}, h("h1", {}, "To do"), h("p.soft", {}, "Most serious first."), joinCard(),
     h("div.tight", {}, D.queues.length ? D.queues.map(q => h("a.queue", { href: queueLink(q) }, h("b", {}, n(q.items.length)),
       h("div", {}, h("h2", {}, q.title), h("p.soft.small", {}, q.why)), chip(q.level, { critical: "blocks or breaks", serious: "look soon", warning: "to decide", info: "to fill in" }[q.level]))) : h("p", {}, "Nothing. Well done.")));
-  const q = D.queues.find(q => q.id === id);
-  if (!q) return h("div.stack", {}, h("h1", {}, "Nothing left here"), id === "pairs" && joinCard(), h("a", { href: "#/todo" }, "Back to the list"));
-  const link = (x, i) => pageOf[q.kind] ? h("a", { href: pageOf[q.kind](x), onclick: () => { walk = { title: q.title, kind: q.kind, queue: q.id, items: [...q.items], at: i }; } }, nameOf(q.kind, x))
+  const q = (findings ?? D.queues).find(q => q.id === id), home = findings ? "#/insights" : "#/todo", queue = findings ? undefined : id;
+  if (!q) return h("div.stack", {}, h("h1", {}, "Nothing left here"), id === "pairs" && joinCard(), h("a", { href: home }, "Back to the list"));
+  const link = (x, i) => pageOf[q.kind] ? h("a", { href: pageOf[q.kind](x), onclick: () => { walk = { title: q.title, kind: q.kind, queue, home, items: [...q.items], at: i }; } }, nameOf(q.kind, x))
     : q.kind === "approve" ? h("a", { href: "/approve#saint:" + encodeURIComponent(S[x].name) }, S[x].name)
     : q.kind === "decision" ? h("div.row", {}, h("span", {}, x), h("button.quiet", { onclick: () => undo(x) }, "Withdraw it")) : h("span", {}, x);
   const box = h("div.stack");
-  return h("div.stack", {}, h("a", { href: "#/todo" }, "← To do"), h("h1", {}, q.title), h("p.soft", {}, `${n(q.items.length)}. ${q.why}`), id === "pairs" && joinCard(),
-    pageOf[q.kind] && h("div", {}, h("button.main", { onclick: () => go(q.title, q.kind, q.items, 0, q.id) }, "Go through them one by one")),
-    more(box, q.items, x => h("div.card", { style: "padding:10px 16px" }, link(...x)), true));
+  return h("div.stack", {}, h("a", { href: home }, findings ? "← Insights" : "← To do"), h("h1", {}, q.title), h("p.soft", {}, `${n(q.items.length)}. ${q.why}`), id === "pairs" && joinCard(),
+    pageOf[q.kind] && h("div", {}, h("button.main", { onclick: () => go(q.title, q.kind, q.items, 0, queue, home) }, "Go through them one by one")),
+    more(box, q.items, x => h("div.card", { style: "padding:10px 16px" }, link(...x), q.notes?.[x[0]] && h("p.soft.small", {}, q.notes[x[0]])), true));
 }
 // Rows in portions: thousands at once would make the page slow.
 function more(box, rows, draw, numbered) {
@@ -1059,7 +1018,7 @@ async function runLog(id) {
 }
 
 // ---- pages ----
-const NAV = [["", "Overview"], ["todo", "To do"], ["saints", "Saints"], ["entries", "Calendar"], ["works", "Books"], ["topics", "Topics"], ["facts", "Facts"], ["icons", "Icons"], ["sources", "Sources"], ["release", "Release"], ["history", "History"], ["runners", "Runners"]];
+const NAV = [["", "Overview"], ["todo", "To do"], ["insights", "Insights"], ["saints", "Saints"], ["entries", "Calendar"], ["works", "Books"], ["topics", "Topics"], ["facts", "Facts"], ["icons", "Icons"], ["sources", "Sources"], ["release", "Release"], ["history", "History"], ["runners", "Runners"]];
 const PARENT = { page: "todo", ref: "todo", tie: "todo", about: "todo", shelf: "todo", wrote: "todo", read: "todo", pair: "todo", dispute: "todo", short: "todo", work: "works", topic: "topics", saint: "saints", entry: "entries", icon: "icons" };
 let shown = 0;
 async function show() {
@@ -1074,7 +1033,7 @@ async function show() {
     // The runners also work while there is no data set. A list one goes through doesn't wait for an import's data.
     if (page !== "runners" && !(D && L && walk?.kind === page)) await ready;
     if (page === "facts" && (!facts || oldFacts)) { oldFacts = false; facts = await call("/facts").catch(e => { oldFacts = true; throw e; }); }
-    view = page === "runners" ? runnersPage() : page === "todo" ? todo(id) : page === "release" ? release() : page === "history" ? await past(args) : page === "saint" ? await saint(id)
+    view = page === "runners" ? runnersPage() : page === "todo" ? todo(id) : page === "insights" ? await insightsPage(id) : page === "release" ? release() : page === "history" ? await past(args) : page === "saint" ? await saint(id)
       : page === "entry" ? entry(id) : page === "icon" ? icon(id) : page === "page" ? wikiPage(id) : page === "ref" ? ref(decodeURIComponent(id)) : page === "tie" ? tiePage(decodeURIComponent(id))
       : page === "work" ? await workPage(id) : page === "topic" ? topicPage(id) : page === "about" ? aboutPage(decodeURIComponent(id)) : page === "shelf" ? shelfPage(decodeURIComponent(id)) : page === "wrote" ? wrotePage(decodeURIComponent(id)) : page === "read" ? readPage(decodeURIComponent(id)) : page === "pair" ? pairPage(decodeURIComponent(id)) : page === "dispute" ? disputePage(decodeURIComponent(id)) : page === "short" ? await shortPage() : LISTS[page] ? browse(page, args) : overview();
   } catch (e) { view = h("p", {}, "This page failed: " + e.message); console.error(e); }

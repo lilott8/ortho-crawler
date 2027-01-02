@@ -153,7 +153,7 @@ def make_server(items: List[dict], decisions_path: str, port: int,
                 with open(os.path.join(_HERE, PAGES[self.path]), "rb") as fh:
                     kind = "javascript" if self.path.endswith(".js") else "html"
                     return self._reply(200, fh.read(), f"text/{kind}; charset=utf-8")
-            if site and (self.path in ("/audit", "/facts", "/history", "/lists")
+            if site and (self.path in ("/audit", "/facts", "/history", "/lists", "/insights")
                          or self.path.startswith(("/saint/", "/saints/", "/work/"))):
                 return self._audit()
             if runs and self.path == "/runs":
@@ -196,6 +196,8 @@ def make_server(items: List[dict], decisions_path: str, port: int,
                     return self._json(200, site.current().fact_rows())
                 if self.path == "/history":
                     return self._json(200, audit.history(decisions_path))
+                if self.path == "/insights":
+                    return self._json(200, site.insights())
                 if self.path == "/lists":
                     return self._json(200, LISTS)
                 if self.path.startswith("/saints/"):      # a list to sign off: never more than a page of it

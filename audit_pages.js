@@ -1,5 +1,5 @@
 // Questions of the audit site: two names that may be one saint, accounts that disagree, whom an entry means,
-// and short saints signed off a list at a time.
+// and short saints signed off a list at a time. Also what the data says as a whole.
 // Plain script, loaded before the one in audit.html, whose helpers and data it uses once a page is drawn.
 "use strict";
 let PAIR = {}, DISPUTE = {};
@@ -148,4 +148,75 @@ async function shortPage() {
   };
   return h("div.stack", {}, head, h("p.soft", {}, `${n(open.length)} to go. Untick what looks wrong: it stays unchecked, for a closer look afterwards.`),
     h("div.grid", {}, saints.map(card)), foot("short", "", button, look));
+}
+
+// ---- insights: what matters, what lacks, what to trust; then the charts ----
+let INSIGHTS, oldInsights = true;
+async function insightsPage(id) {
+  // Read when the page is opened and something was saved since, not after every save.
+  if (oldInsights) { oldInsights = false; INSIGHTS = await call("/insights").catch(e => { oldInsights = true; throw e; }); }
+  if (id) return todo(id, INSIGHTS.findings);
+  const o = D.overview, all = o.sainthood.confirmed ?? 0;
+  const confirmed = more => url("saints", { sainthood: "confirmed", ...more });
+  const card = (title, sub, ...body) => h("section.card", {}, h("div", {}, h("h2", {}, title), sub && h("p.soft.small", {}, sub)), ...body);
+  return h("div.stack", {}, h("h1", {}, "Insights"),
+    h("div.tight", {}, INSIGHTS.findings.map(f => h("a.queue", { href: "#/insights/" + f.id }, h("b", {}, n(f.items.length)), h("div", {}, h("h2", {}, f.title), h("p.soft.small", {}, f.why))))),
+    h("div.grid", {}, centuryCard(card), trustCard(card)),
+    h("div.tiles", {}, [["Confirmed saints", all, confirmed()], ["Candidates", o.sainthood.candidate, url("saints", { sainthood: "candidate" })],
+      ["Not saints", o.sainthood.not_a_saint, url("saints", { sainthood: "not_a_saint" })], ["Calendar entries", D.entries.length, "#/entries"],
+      ["Facts", o.facts, "#/facts"], ["Icons", D.icons.length, "#/icons"]].map(([t, v, href]) => h("a.tile", { href }, h("b", {}, n(v)), h("span", {}, t)))),
+    h("div.grid", {},
+      card("How complete confirmed saints are", "Click one to see who lacks it.", bars(o.fields.map(f => [f.title, f.have, confirmed({ missing: f.id }),
+        `${f.title}: ${n(f.have)} have it, ${n(all - f.have)} don't`]), all)),
+      card("Facts by kind", `${n(o.facts)} facts, ${n(o.status.accepted)} checked, ${n(o.status.disputed)} disputed, ${n(o.status.rejected)} rejected.`,
+        h("div.scroll", {}, h("table", {}, h("thead", {}, h("tr", {}, ["Kind", "Not checked", "Checked", "Disputed", "Rejected"].map((t, i) => h(i ? "th.n" : "th", {}, t)))),
+          h("tbody", {}, Object.entries(o.kinds).map(([k, c]) => h("tr", {}, h("td", {}, h("a", { href: url("facts", { kind: k }) }, KIND[k] ?? cap(k))),
+            ["imported", "accepted", "disputed", "rejected"].map(s => h("td.n", {}, n(c[s])))))))))),
+    h("div.grid", {}, calendar(),
+      card("Kept by which tradition", "Confirmed saints; orthocal names a tradition, not a church.", segments([["Both", o.traditions.both, "var(--s1)"],
+        ["Slavic only", o.traditions.slavic, "var(--s2)"], ["Greek only", o.traditions.greek, "var(--s3)"], ["Neither named", o.traditions.neither, "var(--edge)"]]),
+        h("h3", {}, "Saints per church"), bars(o.churches.map(([c, v]) => [cap(c), v, confirmed({ church: c })]))),
+      card("Where facts come from", "Citations per source.", bars(o.sources.map(([s, v]) => [s, v, url("facts", { source: s })])),
+        h("h3", {}, "Sources behind each fact"), segments([["One", o.evidence[1] ?? 0, "var(--h1)"], ["Two", o.evidence[2] ?? 0, "var(--h2)"], ["Three or more", o.evidence[3] ?? 0, "var(--h4)"]])),
+      card("Women and men", "By Wikidata; angels and groups are left out.", ["saints", "others"].map(k => { const g = o.gender[k]; return [h("h3", {}, k === "saints" ? "Confirmed saints" : "Everybody else"),
+        segments([["Women", g.female ?? 0, "var(--s1)"], ["Men", g.male ?? 0, "var(--s2)"], ["Unknown", g.unknown ?? 0, "var(--edge)"]])]; })),
+      o.ties.length > 0 && card("Ties between people", "A source is good enough when 95% of those checked are right.", h("table", {}, h("thead", {}, h("tr", {}, ["Source", "Ties", "Checked", "Right"].map((t, i) => h(i ? "th.n" : "th", {}, t)))),
+        h("tbody", {}, o.ties.map(t => h("tr", {}, h("td", {}, t.checked < t.sample ? h("a", { href: "#/todo/ties:" + t.source }, t.source) : t.source), h("td.n", {}, n(t.all)), h("td.n", {}, `${t.checked} of ${t.sample}`), h("td.n", {}, t.checked ? pct(t.right, t.checked) : "–")))))),
+      bookCard(card, o.books), questionCard(card, o.books),
+      card("What is commemorated", "Entries by occasion; unspecified ones only name somebody.", bars(o.occasions.map(([k, v]) => [cap(k), v, url("entries", { occasion: k })]))),
+      card("Icons", "Not in the data set yet; approved ones go to the app.", bars(Object.entries(o.icons).map(([k, v]) => [cap(LABEL[k] ?? k), v, url("icons", { state: k })])),
+        h("h3", {}, "Licenses"), bars(o.licenses.map(([k, v]) => [k, v, url("icons", { license: k })]))),
+      card("When each source was last read", "From the database as it was when this site started or a runner ended; restart it after an import from a terminal.",
+        h("table", {}, h("tbody", {}, Object.entries(o.read).sort((a, b) => a[1] < b[1] ? -1 : 1).map(([s, d]) => h("tr", {}, h("td", {}, s), h("td.n", {}, d))))))));
+}
+function centuryCard(card) {
+  const them = INSIGHTS.centuries, at = Object.fromEntries(them.map(c => [c.century, c])), last = Math.max(0, ...them.map(c => c.century));
+  const th = c => c + (c > 3 && c < 21 ? "th" : ["th", "st", "nd", "rd"][c % 10] ?? "th"), count = (list, who) => list.reduce((a, c) => a + c[who], 0);
+  // Every century, as an empty one says something too.
+  const chart = who => bars([["Before Christ", count(them.filter(c => c.century < 0), who)], ...Array.from({ length: last }, (_, i) => [th(i + 1), at[i + 1]?.[who] ?? 0])]);
+  return card("People per century", `By birth, or else by repose. Only ${n(count(them, "saints") + count(them, "others"))} of ${n(D.saints.length)} have a date that says which century.`,
+    h("h3", {}, "Confirmed saints"), chart("saints"), h("h3", {}, "Everybody else"), chart("others"));
+}
+function trustCard(card) {
+  const rows = INSIGHTS.reliability, judged = r => r.accepted + r.rejected;
+  return card("How reliable each source is", "Facts you accepted or rejected, one by one or by signing off, and those still disputed. A fact with two sources counts for both. Rewordings and facts moved to somebody else don't count as wrong.",
+    !rows.some(judged) && h("p", {}, "You haven't judged any fact yet."),
+    rows.length > 0 && h("table", {}, h("thead", {}, h("tr", {}, ["Source", "Accepted", "Rejected", "Disputed", "Right"].map((t, i) => h(i ? "th.n" : "th", {}, t)))),
+      h("tbody", {}, rows.map(r => h("tr", {}, h("td", {}, h("a", { href: url("facts", { source: r.source }) }, r.source)), ["accepted", "rejected", "disputed"].map(k => h("td.n", {}, n(r[k]))), h("td.n", {}, judged(r) < 20 ? "–" : pct(r.accepted, judged(r))))))),
+    h("p.soft.small", {}, "A percentage only from 20 judged facts on."));
+}
+function bookCard(card, b) {
+  return b.works > 0 && card("Books", `${n(b.works)} books by ${n(b.writers)} people; ${n(b.about)} have a topic, ${n(b.read)} can be read for free.`, h("h3", {}, "Books per author"), bars(b.authors.map(([id, v]) => [S[id]?.name ?? id, v, "#/saint/" + id])),
+    h("h3", {}, "Women and men among the authors"), segments([["Women", b.gender.female ?? 0, "var(--s1)"], ["Men", b.gender.male ?? 0, "var(--s2)"], ["Unknown", b.gender.unknown ?? 0, "var(--edge)"]]),
+    b.samples.length > 0 && h("table", {}, h("thead", {}, h("tr", {}, ["Source", "Books", "Checked", "Right"].map((t, i) => h(i ? "th.n" : "th", {}, t)))),
+      h("tbody", {}, b.samples.map(t => h("tr", {}, h("td", {}, t.checked < t.sample ? h("a", { href: "#/todo/works:" + t.source }, t.source) : t.source), h("td.n", {}, n(t.all)), h("td.n", {}, `${t.checked} of ${t.sample}`), h("td.n", {}, t.checked ? pct(t.right, t.checked) : "–"))))));
+}
+function questionCard(card, b) {
+  const s = b.score;
+  if (b.damaged) return card("Questions the books answer", "", h("p", {}, chip("critical", "can't be read"), " " + b.damaged));
+  return card("Questions the books answer", "Only topics you approved and facts nobody doubts count.", h("div.hero", {}, `${n(s.passed)} of ${n(s.of)}`),
+    s.approved < s.of && h("p", {}, chip("warning", "provisional"), ` ${n(s.of - s.approved)} of the ${n(s.of)} questions aren't approved by you yet (dataset/questions.jsonl).`),
+    h("p.soft.small", {}, b.held_out.of ? `Held out: ${n(b.held_out.passed)} of ${n(b.held_out.of)}.` : "No held-out questions yet: ten are for you to write, without showing them to whoever drafts topics."),
+    h("details", {}, h("summary", {}, "Each question"), s.rows.map(r => h("p.small", {}, r.passed ? "✓ " : "✕ ", r.question, h("span.soft", {}, ` ${r.found.join(", ") || "no topic found"}${r.book ? `; book in place ${r.book}` : "; no expected book"}`)))),
+    b.without.length > 0 && h("details", {}, h("summary", {}, `Topics without books: ${n(b.without.length)}`), h("p.small", {}, b.without.map((t, i) => [i ? ", " : "", h("a", { href: "#/topic/" + t }, TOPIC[t]?.name ?? t)]))));
 }

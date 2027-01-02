@@ -88,6 +88,11 @@ def _says(r: dict, called: Dict[str, str]) -> str:
                       for f in fields if r.get(f))
 
 
+def _released(public: List[dict]) -> Dict[str, str]:
+    """{id: name} of the saints among what ``dataset_release._public`` gives."""
+    return {r["id"]: r["name"] for r in public if r["record"] == "person" and r["sainthood"] == "confirmed" and not r.get("merged_into")}
+
+
 class Model:
     """Everything the pages show, from one build. ``known`` includes the build's new ids."""
 
@@ -102,8 +107,7 @@ class Model:
         now = saint_ids.current(known)
         # Who and what a release would have: confirmed, and not resting on a source held back.
         public = dataset_release._public(built)
-        self.next = {r["id"]: r["name"] for r in public
-                     if r["record"] == "person" and r["sainthood"] == "confirmed" and not r.get("merged_into")}
+        self.next = _released(public)
         self.unsettled = dataset_release.unsettled(public)
         self.written = _follow_merges(decisions, known)
         self.passed = passed(decisions, known)
@@ -167,6 +171,12 @@ class Model:
         self.saints = {id_: self._row(p) for id_, p in self.people.items()}
 
     importance = cached_property(insights.importance)
+    overall = cached_property(insights.overall)         # only when asked for: a save has no time for it
+
+    def lost_without(self, source: str) -> List[str]:
+        """Saints the next release would lose if this source were held back: asked of the release itself."""
+        held = [{**r, "may_release": "no"} if r["record"] == "source" and r["id"] == source else r for r in self.built.records]
+        return sorted(self.next.keys() - _released(dataset_release._public(self.built._replace(records=held))).keys())
 
     def facts_of(self, sid: str) -> List[dict]:
         """A saint's own facts, and who keeps the calendar entries that mean them."""
@@ -904,6 +914,9 @@ class Site:
 
     def work(self, id_: str) -> Optional[dict]:
         return self.model_now().work(id_)
+
+    def insights(self) -> dict:
+        return self.model_now().overall
 
     def join(self, main: str, others: List[str]) -> List[Tuple[str, int]]:
         """Decide that ``others`` are the saint ``main``; returns the (name, row id of the
