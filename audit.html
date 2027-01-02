@@ -126,7 +126,7 @@ function toast(text, bad) {
 }
 async function call(path, body) {
   const r = await fetch(path, body && { method: "POST", body: JSON.stringify(body) }), reply = await r.json();
-  if (!r.ok) throw new Error(reply.error || `${r.status}`);
+  if (!r.ok) throw Object.assign(new Error(reply.error || `${r.status}`), { status: r.status });
   return reply;
 }
 // One at a time, so that an older answer never replaces a newer one. Who asks during one gets the next.
@@ -148,21 +148,24 @@ const readAgain = () => load().catch(e => { toast("Saved, but the data couldn't 
 async function save(body, said = "Saved", path = "/save") {
   if (busy) return false;
   busy = true; document.body.style.cursor = "progress";
+  let sent = false;
   try {
-    await outbox.settled();
-    if (path !== "/save") outbox.forget();
+    await outbox.settled(); sent = true;
     const { before } = await call(path, body);
-    if (before) outbox.note({ said, decisions: before, at: location.hash }, before);
+    if (before) outbox.note({ said, decisions: before, at: location.hash }, before); else outbox.forget();
     await readAgain().then(() => toast(said), () => {}); return true;
   }
-  catch (e) { toast("Not saved: " + e.message, true); return false; }
+  catch (e) {
+    if (sent && !(e.status < 500)) outbox.forget();       // it may have been written all the same
+    toast((sent && !e.status ? "The site didn't answer, so look whether this was saved: " : "Not saved: ") + e.message, true); return false;
+  }
   finally { busy = false; document.body.style.cursor = ""; }
 }
 
 // ---- answers: saved in the background while the next question is on screen ----
-async function post(decisions) {
+async function post(decisions, again) {
   let r, reply;
-  try { r = await fetch("/save", { method: "POST", body: JSON.stringify({ decisions }) }); reply = await r.json(); }
+  try { r = await fetch("/save", { method: "POST", body: JSON.stringify({ decisions, again }) }); reply = await r.json(); }
   catch { throw new Error("the site can't be reached"); }
   if (r.status === 400) throw new Refused(reply.error);
   if (!r.ok) throw new Error(reply.error || `the site says ${r.status}`);
@@ -204,6 +207,7 @@ function tidyWalk() {
   walk.items = walk.items.filter((id, i) => i <= walk.at || open.has(id) || refusals.has(`${walk.kind} ${id}`));
 }
 let undoing = 0, undoneAt;
+const called = items => items.length > 3 ? `${n(items.length)} answers` : items.map(i => [i.said, i.name].filter(Boolean).join(" · ")).join("; ");
 async function takeBack() {
   if (busy) return;
   if (!undoing++) { undoneAt = location.hash; touched = false; }
@@ -212,14 +216,15 @@ async function takeBack() {
     if (outbox.waiting) toast(outbox.problem ? `Can't take it back yet: ${outbox.problem}. It is tried again.` : "Taking it back…");
     const items = await undone;
     if (!items) return toast("Nothing more to take back here. Your decisions are in History.");
-    const [item] = items, mine = walk && walk.kind === item.kind, said = "Taken back: " + (items.length > 1 ? `${n(items.length)} answers` : [item.said, item.name].filter(Boolean).join(" · "));
+    const [item] = items, mine = walk && walk.kind === item.kind, stand = items.stand?.length > 0,
+      said = "Taken back: " + called(items) + (stand ? `. Not taken back: ${items.stand.map(i => i.name).join(", ")}. The site went away while that was saved, so what was decided before isn't known; answer again instead` : "");
     // Back to that question, unless somebody went on or began something else meanwhile.
-    if (location.hash !== undoneAt || touched || $("dialog").open) { items.toReversed().forEach(comeNext); return toast(said + (mine ? ". It comes next" : "")); }
+    if (location.hash !== undoneAt || touched || $("dialog").open) { items.toReversed().forEach(comeNext); return toast(said + (mine ? ". It comes next" : ""), stand); }
     if (mine) { const at = walk.items.indexOf(item.id); if (at >= 0) walk.at = at; else walk.items.splice(walk.at, 0, item.id); }
-    toast(said);
+    toast(said, stand);
     if (location.hash === item.at) show(); else location.hash = item.at;
     undoneAt = location.hash;                // the next undo in a row starts from here
-  } catch (e) { toast(`Not taken back, so your answer stands: ${e.message}.`, true); }
+  } catch (e) { toast(e instanceof Refused ? `Not taken back, so this stands: ${called(e.stand)}. ${cap(e.message)}.` : `It isn't known whether that was taken back: ${e.message}. U tries again.`, true); }
   finally { undoing--; }
 }
 // What the waiting list says, put in place: nothing else on the page is touched.
@@ -656,7 +661,7 @@ let current = null;
 async function saint(id) {
   let s;
   try { s = await call("/saint/" + id); }
-  catch (e) { return gone("saint", id, `${nameOf("saint", id)} isn't in the data set any more, or can't be read. ${e.message}`); }
+  catch (e) { return gone("saint", id, `${nameOf("saint", id)} isn't in the data set any more, or can't be read. ${e.message} `, h("button", { onclick: show }, "Try again")); }
   current = s;
   const of = kind => s.facts.filter(f => f.record === kind), d = s.decided;
   const whose = f => f.arrived.length ? f.arrived.map(a => h("button.quiet", { onclick: () => undo(a.key, a.undo) }, "Move back"))

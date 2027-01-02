@@ -17,13 +17,16 @@ function make({ bad = {}, hold = false, had = {} } = {}) {
   const t = { file: { ...had }, posts: [], told: [], reads: 0, hold, down: 0, after: 0, error: null, bad };
   let open = [];
   t.go = async () => { open.splice(0).forEach(go => go()); await tick(); };
-  const post = async decisions => {
+  const post = async (decisions, again) => {
     t.posts.push(decisions);
     if (t.hold) await new Promise(go => open.push(go));
     if (t.error) throw new Error(t.error);
     if (t.down) { t.down--; throw new Error("can't be reached"); }
     for (const k of Object.keys(decisions)) if (t.bad[k] && !(t.bad[k] === "undo" && !decisions[k].undo)) throw new Refused("bad " + k);
-    const before = Object.fromEntries(Object.keys(decisions).map(k => [k, t.file[k] ?? NONE]));
+    const before = Object.fromEntries(Object.keys(decisions).map(k => {
+      const was = t.file[k] ?? NONE;       // as Site.save: null when a repeated save may have been the first to say it
+      return [k, again && JSON.stringify(was) === JSON.stringify(decisions[k]) ? null : was];
+    }));
     for (const [k, d] of Object.entries(decisions)) if (d.undo) delete t.file[k]; else t.file[k] = d;
     if (t.after) { t.after--; throw new Error("gone before it replied"); }
     return before;
@@ -143,6 +146,46 @@ const checks = {
     assert.equal(t.box.waiting, 0); assert.deepEqual(t.file, { a: { v: "yes" } });
     await assert.rejects(t.box.undo(), /isn't known/);
   },
+  async "a lost reply, and the question answered again meanwhile: the last answer stands, and undo says so"() {
+    for (const early of [true, false]) {
+      const t = make({ hold: true, had: { a: { v: "old" } } }); t.after = 1;
+      t.add("a", "first"); await tick(); t.add("a", "second");
+      const undone = early && t.box.undo(); if (undone) undone.catch(() => {});
+      t.hold = false; await t.go(); await tick(20); await t.box.settled();
+      await assert.rejects(undone || t.box.undo(), e => e instanceof Refused && /isn't known/.test(e.message) && e.stand[0].said === "second");
+      await t.box.settled(); assert.deepEqual(t.file.a, { v: "second" });
+      assert.equal(await t.box.undo(), null);
+    }
+  },
+  async "a lost reply in a group: only that answer stands, and undo names it"() {
+    const t = make(); t.after = 1;
+    t.add("a", "yes", { group: 1 }); await tick(1); t.add("b", "yes", { group: 1 });
+    await tick(30); await t.box.settled();
+    const items = await t.box.undo();
+    assert.deepEqual([ids(items), ids(items.stand)], [["b"], ["a"]]);
+    assert.deepEqual(Object.keys(t.file), ["a"]); assert.equal(await t.box.undo(), null);
+  },
+  async "never reached the site at first: what was before is known"() {
+    const t = make({ had: { a: { v: "old" } } }); t.down = 2;
+    t.add("a"); await tick(40); await t.box.undo(); assert.deepEqual(t.file.a, { v: "old" });
+  },
+  async "answers that share some keys are undone one by one"() {
+    for (const late of [false, true]) {          // saved together, or the second one added during the first save
+      const t = make({ hold: true, had: { a: { v: "old" }, b: { v: "old" } } });
+      const two = { kind: "x", id: "1", said: "two", decisions: { a: { v: 1 }, b: { v: 1 } } }, one = { kind: "x", id: "2", said: "one", decisions: { a: { v: 2 } } };
+      t.box.add(two); if (late) await tick();
+      t.box.add(one); t.hold = false; await tick(); await t.go(); await t.box.settled();
+      assert.deepEqual(t.file, { a: { v: 2 }, b: { v: 1 } });
+      assert.equal((await t.box.undo())[0].said, "one"); assert.deepEqual(t.file, { a: { v: 1 }, b: { v: 1 } });
+      await t.box.undo(); assert.deepEqual(t.file, { a: { v: "old" }, b: { v: "old" } });
+    }
+    // Small, both, small again: the last one goes back to what the middle one said, not to before the first.
+    const t = make({ hold: true }), say = (v, ...keys) => t.box.add({ kind: "x", id: v, said: v, decisions: Object.fromEntries(keys.map(k => [k, { v }])) });
+    say("1", "a"); await tick(); say("2", "a", "b"); say("3", "a");
+    t.hold = false; await t.go(); await t.box.settled();
+    await t.box.undo(); assert.deepEqual(t.file, { a: { v: "2" }, b: { v: "2" } });
+    await t.box.undo(); assert.deepEqual(t.file, {}); assert.equal(await t.box.undo(), null);
+  },
   async "undo takes back a whole group, saved or not"() {
     const t = make({ hold: true });
     t.add("z"); await tick(); await t.go();
@@ -160,6 +203,26 @@ const checks = {
     await assert.rejects(t.box.undo(), e => e instanceof Refused && e.message === "bad b");
     assert.ok(t.file.b); assert.equal(t.box.waiting, 0);
     assert.deepEqual(ids(await t.box.undo()), ["a"]);
+  },
+  async "a refused undo keeps the earlier answers to the same question too"() {
+    for (const quick of [false, true]) {         // U twice in a row, or only after the refusal
+      const t = make({ had: { a: { v: "old" } } });
+      t.add("z"); await t.box.settled(); t.add("a", "first"); await t.box.settled(); t.add("a", "second"); await t.box.settled();
+      const real = t.box.post; t.box.post = d => d.a ? Promise.reject(new Refused("no")) : real(d);
+      const undone = t.box.undo(), next = quick && t.box.undo(); if (next) next.catch(() => {});
+      await assert.rejects(undone, Refused);
+      if (quick) await assert.rejects(next, Refused);
+      t.box.post = real;
+      assert.deepEqual(ids(await t.box.undo()), ["z"]); assert.deepEqual(t.file, { a: { v: "second" } });
+    }
+  },
+  async "an undo that failed isn't passed over by the next one"() {
+    const t = make();
+    t.add("a", "first"); await t.box.settled(); t.add("a", "second"); await t.box.settled(); t.down = 1;
+    const both = [t.box.undo(), t.box.undo()];
+    for (const r of await Promise.allSettled(both)) assert.ok(r.reason && !(r.reason instanceof Refused));
+    assert.deepEqual(t.file.a, { v: "second" });
+    await t.box.undo(); assert.deepEqual(t.file.a, { v: "first" });
   },
   async "an undo that can't reach the site can be tried again"() {
     const t = make();

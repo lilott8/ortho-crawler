@@ -6,10 +6,12 @@
 // The site looked at the answer and said no. Any other error: try again.
 class Refused extends Error {}
 
-// Whether `a` answers everything that `b` did.
+// Whether `a` answers everything that `b` did, or something of it.
 const covers = (a, b) => Object.keys(b.item.decisions).every(k => k in a.item.decisions);
+const shares = (a, b) => Object.keys(b.item.decisions).some(k => k in a.item.decisions);
 
-// post(decisions) -> what each key said before; posting that takes the save back.
+// post(decisions, again) -> what each key said before; posting that takes the save back. `again`: an earlier try may
+// have arrived without our hearing of it. Then null for a key that said the same already: what was before isn't known.
 // An item is {kind, id, decisions, said, group}; those with one `group` are undone together.
 class Outbox {
   // {item, state: waiting, sending or saved, before, over: answers it replaced before they were saved,
@@ -27,7 +29,9 @@ class Outbox {
 
   add(item) {
     const now = { item, state: "waiting", before: {}, over: [] };
-    for (const old of this.#log.filter(r => r.state !== "saved" && !r.taken && covers(now, r))) {
+    const between = [];                 // share a key, but stay answers of their own
+    for (const old of this.#log.filter(r => r.state !== "saved" && !r.taken && shares(now, r)).reverse()) {
+      if (!covers(now, old) || between.some(r => shares(r, old))) { between.push(old); continue; }
       now.over.push(...old.over, old);
       if (old.state === "waiting") this.#drop([old]);       // the last answer counts
     }
@@ -42,8 +46,9 @@ class Outbox {
   // After a join: nothing before it can be undone.
   forget() { for (const r of this.#log) r.stays = true; this.#tell("changed"); }
 
-  // Takes back the last answer, or its whole group, and returns the items; null if there is none.
-  // Throws if the site refuses (the answer stands for good) or can't be reached (undo may be tried again).
+  // Takes back the last answer, or its whole group, and returns the items; null if there is none. `stand` of that list:
+  // those that stand, because what was before isn't known. Throws Refused, with `stand`, if all of them stand for good;
+  // another error if the site can't be reached (undo may be tried again).
   async undo() {
     const last = this.#last(); if (!last) return null;
     const { group } = last.item, mine = group == null ? [last] : this.#log.filter(r => !r.taken && !r.stays && r.item.group === group);
@@ -54,26 +59,29 @@ class Outbox {
     this.#batch = null;                 // what is answered from now on is saved after this
     this.#tell("changed");
     return this.#turn(async () => {
-      const saved = this.#log.filter(r => all.has(r) && r.state === "saved");     // the rest was refused, or never sent
-      const back = Object.assign({}, ...saved.toReversed().map(r => r.before));   // the earliest counts
+      // For each answer, what was before it and those it replaced: the earliest counts. The rest was refused, or never sent.
+      const before = new Map(mine.map(r => [r, Object.assign({}, ...this.#log.filter(x => x.state === "saved" && (x === r || r.over.includes(x))).toReversed().map(x => x.before))]));
+      const unknown = mine.filter(r => Object.values(before.get(r)).includes(null));
+      this.#stand(unknown);
+      const going = mine.filter(r => !r.stays), back = Object.assign({}, ...going.toReversed().map(r => before.get(r)));
+      const left = r => (this.#log.findLast(x => x === r || r.over.includes(x)) ?? r).item, stand = mine.filter(r => r.stays).map(left);
       try {
-        if (saved.length) {
-          const was = await this.post(back);
-          if (saved.some(r => r.unsure) && JSON.stringify(was) === JSON.stringify(back))
-            throw new Refused("the site went away while it was saved, so what was decided before isn't known. Answer it again instead");
-        }
+        if (!going.length) throw new Refused(unknown.length ? "the site went away while it was saved, so what was decided before isn't known" : "a later answer to the same question stands");
+        // The undo of a later answer didn't get through: this one would wipe it out.
+        if (this.#log.some((y, i) => y.state === "saved" && !all.has(y) && this.#log.slice(0, i).some(x => all.has(x) && !x.stays && shares(x, y))))
+          throw new Error("the undo before this one didn't get through");
+        if (Object.keys(back).length) await this.post(back);
       } catch (e) {
-        for (const r of all) {
-          r.taken = false; r.stays = e instanceof Refused;
-          if (r.state === "waiting") this.#log.slice(this.#log.indexOf(r) + 1).some(x => !x.taken && covers(x, r)) ? this.#drop([r]) : this.#queue(r);
-        }
-        this.#tell("changed");
+        if (e instanceof Refused) { this.#stand(mine); e.stand = mine.map(left); }
+        else for (const r of unknown) r.stays = false;        // told when it is tried again
+        this.#release(all);
         throw e;
       }
-      this.#drop(all);
-      this.#tell("changed");
-      if (saved.length) await this.#read();
-      return items;
+      const done = new Set(going.flatMap(r => [...r.over, r]));
+      this.#drop(done);
+      this.#release([...all].filter(r => !done.has(r)));
+      if (Object.keys(back).length) await this.#read();
+      return Object.assign(going.map(r => r.item), { stand });
     });
   }
 
@@ -98,6 +106,21 @@ class Outbox {
 
   #last() { return this.#log.findLast(r => !r.taken && !r.stays); }
   #drop(some) { const gone = new Set(some); this.#log = this.#log.filter(r => !gone.has(r)); }
+  // These stand for good, and so do earlier answers on the same keys: undoing those would wipe these out.
+  #stand(some) {
+    for (const r of some) r.stays = true;
+    const standing = [...some];
+    for (const r of this.#log.toReversed()) if (r.stays || standing.some(x => shares(x, r))) { r.stays = true; standing.push(r); }
+  }
+  // Not undone after all. What was still waiting is sent, unless a later answer replaced it.
+  #release(some) {
+    for (const r of some) {
+      r.taken = false;
+      if (r.state !== "waiting") continue;
+      if (this.#log.slice(this.#log.indexOf(r) + 1).some(x => !x.taken && covers(x, r))) this.#drop([r]); else this.#queue(r);
+    }
+    this.#tell("changed");
+  }
   // A page that fails to draw must not stop the saving.
   async #tell(what, ...args) { try { await this.tell[what](...args); return true; } catch (e) { console.error(e); return false; } }
   #turn(job) { const turn = this.#turns.then(job); this.#turns = turn.catch(() => {}); return turn; }
@@ -129,16 +152,18 @@ class Outbox {
       if (!bad.taken && !later.some(r => !r.taken && covers(r, bad))) this.#tell("refused", bad.item, e.message);
       return;
     }
+    const said = {};                    // by an earlier answer of the same save
     for (const r of some) {
       r.state = "saved";
-      r.before = Object.fromEntries(Object.keys(r.item.decisions).map(k => [k, before[k]]));
+      r.before = Object.fromEntries(Object.keys(r.item.decisions).map(k => [k, said[k] ?? before[k]]));
+      Object.assign(said, r.item.decisions);
     }
   }
 
   // Tries until the site answers. The same answers each time: nobody knows whether they arrived.
   async #reach(some) {
     for (;;) {
-      try { const before = await this.post(Object.assign({}, ...some.map(r => r.item.decisions))); this.problem = null; return before; }
+      try { const before = await this.post(Object.assign({}, ...some.map(r => r.item.decisions)), some.some(r => r.unsure)); this.problem = null; return before; }
       catch (e) {
         if (e instanceof Refused) { this.problem = null; throw e; }
         this.problem = e.message;

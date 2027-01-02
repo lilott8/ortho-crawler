@@ -696,10 +696,11 @@ class Site:
         finally:
             self.lock.release()
 
-    def save(self, entries: Dict[str, dict], add: Iterable[dict] = ()) -> Dict[str, dict]:
+    def save(self, entries: Dict[str, dict], add: Iterable[dict] = (), again: bool = False) -> Dict[str, Optional[dict]]:
         """Write decisions, and new facts (``add``), if a release could still be made with
         them. ValueError if not. Returns what each key said before (``{"undo": True}``: nothing);
-        saving that takes this save back."""
+        saving that takes this save back. ``again``: the page sent this before and got no reply. Then
+        None for a key that says so already: that may be the first try, and what was before is gone."""
         with self.lock:
             before = self.current()
             entries = {k: dict(v) for k, v in entries.items()}
@@ -749,7 +750,11 @@ class Site:
             saint_ids.append(self.works_path, works)
             curation.append(self.decisions_path, entries)
             self.model, self.error, self._built_from = after, error, self._files()
-            return {k: self._earlier(k, before.decisions.get(k), after, held) for k in entries}
+
+            def same(k):                    # the first try may have been yesterday
+                old, new = before.decisions.get(k, {"undo": True}), entries[k]
+                return {**old, "on": None} == {**new, "on": None}
+            return {k: None if again and same(k) else self._earlier(k, before.decisions.get(k), after, held) for k in entries}
 
     @staticmethod
     def _earlier(key: str, d: Optional[dict], after: Model, held: set) -> dict:

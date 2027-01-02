@@ -220,6 +220,13 @@ def test_before():
         assert s.save({page_key: {"is": sid}}) == {page_key: {"undo": True}}
         before = s.save({page_key: {"nobody": True}})
         assert before == {page_key: {"qid": "Q1"}}
+
+        # Sent again because the reply got lost: what says the same already may be the first try.
+        facts = {"facts": s.current().check_of(sid)}
+        curation.append(s.decisions_path, {mark: {**facts, "on": "2026-12-01"}, page_key: {"qid": "Q1"}})
+        assert s.save({page_key: {"is": sid}, mark: facts, name: {"name": "D"}}, again=True) == {
+            page_key: None, mark: None, name: {"name": "C"}}
+        assert s.save({name: {"name": "D"}}) == {name: {"name": "D"}}, "only then"
         s.save(before)
         assert curation.load(s.decisions_path)[page_key] == {"qid": "Q1"}
 
@@ -945,6 +952,7 @@ def test_server():
         for bad in ({}, [], {"decisions": []}, {"decisions": {"name:x": 1}}):
             assert call("POST", "/save", bad)[0] == 400, bad
         assert call("POST", "/save", name) == (200, {"before": {f"name:{sid}": {"undo": True}}})
+        assert call("POST", "/save", {**name, "again": True}) == (200, {"before": {f"name:{sid}": None}})
         assert call("GET", f"/saint/{sid}")[1]["name"] == "Zoë <b>"
         assert call("GET", "/saint/s000500")[0] == 404
 
