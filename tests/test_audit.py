@@ -670,6 +670,30 @@ def test_move():
         assert facts(undecided)[f"link:{undecided}:sibling:{pionius}"]
 
 
+def test_join_obeys_answers():
+    """Joining on a saint's page is held to the other answers, as saving a pair is."""
+    pionius = "Holy Martyr Pionius (250)"
+    with tempfile.TemporaryDirectory() as d:
+        s = site(d)
+        nicholas, them = id_of(s, "Nicholas"), [id_of(s, "Pionius")]
+        s.save(pair(pionius, "miracle"))
+        s.save(pair("Q1", "miracle", "different"))
+        before = curation.load(s.decisions_path)
+        try:
+            s.join(nicholas, them)
+        except ValueError as exc:
+            assert "Q1 = miracle" in str(exc), exc
+        else:
+            raise AssertionError("joined against an answer")
+        assert curation.load(s.decisions_path) == before
+        s.save({curation.pair_key("Q1", "miracle"): {"undo": True}})
+        assert s.join(nicholas, them) == [(pionius, 1)]
+    with tempfile.TemporaryDirectory() as d:
+        s = site(d)
+        s.save(pair("Q1", pionius, "different"))
+        assert s.join(id_of(s, "Nicholas"), [id_of(s, "Pionius")]), "the answer about these two is changed by it"
+
+
 def test_join_and_separate():
     with tempfile.TemporaryDirectory() as d:
         s = site(d)

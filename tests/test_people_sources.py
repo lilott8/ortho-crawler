@@ -178,8 +178,9 @@ class Net:
     """The three sites. ``down``: hosts that fail."""
     def __init__(self):
         self.down, self.fathers, self.fail = set(), FATHERS, set()
+        self.pupils = ["Q555"]                  # whom the search finds
         self.ties = [tie("basil-of-caesarea", "taught_by", "libanius")]
-        self.items = {**ITEMS, "Q7": item("Somebody", ("P7819", "1")), "Q1000": item("Teacher"),
+        self.items = {**ITEMS, "Q7": item("Somebody", ("P7819", "1")), "Q1000": item("Teacher"), "Q555": item("A Pupil", ("P1066", "Q44258")),
                       "Q44258": {**ITEMS["Q44258"], "claims": {**ITEMS["Q44258"]["claims"], **item("x", ("P1066", "Q1000"))["claims"]}}}
 
     async def get_json(self, url, params=None, **_):
@@ -190,7 +191,7 @@ class Net:
             return self.fathers if "people" in url else self.ties
         assert "sparql" not in url, "robots.txt forbids it"
         if "srsearch" in params:
-            return {"query": {"search": [{"title": "Q7"}] if "P7819" in params["srsearch"] else []}}
+            return {"query": {"search": [{"title": q} for q in (["Q7"] if "P7819" in params["srsearch"] else self.pupils)]}}
         if params["props"] == "claims|labels" and self.fail & set(params["ids"].split("|")):
             raise HttpError("down")
         return {"entities": {q: self.items.get(q, {"missing": ""}) for q in params["ids"].split("|")}}
@@ -222,6 +223,21 @@ async def _run():
             await ps.run_people(cfg, db, http)
             now = await stored("wikidata"); assert now == wikidata, set(wikidata) ^ set(now)
             http.fail = set()
+            # The search leaves somebody out: only their own page can say that they have no tie any more.
+            pupil = http.items["Q555"]
+            assert [x[1] for x in wikidata if x[0].endswith("/Q555")] == ["link", "person"]
+            http.pupils = []
+            await ps.run_people(cfg, db, http)
+            assert await stored("wikidata") == wikidata
+            http.fail = {"Q555"}
+            await ps.run_people(cfg, db, http)
+            assert await stored("wikidata") == wikidata
+            http.fail, http.items["Q555"] = set(), item("A Pupil")
+            await ps.run_people(cfg, db, http)
+            assert await stored("wikidata") == [x for x in wikidata if not x[0].endswith("/Q555")]
+            http.items["Q555"], http.pupils = pupil, ["Q555"]
+            await ps.run_people(cfg, db, http)
+            assert await stored("wikidata") == wikidata
             ties_, http.ties = http.ties, []
             await ps.run_people(cfg, db, http)
             assert await stored("patristic.io") == first, "an empty list of ties is a broken one"

@@ -966,15 +966,17 @@ class Site:
     def _decide_pairs(self, winner: dict, rows: List[dict], status: str) -> None:
         def ident(r):
             return r["qid"] or r["canonical_name"]
-        entries = {}
+        entries, old = {}, curation.load(self.decisions_path)
         if status == curation.DIFFERENT:        # or an older answer would join them again
             theirs = {x for r in rows for x in (r["qid"], r["canonical_name"]) if x}
-            entries = {k: {"undo": True} for k, d in curation.load(self.decisions_path).items()
+            entries = {k: {"undo": True} for k, d in old.items()
                        if k.startswith("pair:") and d["status"] == curation.SAME and theirs & set(d["pair"])}
         for r in rows:
             entries[curation.pair_key(ident(r), ident(winner))] = {
                 "status": status, "name": f"{r['canonical_name']} = {winner['canonical_name']}",
                 "pair": [ident(r), ident(winner)]}
+        if status == curation.SAME:             # separating takes back a join on purpose
+            self._check_pairs(old, {**old, **entries}, entries)
         curation.append(self.decisions_path, entries)
 
     def summary(self, pairs: List[dict]) -> dict:

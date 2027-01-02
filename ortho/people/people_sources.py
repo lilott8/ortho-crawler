@@ -283,16 +283,21 @@ async def _wikidata(config, db, http: Http) -> None:
     ours, saints = set(ids), {q for q, person in ids.items() if person in confirmed}
     props = "claims|labels"
     entities = await wikidata.fetch_entities(http, ours, props, "people")
-    asked = wanted_items(entities, ours, saints) | await named_by(http, saints) - ours
+    # Also those an earlier run brought in: the search may leave somebody out, their page says if the tie is gone.
+    before = [r for r in await db.source_records() if r["source"] == "wikidata"]
+    known = {r["value"]["ref"].split(":")[1] for r in before if r["kind"] == "person"}
+    asked = (wanted_items(entities, ours, saints) | await named_by(http, saints) | known) - ours
     entities.update(await wikidata.fetch_entities(http, asked, props, "people"))
     entities.update(await wikidata.fetch_entities(http, offices_of(entities.values()) - entities.keys(), "labels", "people"))
     pages, left_out = wikidata_records(entities, ours, saints)
     source = await db.upsert_source(name="wikidata", base_license=wikidata.LICENSE, attribution_template=None,
                                     requires_per_item_check=False, notes="Wikidata: lives, offices and ties.")
     # Whoever wasn't answered for keeps what we had, and so do the people it names.
-    silent = {_page(q) for q in ours | asked} - pages.keys()
-    silent |= {_page(r["value"][end].split(":")[1]) for r in await db.source_records()
-               if r["source"] == "wikidata" and r["kind"] == "link" and r["locator"] in silent for end in ("from", "to")}
+    # ponytail: an item deleted on Wikidata looks unanswered too, so it stays; tell them apart in fetch_entities if that matters.
+    gone = {q for q in asked & entities.keys() - wanted_items(entities, ours, saints) if not _own_ties(q, entities[q], saints)}
+    silent = {_page(q) for q in ours | asked - gone} - pages.keys()
+    silent |= {_page(r["value"][end].split(":")[1]) for r in before
+               if r["kind"] == "link" and r["locator"] in silent for end in ("from", "to")}
     await _store(db, "wikidata", source.source_id, pages, "CC0-1.0", {}, "Wikidata", keep=silent)
     said = Counter(kind for them in pages.values() for kind, _ in them)
     log.info("[people] Wikidata: %d of %d people answered for, %d ties. Offices left out: %s.", said["person"], len(ours | asked),
